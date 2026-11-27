@@ -20,7 +20,7 @@ I'm designing a programming language meant to be written by agents and checked b
 (more on that at the end). Before designing anything, I wanted data: **when an agent has to prove
 its code, do fewer bugs slip through?**
 
-The setup ([VerifBench](https://github.com/quod-lang/quod/tree/main/bench)):
+The setup ([VerifBench](https://github.com/quod-lang/quodlang/tree/main/bench)):
 
 - 8 short algorithmic tasks chosen because LLMs classically stumble on them: Gregorian
   day counting (leap centuries), strict UTF-8 validation (overlongs, surrogates), glob matching
@@ -151,7 +151,7 @@ full lexicographic-minimality specification for the topological sort.
 I turned this into a standalone checker that works on any `.dfy` file:
 
 ```bash
-pipx install "git+https://github.com/quod-lang/quod#subdirectory=tools/dafny-complete"
+pipx install "git+https://github.com/quod-lang/quodlang#subdirectory=tools/dafny-complete"
 dafny-complete my_file.dfy
 ```
 
@@ -203,11 +203,11 @@ also a documented failure mode in recent verified-code benchmarks.
 What `dafny-complete` adds is modest: it needs no tests or reference code (it runs the method
 itself), it first tries a universal uniqueness proof, and it only reports a witness when Dafny
 proves the contract accepts it. Details in the repo's
-[related-work note](https://github.com/quod-lang/quod/blob/main/docs/related-work.md).
+[related-work note](https://github.com/quod-lang/quodlang/blob/main/docs/related-work.md).
 
-## Why I care: Quod
+## Why I care: Quod (quodlang)
 
-This started as Phase 0 of [Quod](https://github.com/quod-lang/quod), a language designed to be
+This started as Phase 0 of [Quod (quodlang)](https://github.com/quod-lang/quodlang), a language designed to be
 written by AI agents and checked by machines. The bet: everything that is expensive for humans
 (exhaustive contracts, invariants, declared effects) is nearly free for an agent, so a language
 can demand it.
@@ -229,4 +229,4 @@ Freedom becomes a visible, checked decision instead of an oversight.
 Everything is open: the benchmark with every agent transcript, the language draft, and the tool
 (Apache 2.0). If you write Dafny, I'd love to know what `dafny-complete` finds, or misses, on
 your code. Issues and discussions are open at
-[github.com/quod-lang/quod](https://github.com/quod-lang/quod).
+[github.com/quod-lang/quodlang](https://github.com/quod-lang/quodlang).
