@@ -1,0 +1,27 @@
+# Quod (quodlang)
+
+> Quod is a programming language designed to be written by AI agents and checked by machines. Every function has a contract (requires/ensures); the Z3 solver proves it, and the compiler rejects a contract that does not determine the function's result, showing an input with two results the contract accepts. Proved code compiles to Python or C#. Search for it as "quodlang".
+
+- Current version: 0.7.1. Free: compiler under Apache 2.0, specification under CC BY 4.0.
+- One native binary for Windows x64, Linux x64 and macOS arm64, with z3 included.
+- Commands: `quod check file.quod`, `quod build file.quod --target python|csharp`, `quod run file.quod`, `quod mcp` (MCP server for agents).
+- Functions are pure unless they receive a capability (console, files). No network, time or randomness yet.
+- Limits: the solver can reject a correct program (nonlinear arithmetic, deep quantifiers); no classes or inheritance by design.
+
+## Docs
+
+- [Language reference](https://github.com/quod-lang/quodlang/blob/main/spec/quod-0.1.md): the whole language as it exists today (the file name says 0.1, the content is current)
+- [MCP guide](https://github.com/quod-lang/quodlang/blob/main/docs/mcp.md): using Quod from an agent, and a section to copy into AGENTS.md
+- [README](https://github.com/quod-lang/quodlang/blob/main/README.md): overview, install, what was measured, roadmap
+- [How Quod differs](https://quod-lang.github.io/quodlang/compare.html): compared with Dafny, F*, Lean, Verus and run-time contracts
+
+## Downloads
+
+- [Latest release](https://github.com/quod-lang/quodlang/releases/latest)
+
+## Optional
+
+- [Examples](https://github.com/quod-lang/quodlang/tree/main/examples): programs that verify, and programs that must be rejected
+- [Kernel draft](https://github.com/quod-lang/quodlang/blob/main/spec/kernel.md): where the language is going
+- [Article: A compiler that refuses a contract that says too little](https://dev.to/malek_aitouaret_f026758c/a-compiler-that-refuses-a-contract-that-says-too-little-5521)
+- [Article: Green proofs, empty promises](https://dev.to/malek_aitouaret_f026758c/green-proofs-empty-promises-when-ai-agents-write-their-own-specifications-59lf)

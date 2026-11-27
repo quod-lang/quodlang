@@ -1,0 +1,49 @@
+:root {
+  --bg: #fbfaf7;
+  --fg: #1d1d1b;
+  --muted: #5d5b55;
+  --accent: #7a3e12;
+  --code-bg: #f0ede6;
+  --border: #ddd8cc;
+  --ok: #2f6b2f;
+  --bad: #9b2c1f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #171614;
+    --fg: #e8e5de;
+    --muted: #a6a197;
+    --accent: #e0a36d;
+    --code-bg: #24221f;
+    --border: #3a3732;
+    --ok: #8cc58c;
+    --bad: #f08c7c;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 17px/1.6 Georgia, "Times New Roman", serif;
+}
+main, header, footer { max-width: 46rem; margin: 0 auto; padding: 0 16px; }
+header { padding-top: 1.5rem; display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; align-items: baseline; }
+header .name { font-size: 1.3rem; font-weight: bold; color: var(--fg); text-decoration: none; }
+header nav { display: flex; flex-wrap: wrap; gap: .25rem 1rem; font-size: .95rem; }
+a { color: var(--accent); }
+h1 { font-size: 2rem; line-height: 1.2; margin: 2rem 0 .5rem; }
+h2 { font-size: 1.35rem; margin-top: 2.2rem; border-bottom: 1px solid var(--border); padding-bottom: .2rem; }
+.lead { font-size: 1.15rem; color: var(--muted); margin-top: 0; }
+pre, code { font-family: Consolas, "SFMono-Regular", Menlo, monospace; font-size: .86rem; }
+code { background: var(--code-bg); padding: .05rem .3rem; border-radius: 3px; }
+pre { background: var(--code-bg); padding: .9rem 1rem; border-radius: 6px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+.out-ok { color: var(--ok); }
+.out-bad { color: var(--bad); }
+table { border-collapse: collapse; width: 100%; font-size: .95rem; display: block; overflow-x: auto; }
+th, td { border-bottom: 1px solid var(--border); padding: .4rem .6rem; text-align: left; vertical-align: top; }
+.buttons { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1.2rem 0; }
+.buttons a { border: 1px solid var(--accent); border-radius: 6px; padding: .35rem .9rem; text-decoration: none; }
+.buttons a.primary { background: var(--accent); color: var(--bg); }
+footer { color: var(--muted); font-size: .9rem; border-top: 1px solid var(--border); margin-top: 3rem; padding-top: 1rem; padding-bottom: 2rem; }

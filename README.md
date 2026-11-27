@@ -2,7 +2,7 @@
 
 *English · [Français](README.fr.md)*
 
-Search for it as **quodlang**: *quod* alone is a common word.
+Search for it as **quodlang**: *quod* alone is a common word. Site: [quod-lang.github.io/quodlang](https://quod-lang.github.io/quodlang/).
 
 *Quod erat demonstrandum*: a programming language designed to be **written by AI agents** and
 **checked by machines**. The program comes with its proof.

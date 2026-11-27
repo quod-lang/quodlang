@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Quod (quodlang) differs from Dafny and other verified languages</title>
+<meta name="description" content="Quod (quodlang) compared with Dafny, F*, Lean, Verus, run-time contracts and specification-checking tools: what each checks, and where Quod adds the completeness check on contracts.">
+<link rel="canonical" href="https://quod-lang.github.io/quodlang/compare.html">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="name" href="./">Quod (quodlang)</a>
+  <nav>
+    <a href="./#install">Install</a>
+    <a href="./#agents">For agents</a>
+    <a href="compare.html">How it differs</a>
+    <a href="https://github.com/quod-lang/quodlang/blob/main/spec/quod-0.1.md">Reference</a>
+    <a href="https://github.com/quod-lang/quodlang">GitHub</a>
+  </nav>
+</header>
+<main>
+<h1>How Quod differs</h1>
+<p class="lead">Quod is not the first language to prove contracts. What it adds is a rule about the
+contracts themselves: a contract must determine its result.</p>
+
+<h2>The short version</h2>
+<table>
+  <thead><tr><th></th><th>Proves the body meets the contract</th><th>Checks that the contract says enough</th><th>Written for</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Quod</strong></td><td>Yes, statically (Z3)</td><td>Yes, in the compiler, with a witness</td><td>AI agents first, humans too</td></tr>
+    <tr><td>Dafny, F*, Verus</td><td>Yes, statically</td><td>No: a weak contract verifies</td><td>Humans</td></tr>
+    <tr><td>Lean</td><td>Yes, by proofs</td><td>No: the theorem states what it states</td><td>Humans, now also agents</td></tr>
+    <tr><td>Run-time contracts (Eiffel, assertion libraries)</td><td>Only on the inputs that run</td><td>No</td><td>Humans</td></tr>
+    <tr><td>Tools on Dafny specs (Lahiri 2024, MutDafny, dafny-complete)</td><td>Dafny does it</td><td>Yes, as a separate analysis</td><td>Researchers, reviewers</td></tr>
+  </tbody>
+</table>
+
+<h2>Why the contract's strength matters</h2>
+<p>A proof shows that the code does what the contract says. If the contract says little, the proof
+says little. <code>ensures len(result) == len(xs)</code> holds for a sort that returns its input
+unchanged. Humans who write verified code usually notice; agents asked to produce
+“verified” code are rewarded for a green check, and a weak contract is the cheapest way to get one.</p>
+<p>In Quod's first measurement, a model asked to write verified Dafny produced eight methods whose
+contracts all verified; 5 of 8 only constrained a length, a format or a shape, and one of those
+methods was wrong. That finding is
+<a href="https://dev.to/malek_aitouaret_f026758c/green-proofs-empty-promises-when-ai-agents-write-their-own-specifications-59lf">written up here</a>.</p>
+
+<h2>What Quod checks</h2>
+<ul>
+  <li><strong>Correctness</strong>: every <code>ensures</code>, every index, every loop invariant and termination are proved by Z3. A failure comes with a counterexample, found by running the function.</li>
+  <li><strong>Completeness</strong>: for the same input, two different results must not both satisfy the contract. If they can, the compiler shows the input and both results. Freedom that is intended (any index of a duplicate) is declared with <code>loose</code>.</li>
+  <li><strong>Style</strong>: each contract is reported as stated by properties, by a model, restating the body, or missing, with a warning for the last two.</li>
+  <li><strong>Effects</strong>: a function is pure unless it receives a capability (console, files), used once, with a contract on what it writes and reads.</li>
+</ul>
+
+<h2>What Quod does not claim</h2>
+<ul>
+  <li>A complete contract can still be wrong: <code>return []</code> with <code>ensures len(result) == 0</code> is complete and proved, and useless if the intent was something else. Completeness rules out vagueness, not misunderstanding.</li>
+  <li>On 72 held-out runs, the soundness measure could not separate Quod from Dafny: no measured gain in sound contracts yet.</li>
+  <li>Dafny, Lean and F* are far more mature and expressive. Quod's sequence encoding follows Dafny's axioms.</li>
+</ul>
+
+<h2>Related work</h2>
+<ul>
+  <li>Lahiri, <a href="https://arxiv.org/abs/2406.09757">symbolic testing of Dafny specifications</a> (FMCAD 2024): the direct ancestor of Quod's witness search.</li>
+  <li><a href="https://github.com/quod-lang/quodlang/tree/main/tools/dafny-complete">dafny-complete</a>: the same completeness check, as a separate tool for Dafny.</li>
+  <li><a href="https://github.com/mv2a/warrant">Warrant</a>: a language-agnostic evidence protocol for agent-written code; Quod could produce proofs for it.</li>
+  <li>A longer survey: <a href="https://github.com/quod-lang/quodlang/blob/main/docs/related-work.md">related work</a>.</li>
+</ul>
+</main>
+<footer>
+  Quod is free: compiler under Apache 2.0, specification under CC BY 4.0.
+  <a href="https://github.com/quod-lang/quodlang">github.com/quod-lang/quodlang</a>
+</footer>
+<script data-goatcounter="https://quodlang.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</body>
+</html>

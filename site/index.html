@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quod (quodlang): a verified language for AI agents</title>
+<meta name="description" content="Quod (quodlang) is a programming language written by AI agents and checked by machines: Z3 proves every contract, and a contract that says too little does not compile. Compiles to Python and C#, with an MCP server.">
+<link rel="canonical" href="https://quod-lang.github.io/quodlang/">
+<link rel="stylesheet" href="style.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Quod (quodlang)",
+  "alternateName": "quodlang",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Windows, Linux, macOS",
+  "description": "A programming language designed to be written by AI agents and checked by machines: contracts proved with Z3, complete contracts required, compiled to Python and C#.",
+  "url": "https://quod-lang.github.io/quodlang/",
+  "codeRepository": "https://github.com/quod-lang/quodlang",
+  "license": "https://www.apache.org/licenses/LICENSE-2.0",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
+</head>
+<body>
+<header>
+  <a class="name" href="./">Quod (quodlang)</a>
+  <nav>
+    <a href="#install">Install</a>
+    <a href="#agents">For agents</a>
+    <a href="compare.html">How it differs</a>
+    <a href="https://github.com/quod-lang/quodlang/blob/main/spec/quod-0.1.md">Reference</a>
+    <a href="https://github.com/quod-lang/quodlang">GitHub</a>
+  </nav>
+</header>
+<main>
+<h1>A compiler that refuses a contract that says too little</h1>
+<p class="lead">Quod is a programming language designed to be <strong>written by AI agents</strong> and
+<strong>checked by machines</strong>. Every function carries a contract, the Z3 solver proves it,
+and the compiler checks that the contract determines the result. Proved code compiles to Python or C#.</p>
+
+<div class="buttons">
+  <a class="primary" href="https://github.com/quod-lang/quodlang/releases/latest">Download Quod 0.7</a>
+  <a href="https://github.com/quod-lang/quodlang">Source on GitHub</a>
+</div>
+
+<p>Search for it as <strong>quodlang</strong>: <em>quod</em> alone is a common word.
+The name comes from <em>quod erat demonstrandum</em>: the program comes with its proof.</p>
+
+<h2>Why</h2>
+<p>The bottleneck is no longer writing code, it is trusting it. What is expensive for a human
+(exhaustive contracts, loop invariants, declared effects) is nearly free for an agent. Quod requires
+it, and in exchange the code is verified rather than merely plausible.</p>
+<p>A proof is only as good as its contract. In a first measurement, a model asked to write verified
+Dafny produced contracts that verified but barely said anything: 5 of 8 only constrained a length,
+a format or a shape, and one of those methods was wrong without the proof noticing. Quod closes that
+gap: <strong>two different results must not both satisfy a contract</strong>, unless the contract declares that
+freedom with <code>loose</code>.</p>
+
+<h2>One example</h2>
+<pre><code>fn clamp(x: int, lo: int, hi: int) -> int
+  requires lo &lt;= hi
+  ensures lo &lt;= result &lt;= hi
+{
+  if x &lt; lo { lo } else if x &gt; hi { hi } else { x }
+}</code></pre>
+<p>The body is right and the bounds are proved, yet Quod rejects the function:</p>
+<pre><code><span class="out-bad">error: in clamp: the contract accepts two different results for the same input</span>
+    witness: x = 0, lo = -1, hi = 0, result_a = 0, result_b = -1</code></pre>
+<p>For <code>x = 0</code> in <code>[-1, 0]</code>, both <code>0</code> and <code>-1</code> satisfy the contract:
+it lacks “the result is <code>x</code> when <code>x</code> is already in range”. A contract that says what the
+result is in each case verifies:</p>
+<pre><code>fn clamp(x: int, lo: int, hi: int) -> int
+  requires lo &lt;= hi
+  ensures x &lt; lo ==&gt; result == lo
+  ensures x &gt; hi ==&gt; result == hi
+  ensures lo &lt;= x &lt;= hi ==&gt; result == x
+{
+  if x &lt; lo { lo } else if x &gt; hi { hi } else { x }
+}</code></pre>
+<pre><code><span class="out-ok">verified: 3 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties</span></code></pre>
+<p>A wrong body is caught too, with an input that shows the error. For an <code>abs</code> whose body
+is just <code>x</code>:</p>
+<pre><code><span class="out-bad">error: in abs: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below</span>
+    counterexample: x = -2</code></pre>
+
+<h2>What the language has</h2>
+<ul>
+  <li>Integers (<code>int</code>, <code>i32</code>, <code>i64</code>), booleans, strings, sequences, tuples, maps and sets; structs, enums, <code>match</code> and generics; modules.</li>
+  <li>Contracts (<code>requires</code>, <code>ensures</code>), loop invariants and termination measures, lemmas erased from the generated code.</li>
+  <li>The completeness check, with a witness when a contract is too weak, and a report of each contract's style (by properties, by a model, or restating the body).</li>
+  <li>Pure functions by default; the console and files as capabilities a function must receive, with contracts on what is written and read.</li>
+  <li>Backends: Python, and C# 7.3 (.NET and .NET Framework 4.7.2), with an MSBuild package.</li>
+  <li>A single native binary for Windows, Linux and macOS, z3 included.</li>
+</ul>
+
+<h2 id="install">Install</h2>
+<p><a href="https://github.com/quod-lang/quodlang/releases/latest">Download the package</a> for your
+system (Windows x64, Linux x64, macOS on Apple silicon), unpack it and run <code>quod</code> from that folder.</p>
+<pre><code>quod check examples/binary_search.quod
+quod build examples/prefix_sums.quod --target python
+quod run program.quod</code></pre>
+<p>The examples are in the <a href="https://github.com/quod-lang/quodlang/tree/main/examples">repository</a>.
+On macOS, run <code>xattr -d com.apple.quarantine quod z3</code> in the folder first.</p>
+
+<h2 id="agents">For AI agents</h2>
+<p><code>quod mcp</code> is an MCP server: an agent writes Quod, checks it, reads the counterexamples and builds
+the result without a shell. The <a href="https://github.com/quod-lang/quodlang/blob/main/docs/mcp.md">MCP guide</a>
+gives the one line for Claude Code and a section to copy into <code>AGENTS.md</code>.
+Agents have written programs of up to 300 lines over three modules from the
+<a href="https://github.com/quod-lang/quodlang/blob/main/spec/quod-0.1.md">language reference</a> alone.
+A summary for language models is at <a href="llms.txt">llms.txt</a>.</p>
+
+<h2>What was measured</h2>
+<ul>
+  <li>Given only the reference, an agent wrote six benchmark tasks; all six verify and pass hidden tests, and no weak contract got through.</li>
+  <li>On 72 held-out runs (four arms, six tasks), the soundness measure could not separate Quod from Dafny: no measured gain in sound contracts yet.</li>
+  <li>Four adversarial reviews found false proofs, which were fixed; the last found none in the default build.</li>
+</ul>
+<p>Details: <a href="https://dev.to/malek_aitouaret_f026758c/a-compiler-that-refuses-a-contract-that-says-too-little-5521">A compiler that refuses a contract that says too little</a>
+and <a href="https://dev.to/malek_aitouaret_f026758c/green-proofs-empty-promises-when-ai-agents-write-their-own-specifications-59lf">Green proofs, empty promises</a> (dev.to).</p>
+
+<h2>Limits</h2>
+<ul>
+  <li>No network, time or randomness yet; they are the next capabilities.</li>
+  <li>The solver can say no to a correct program (nonlinear arithmetic, deep quantifiers), and checking takes seconds to a minute on a few hundred lines.</li>
+  <li>Developed on Windows; the Linux and macOS binaries are tested by CI, little by hand.</li>
+</ul>
+<p>Quod has had little use outside its author: <a href="https://github.com/quod-lang/quodlang/issues">feedback and bug reports</a> are what it needs most.</p>
+</main>
+<footer>
+  Quod is free: compiler under Apache 2.0, specification under CC BY 4.0.
+  <a href="https://github.com/quod-lang/quodlang">github.com/quod-lang/quodlang</a>
+</footer>
+<script data-goatcounter="https://quodlang.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</body>
+</html>
