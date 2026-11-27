@@ -1,6 +1,8 @@
-# Quod
+# Quod (quodlang)
 
 *[English](README.md) · Français*
+
+Pour le trouver, cherchez **quodlang** : *quod* seul est un mot courant.
 
 *Quod erat demonstrandum* : un langage de programmation conçu pour être **écrit par des agents IA**
 et **vérifié par la machine**. Le programme arrive avec sa démonstration.

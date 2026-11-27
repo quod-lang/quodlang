@@ -1,5 +1,7 @@
 # Quod.Build
 
+The build package of Quod (quodlang), a verified language written by AI agents.
+
 Verifies the `.quod` files of a project and compiles them with it. A proof that fails makes the build
 fail, and its message appears in the error list of Visual Studio.
 
