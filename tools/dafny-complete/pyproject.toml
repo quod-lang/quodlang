@@ -18,7 +18,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/quod-lang/quod"
+Homepage = "https://github.com/quod-lang/quodlang"
 
 [project.scripts]
 dafny-complete = "dafny_complete.cli:main"

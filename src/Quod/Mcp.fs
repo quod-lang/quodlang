@@ -31,7 +31,7 @@ let reference =
          // without the vocabulary of the design documents, which an agent does not read
          let body =
              body.Replace(" (pillar 5)", "").Replace(" (the ⚠️ status of [principle 2](kernel.md))", "")
-                 .Replace("](kernel.md)", "](https://github.com/quod-lang/quod/blob/main/spec/kernel.md)")
+                 .Replace("](kernel.md)", "](https://github.com/quod-lang/quodlang/blob/main/spec/kernel.md)")
          "# Quod " + quodVersion + " reference\n\n" + body.TrimEnd() + "\n")
 
 /// One section of the reference: the first heading (## or ###) that contains `title`, up to the

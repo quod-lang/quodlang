@@ -6,7 +6,7 @@
     <authors>quod-lang</authors>
     <description>Verifies the .quod files of a project and compiles them with it: a proof that fails makes the build fail. Quod (quodlang) is a verified language, written by agents and checked by machines.</description>
     <license type="expression">Apache-2.0</license>
-    <projectUrl>https://github.com/quod-lang/quod</projectUrl>
+    <projectUrl>https://github.com/quod-lang/quodlang</projectUrl>
     <readme>README.md</readme>
     <developmentDependency>true</developmentDependency>
     <tags>quod quodlang verification contracts msbuild</tags>

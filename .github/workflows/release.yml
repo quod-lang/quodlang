@@ -88,7 +88,7 @@ jobs:
           mkdir "$pkg/doc"
           cp spec/quod-0.1.md spec/LICENSE docs/mcp.md "$pkg/doc/"
           cat > "$pkg/README.txt" <<EOF
-          quod ${version}: https://github.com/quod-lang/quod
+          quod ${version}: https://github.com/quod-lang/quodlang
 
           quod check FILE.quod                   prove the contracts, check that they are complete
           quod build FILE.quod --target python   then generate a Python module

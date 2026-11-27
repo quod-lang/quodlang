@@ -12,7 +12,7 @@ Search for it as **quodlang**: *quod* alone is a common word.
 > to C#. Functions are pure, except those that receive a capability: the console (it writes and reads lines) or files (no network yet). It has maps and sets. Agents wrote programs
 > of up to 300 lines in it from the reference alone. What was measured is
 > [below](#what-we-learned-so-far). It has had little use outside its author: **feedback and bug
-> reports are what it needs most.** [Download it](https://github.com/quod-lang/quod/releases/latest): z3 is included.
+> reports are what it needs most.** [Download it](https://github.com/quod-lang/quodlang/releases/latest): z3 is included.
 
 ## Thesis
 
@@ -106,7 +106,7 @@ result (`i32` and `i64` have their bounds proved).
 
 ## Install and try
 
-[Download the package for your system](https://github.com/quod-lang/quod/releases/latest) (Windows x64, Linux x64,
+[Download the package for your system](https://github.com/quod-lang/quodlang/releases/latest) (Windows x64, Linux x64,
 macOS on Apple silicon), unpack it, and run `quod` from that folder: z3 is next to it, nothing else
 to install. `quod` is not on your `PATH`: from the unpacked folder, run `./quod` (`.\quod` in PowerShell), or add the folder to your `PATH`. The `examples/` below are in this repository (`git clone` it), not in the package. On macOS the binaries are not signed: run `xattr -d com.apple.quarantine quod z3` in
 the folder first.
@@ -180,16 +180,16 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
 
 0. **Measure** (done): does verification reduce escaped bugs, and at what cost?
    First tool shipped: [dafny-complete](tools/dafny-complete/).
-1. **Quod 0.1** ([released](https://github.com/quod-lang/quod/releases/latest)): pure functions on integers, booleans,
+1. **Quod 0.1** ([released](https://github.com/quod-lang/quodlang/releases/latest)): pure functions on integers, booleans,
    sequences and tuples, with contracts, lemmas (proofs erased from the generated code), the
    completeness check and a Python backend; since 0.1.1, an MCP server, so that agents write and
    check Quod as a tool ([docs/mcp.md](docs/mcp.md)).
-2. **Quod 0.2** ([released](https://github.com/quod-lang/quod/releases/latest)): a C# backend and an MSBuild package, to deliver proved functions into existing .NET code bases, and a more reliable dialogue with the solver.
-3. **Quod 0.3** ([released](https://github.com/quod-lang/quod/releases/latest)): modules, characters and strings with a standard library in Quod, `i32` and `i64`, structs, enums, `match` and generics.
-4. **Quod 0.4** ([released](https://github.com/quod-lang/quod/releases/latest)): C# integers as a checked `long`, limits counted in solver operations instead of time. What this line announced before (capabilities, sealed contracts, maps and sets, general refinement types) moves to 0.5 and 0.6.
-5. **Quod 0.5** ([released](https://github.com/quod-lang/quod/releases/latest)): `map<K, V>` and `set<T>`, with `sorted` as the one way to walk them, and a `maps` library in Quod.
-6. **Quod 0.6** ([released](https://github.com/quod-lang/quod/releases/latest)): capabilities, first the console (no ambient authority: a function writes and reads only through a `Console` it receives, used once), `quod run`, and proofs about long strings that no longer time out.
-7. **Quod 0.7** ([released](https://github.com/quod-lang/quod/releases/latest)): files as a capability, and strings or lists of numbers as the values of a map in C#.
+2. **Quod 0.2** ([released](https://github.com/quod-lang/quodlang/releases/latest)): a C# backend and an MSBuild package, to deliver proved functions into existing .NET code bases, and a more reliable dialogue with the solver.
+3. **Quod 0.3** ([released](https://github.com/quod-lang/quodlang/releases/latest)): modules, characters and strings with a standard library in Quod, `i32` and `i64`, structs, enums, `match` and generics.
+4. **Quod 0.4** ([released](https://github.com/quod-lang/quodlang/releases/latest)): C# integers as a checked `long`, limits counted in solver operations instead of time. What this line announced before (capabilities, sealed contracts, maps and sets, general refinement types) moves to 0.5 and 0.6.
+5. **Quod 0.5** ([released](https://github.com/quod-lang/quodlang/releases/latest)): `map<K, V>` and `set<T>`, with `sorted` as the one way to walk them, and a `maps` library in Quod.
+6. **Quod 0.6** ([released](https://github.com/quod-lang/quodlang/releases/latest)): capabilities, first the console (no ambient authority: a function writes and reads only through a `Console` it receives, used once), `quod run`, and proofs about long strings that no longer time out.
+7. **Quod 0.7** ([released](https://github.com/quod-lang/quodlang/releases/latest)): files as a capability, and strings or lists of numbers as the values of a map in C#.
 8. **Quod 0.8**: the network, time and randomness as capabilities; sealed contracts, general refinement types.
 9. **Later**: a C backend, towards native code and WASM. **Quod 2.0 will be written in Quod.**
 

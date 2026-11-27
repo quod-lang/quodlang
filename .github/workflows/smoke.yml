@@ -32,13 +32,13 @@ jobs:
         shell: bash
     steps:
       - name: Clone the repository, as a newcomer would
-        run: git clone --depth 1 --branch "${{ inputs.tag || 'v0.4.1' }}" https://github.com/quod-lang/quod.git repo
+        run: git clone --depth 1 --branch "${{ inputs.tag || 'v0.4.1' }}" https://github.com/quod-lang/quodlang.git repo
 
       - name: Download and unpack the release
         run: |
           version="${{ inputs.tag || 'v0.4.1' }}"; version="${version#v}"
           file="quod-$version-${{ matrix.asset }}"
-          curl -fsSL -o "$file" "https://github.com/quod-lang/quod/releases/download/${{ inputs.tag || 'v0.4.1' }}/$file"
+          curl -fsSL -o "$file" "https://github.com/quod-lang/quodlang/releases/download/${{ inputs.tag || 'v0.4.1' }}/$file"
           mkdir pkg
           case "$file" in
             *.zip) unzip -q "$file" -d pkg ;;

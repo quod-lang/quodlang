@@ -5,7 +5,7 @@
 `quod mcp` est un serveur [Model Context Protocol](https://modelcontextprotocol.io) : un agent
 vérifie, compile et exécute des programmes Quod à travers lui, sans shell, et y lit la référence du
 langage. Il fait partie du binaire `quod` de la
-[version publiée](https://github.com/quod-lang/quod/releases/latest), avec z3 à côté : rien d'autre à
+[version publiée](https://github.com/quod-lang/quodlang/releases/latest), avec z3 à côté : rien d'autre à
 installer.
 
 ## Outils

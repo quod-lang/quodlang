@@ -13,7 +13,7 @@ et **vérifié par la machine**. Le programme arrive avec sa démonstration.
 > dictionnaires et des ensembles. Des agents y ont écrit des programmes de 300 lignes à partir de la
 > seule référence. Ce qui a été mesuré est
 > [plus bas](#ce-quon-a-appris-jusquici). Il a peu servi hors de son auteur : **les retours et les
-> rapports de bogues sont ce dont il a le plus besoin.** [Le télécharger](https://github.com/quod-lang/quod/releases/latest) : z3 est inclus.
+> rapports de bogues sont ce dont il a le plus besoin.** [Le télécharger](https://github.com/quod-lang/quodlang/releases/latest) : z3 est inclus.
 
 ## Thèse
 
@@ -109,7 +109,7 @@ calculé en `checked`, et un dépassement lève une exception au lieu de rendre 
 
 ## Installer et essayer
 
-[Télécharger le paquet de votre système](https://github.com/quod-lang/quod/releases/latest) (Windows x64, Linux x64, macOS
+[Télécharger le paquet de votre système](https://github.com/quod-lang/quodlang/releases/latest) (Windows x64, Linux x64, macOS
 sur puce Apple), le décompresser, et lancer `quod` depuis ce dossier : z3 est à côté, rien d'autre
 à installer. `quod` n'est pas dans votre `PATH` : depuis le dossier décompressé, lancez `./quod` (`.\quod` dans PowerShell), ou ajoutez le dossier à votre `PATH`. Les `examples/` ci-dessous sont dans ce dépôt (`git clone`), pas dans le paquet. Sous macOS, les binaires ne sont pas signés : lancer d'abord
 `xattr -d com.apple.quarantine quod z3` dans le dossier.
@@ -186,17 +186,17 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
 
 0. **Mesurer** (fait) : la vérification réduit-elle les bugs échappés, à quel coût ? Premier
    outil livré : [dafny-complete](tools/dafny-complete/).
-1. **Quod 0.1** ([publié](https://github.com/quod-lang/quod/releases/latest)) : fonctions pures sur entiers, booléens,
+1. **Quod 0.1** ([publié](https://github.com/quod-lang/quodlang/releases/latest)) : fonctions pures sur entiers, booléens,
    séquences et tuples, avec contrats, lemmes (des preuves, effacées du code généré), contrôle de
    complétude et génération Python ; depuis la 0.1.1, un serveur MCP, pour que les agents écrivent
    et vérifient du Quod comme un outil ([docs/mcp.fr.md](docs/mcp.fr.md)).
-2. **Quod 0.2** ([publié](https://github.com/quod-lang/quod/releases/latest)) : une génération C# et un paquet MSBuild, pour livrer des fonctions prouvées dans des bases de code
+2. **Quod 0.2** ([publié](https://github.com/quod-lang/quodlang/releases/latest)) : une génération C# et un paquet MSBuild, pour livrer des fonctions prouvées dans des bases de code
    .NET existantes, et un dialogue plus fiable avec le solveur.
-3. **Quod 0.3** ([publié](https://github.com/quod-lang/quod/releases/latest)) : modules, caractères et chaînes avec une bibliothèque standard en Quod, `i32` et `i64`, structures, énumérations, `match` et génériques.
-4. **Quod 0.4** ([publié](https://github.com/quod-lang/quod/releases/latest)) : entiers C# en `long` contrôlé, limites comptées en opérations du solveur plutôt qu'en temps. Ce que cette ligne annonçait avant (capacités, contrats scellés, dictionnaires et ensembles, types raffinés généraux) passe en 0.5 et 0.6.
-5. **Quod 0.5** ([publié](https://github.com/quod-lang/quod/releases/latest)) : `map<K, V>` et `set<T>`, avec `sorted` comme seul moyen de les parcourir, et une bibliothèque `maps` en Quod.
-6. **Quod 0.6** ([publié](https://github.com/quod-lang/quod/releases/latest)) : les capacités, d'abord la console (aucune autorité ambiante : une fonction n'écrit et ne lit qu'au travers d'une `Console` qu'elle reçoit, utilisée une fois), `quod run`, et des preuves sur les chaînes longues qui n'expirent plus.
-7. **Quod 0.7** ([publié](https://github.com/quod-lang/quod/releases/latest)) : les fichiers comme capacité, et les chaînes ou listes de nombres comme valeurs d'un dictionnaire en C#.
+3. **Quod 0.3** ([publié](https://github.com/quod-lang/quodlang/releases/latest)) : modules, caractères et chaînes avec une bibliothèque standard en Quod, `i32` et `i64`, structures, énumérations, `match` et génériques.
+4. **Quod 0.4** ([publié](https://github.com/quod-lang/quodlang/releases/latest)) : entiers C# en `long` contrôlé, limites comptées en opérations du solveur plutôt qu'en temps. Ce que cette ligne annonçait avant (capacités, contrats scellés, dictionnaires et ensembles, types raffinés généraux) passe en 0.5 et 0.6.
+5. **Quod 0.5** ([publié](https://github.com/quod-lang/quodlang/releases/latest)) : `map<K, V>` et `set<T>`, avec `sorted` comme seul moyen de les parcourir, et une bibliothèque `maps` en Quod.
+6. **Quod 0.6** ([publié](https://github.com/quod-lang/quodlang/releases/latest)) : les capacités, d'abord la console (aucune autorité ambiante : une fonction n'écrit et ne lit qu'au travers d'une `Console` qu'elle reçoit, utilisée une fois), `quod run`, et des preuves sur les chaînes longues qui n'expirent plus.
+7. **Quod 0.7** ([publié](https://github.com/quod-lang/quodlang/releases/latest)) : les fichiers comme capacité, et les chaînes ou listes de nombres comme valeurs d'un dictionnaire en C#.
 8. **Quod 0.8** : le réseau, l'heure et le hasard comme capacités ; contrats scellés, types raffinés généraux.
 9. **Plus tard** : une génération C, vers le code natif et WASM. **Quod 2.0 sera écrit en
    Quod.**

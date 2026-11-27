@@ -41,7 +41,7 @@ confidence**. `dafny-complete` makes that visible. The full story:
 Requires Python 3.9+ and [Dafny 4.x](https://dafny.org) on your `PATH` (with Z3).
 
 ```bash
-pipx install "git+https://github.com/quod-lang/quod#subdirectory=tools/dafny-complete"
+pipx install "git+https://github.com/quod-lang/quodlang#subdirectory=tools/dafny-complete"
 ```
 
 ## Usage
