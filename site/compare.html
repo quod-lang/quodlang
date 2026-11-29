@@ -25,12 +25,24 @@
 <p class="lead">Quod is not the first language to prove contracts. What it adds is a rule about the
 contracts themselves: a contract must determine its result.</p>
 
+<h2>Three levels of trust</h2>
+<ol>
+  <li><strong>The code meets its contract.</strong> Dafny, F*, Verus, Lean and Quod prove it.</li>
+  <li><strong>The contract says enough.</strong> A contract that accepts two different results for the same
+  input leaves room for a wrong program. Quod refuses it at compile time, unless the freedom is intended
+  and declared with <code>loose</code>. In Dafny, the same guarantee takes a uniqueness lemma written by
+  hand, or a separate tool.</li>
+  <li><strong>The contract says what was meant.</strong> No tool checks this: a complete contract can
+  still describe the wrong function. It stays with whoever reads the contract.</li>
+</ol>
+<p>Quod works at level 2, and makes it automatic and mandatory. Level 3 remains open.</p>
+
 <h2>The short version</h2>
 <table>
   <thead><tr><th></th><th>Proves the body meets the contract</th><th>Checks that the contract says enough</th><th>Written for</th></tr></thead>
   <tbody>
     <tr><td><strong>Quod</strong></td><td>Yes, statically (Z3)</td><td>Yes, in the compiler, with a witness</td><td>AI agents first, humans too</td></tr>
-    <tr><td>Dafny, F*, Verus</td><td>Yes, statically</td><td>No: a weak contract verifies</td><td>Humans</td></tr>
+    <tr><td>Dafny, F*, Verus</td><td>Yes, statically</td><td>Only by hand (a uniqueness lemma): a weak contract verifies</td><td>Humans</td></tr>
     <tr><td>Lean</td><td>Yes, by proofs</td><td>No: the theorem states what it states</td><td>Humans, now also agents</td></tr>
     <tr><td>Run-time contracts (Eiffel, assertion libraries)</td><td>Only on the inputs that run</td><td>No</td><td>Humans</td></tr>
     <tr><td>Tools on Dafny specs (Lahiri 2024, MutDafny, dafny-complete)</td><td>Dafny does it</td><td>Yes, as a separate analysis</td><td>Researchers, reviewers</td></tr>
