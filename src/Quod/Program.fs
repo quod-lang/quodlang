@@ -281,6 +281,11 @@ let private runCommand (file: string) (o: Options) =
 
 [<EntryPoint>]
 let main argv =
+    // redirected to a file or a pipe, text is UTF-8, not the console's code page; a terminal keeps its own
+    let utf8 = Text.UTF8Encoding(false)
+    if Console.IsOutputRedirected then Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), utf8, AutoFlush = true))
+    if Console.IsErrorRedirected then Console.SetError(new StreamWriter(Console.OpenStandardError(), utf8, AutoFlush = true))
+    if Console.IsInputRedirected then Console.SetIn(new StreamReader(Console.OpenStandardInput(), utf8))
     let o, args = parseOptions (List.ofArray argv)
     match args with
     | [ "parse"; file ] -> parseCommand file o
