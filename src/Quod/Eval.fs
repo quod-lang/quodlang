@@ -142,8 +142,10 @@ let rec valueText (v: Value) =
 /// Evaluates expressions and runs functions. In checking mode, what would be an evaluation
 /// error is a broken obligation (Violation): an index out of bounds, a division by zero, a
 /// negative nat, a call outside its precondition; and running a statement function checks its
-/// assertions, invariants, loop measures and postconditions.
-type Evaluator(fns: Map<string, TFn>, checking: bool) =
+/// assertions, invariants, loop measures and postconditions. Running a program (quod run),
+/// a statement function called from an expression is run too, without those checks; elsewhere
+/// (a contract evaluated on a candidate) such a call cannot be evaluated.
+type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
     let mutable depth = 0
     let mutable steps = 0
     /// The most statements (and, for a map or a set, the work of its operations) one run may take.
@@ -160,7 +162,8 @@ type Evaluator(fns: Map<string, TFn>, checking: bool) =
     member _.Taken = taken
     member _.CheckedResult = checkedResult
 
-    new(fns: Map<string, TFn>) = Evaluator(fns, false)
+    new(fns: Map<string, TFn>, checking: bool) = Evaluator(fns, checking, false)
+    new(fns: Map<string, TFn>) = Evaluator(fns, false, false)
 
     /// An evaluation error: a broken obligation in checking mode, else "cannot evaluate".
     member private _.Fail(label: string, span: Quod.Syntax.Span, reason: string) : 'a =
@@ -232,7 +235,7 @@ type Evaluator(fns: Map<string, TFn>, checking: bool) =
             let f = fns.[name]
             let values = args |> List.map go
             match f.Body with
-            | TStmtBody _ when not checking -> raise (CannotEvaluate("'" + name + "' is a statement function"))
+            | TStmtBody _ when not checking && not runsStatements -> raise (CannotEvaluate("'" + name + "' is a statement function"))
             | _ when checking ->
                 // the caller's obligation: the callee's precondition
                 let callEnv = List.zip (f.Params |> List.map (fun p -> p.Name)) values |> Map.ofList
@@ -258,6 +261,7 @@ type Evaluator(fns: Map<string, TFn>, checking: bool) =
                     ev.Expr(body, callEnv)
                 finally
                     depth <- depth - 1
+            | TStmtBody _ when runsStatements -> ev.Run(f, values)
             | TStmtBody _ -> raise (CannotEvaluate("'" + name + "' is a statement function"))
         | ENeg x -> ev.Fitting(e, -(asInt x))
         | ENot x -> VBool(not (asBool x))
@@ -406,6 +410,11 @@ type Evaluator(fns: Map<string, TFn>, checking: bool) =
         steps <- steps + 1
         if steps > stepLimit then raise (CannotEvaluate "too many steps")
         match s.Kind with
+        // a program that runs has its proofs erased, as in the generated code: they were proved,
+        // and re-evaluating them costs more than the program (an invariant over a model, a lemma
+        // that recurses a thousand times)
+        | SLet(_, name, _, _) when runsStatements && isLemmaBinding name -> env
+        | SAssert _ when runsStatements -> env
         | SLet(_, name, _, value) | SAssign(name, value) -> env.Add(name, ev.Expr(value, env))
         | SAssert e ->
             ev.Require(e, env, "assertion", s.Span)
@@ -417,6 +426,15 @@ type Evaluator(fns: Map<string, TFn>, checking: bool) =
                 taken.Add((s.Span, v)) |> ignore
                 ev.Block((if v then a else b), env)
             | _ -> raise (CannotEvaluate "not a bool")
+        | SWhile(cond, _, _, body) when runsStatements ->
+            let mutable en = env
+            let test () =
+                match ev.Expr(cond, en) with
+                | VBool b -> b
+                | _ -> raise (CannotEvaluate "not a bool")
+            while test () do
+                en <- ev.Block(body, en)
+            en
         | SWhile(cond, invs, dec, body) ->
             let numbered = List.zip invs [ 1 .. invs.Length ]
             for (inv, k) in numbered do

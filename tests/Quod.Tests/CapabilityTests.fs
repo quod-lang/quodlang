@@ -342,3 +342,48 @@ let ``a loop that reads the console may declare the pair it reads in its body`` 
         | Checked(_, r) -> Assert.DoesNotContain("hand it back", String.Join(" | ", errorsOf r |> List.map (fun d -> d.Message)))
         | Rejected ds -> Assert.DoesNotContain("hand it back", String.Join(" | ", ds |> List.map (fun d -> d.Message)))
         | other -> failwithf "%A" other)
+
+/// quod run (second trial of 0.7.1): `main` is an expression that calls a statement function,
+/// whose proof steps (a lemma deeper than the evaluator's recursion, an assertion) are erased.
+let private callsStatementSource = """import console
+
+lemma deep(k: nat)
+  ensures k >= 0
+  decreases k
+{
+  if k > 0 { deep(k - 1); }
+}
+
+fn greet(c: console.Console) -> console.Console
+  ensures console.written(result) == console.written(c) + ["hi"]
+  ensures console.pending(result) == console.pending(c)
+{
+  deep(1000);
+  let d = console.say(c, "hi");
+  assert console.written(d) == console.written(c) + ["hi"];
+  d
+}
+
+fn main(c: console.Console) -> console.Console
+  ensures console.written(result) == console.written(c) + ["hi"]
+  ensures console.pending(result) == console.pending(c)
+{
+  greet(c)
+}
+"""
+
+[<Fact>]
+let ``a run calls a statement function from an expression and skips its proof steps`` () =
+    withMain callsStatementSource (fun _ outcome ->
+        match outcome with
+        | Checked(typed, r) ->
+            Assert.Empty(errorsOf r)
+            let fns = typed.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList
+            let main = fns.["main"]
+            let console = Quod.Eval.VData(Quod.Capabilities.capabilityType, [ Quod.Eval.VSeq []; Quod.Eval.VSeq [] ])
+            let hi = Quod.Eval.VSeq [ for c in "hi" -> Quod.Eval.VChar(int c) ]
+            match Quod.Eval.Evaluator(fns, false, true).Run(main, [ console ]) with
+            | Quod.Eval.VData(_, [ Quod.Eval.VSeq written; _ ]) -> Assert.Equal<Quod.Eval.Value list>([ hi ], written)
+            | other -> failwithf "%A" other
+            Assert.Throws<Quod.Eval.CannotEvaluate>(fun () -> Quod.Eval.Evaluator(fns).Run(main, [ console ]) |> ignore) |> ignore
+        | other -> failwithf "%A" other)

@@ -233,7 +233,9 @@ let private runCommand (file: string) (o: Options) =
                             | Some n -> Eval.VData(n, [ Eval.VSeq []; Eval.VSeq(input |> List.map valueOfString) ])
                             | None -> Eval.VBool false
                         let fns = typed.Fns |> List.map (fun g -> g.Name, g) |> Map.ofList
-                        let ev = Eval.Evaluator(fns, false)
+                        // a program runs its statement functions, as long as it needs (Ctrl+C stops it)
+                        let ev = Eval.Evaluator(fns, false, true)
+                        ev.StepLimit <- Int32.MaxValue
                         try
                             let out = Eval.withBigStack (fun () -> ev.Run(f, f.Params |> List.map start))
                             let parts = match out with Eval.VTuple xs -> xs | x -> [ x ]
