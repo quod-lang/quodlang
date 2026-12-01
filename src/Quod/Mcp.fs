@@ -274,18 +274,21 @@ let private writeDiagnostics (w: Utf8JsonWriter) (ds: Diagnostic list) =
     for d in ds do writeDiagnostic w d
     w.WriteEndArray()
 
+/// La ligne de résumé, suivie de la version de quod qui l'a produite : un agent voit ainsi quel binaire a répondu.
+let private stamped (line: string) = line + " [quod " + quodVersion + "]"
+
 let private check (base': Pipeline.Settings) (args: JsonElement) : ToolResult =
     let file, src = program args
     match Pipeline.check file src (settings base' args) with
     | Pipeline.Failure(message, _) -> failTool message
     | Pipeline.Rejected ds ->
-        let line = "rejected: " + string ds.Length + " syntax or type error(s); nothing was proved"
+        let line = stamped ("rejected: " + string ds.Length + " syntax or type error(s); nothing was proved")
         { Text = reportText ds + "\n" + line
           Structured = json (fun w -> w.WriteStartObject(); w.WriteBoolean("verified", false); w.WriteString("summary", line); writeDiagnostics w ds; w.WriteEndObject())
           IsError = false }
     | Pipeline.Checked(typed, r) ->
         let ok = (Pipeline.errorsOf r).IsEmpty
-        let line = (if ok then "verified: " else "rejected: ") + Pipeline.summary r
+        let line = stamped ((if ok then "verified: " else "rejected: ") + Pipeline.summary r)
         let report = reportText r.Diagnostics
         let modules = modulesOf file typed
         { Text = (if report = "" then line else report + "\n" + line) + modulesLine modules
@@ -298,7 +301,8 @@ let private build (base': Pipeline.Settings) (args: JsonElement) : ToolResult =
         | Ok t -> t
         | Result.Error why -> failTool why
     let file, src = program args
-    let notBuilt (why: string) (ds: Diagnostic list) =
+    let notBuilt (why0: string) (ds: Diagnostic list) =
+        let why = stamped why0
         { Text = (match reportText ds with "" -> why | r -> r + "\n" + why)
           Structured = json (fun w -> w.WriteStartObject(); w.WriteBoolean("built", false); w.WriteString("summary", why); writeDiagnostics w ds; w.WriteEndObject())
           IsError = false }
@@ -313,6 +317,7 @@ let private build (base': Pipeline.Settings) (args: JsonElement) : ToolResult =
             let line =
                 "built (" + Pipeline.summary r + ")"
                 + (if unproved.IsEmpty then "" else "; not fully proved, contracts checked at run time in: " + String.Join(", ", unproved))
+                |> stamped
             let others = generated.Imported |> List.map (fun (m, text) -> "--- module " + m + " ---\n\n" + text)
             { Text = String.Join("\n\n", line :: code :: others)
               Structured =

@@ -148,6 +148,17 @@ let ``the reference served to agents has no vocabulary of the design documents``
     Assert.DoesNotContain("principle 2", text)
     Assert.Contains("## Completeness, built in", text)
 
+/// Second trial of 0.7.1: the MCP server pointed at an older binary, and nothing showed it.
+[<Fact>]
+let ``the summaries of quod_check and quod_build end with the version`` () =
+    let stamp = "[quod " + Quod.Diagnostics.quodVersion + "]"
+    let checkedR, _ = call "quod_check" (source "fn g(x: int) -> int ensures result == x + 1 { x + 1 }")
+    let summary = checkedR.GetProperty("summary").GetString()
+    Assert.StartsWith("verified: ", summary)
+    Assert.EndsWith(stamp, summary)
+    let built, _ = call "quod_build" (source "fn g(x: int) -> int ensures result == x + 1 { x + 1 }")
+    Assert.EndsWith(stamp, built.GetProperty("summary").GetString())
+
 // --- --require-contracts ------------------------------------------------------------
 
 /// A statement function without ensures, as Qwen3 wrote max_subarray (run t6-qwen3-30b).

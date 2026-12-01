@@ -87,6 +87,7 @@ jobs:
           cp -r examples "$pkg/examples"
           mkdir "$pkg/doc"
           cp spec/quod-0.1.md spec/LICENSE docs/mcp.md "$pkg/doc/"
+          if [ -f "docs/releases/v${version}.md" ]; then cp "docs/releases/v${version}.md" "$pkg/RELEASE-NOTES.md"; fi
           cat > "$pkg/README.txt" <<EOF
           quod ${version}: https://github.com/quod-lang/quodlang
 
