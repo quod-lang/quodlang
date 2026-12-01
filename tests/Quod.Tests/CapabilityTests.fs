@@ -387,3 +387,31 @@ let ``a run calls a statement function from an expression and skips its proof st
             | other -> failwithf "%A" other
             Assert.Throws<Quod.Eval.CannotEvaluate>(fun () -> Quod.Eval.Evaluator(fns).Run(main, [ console ]) |> ignore) |> ignore
         | other -> failwithf "%A" other)
+
+// --- the cache of `quod run` (0.7.3): a verdict is tied to the text it was made on -------------
+
+let private cacheSource =
+    "fn double(x: int) -> int ensures result == x * 2 { x * 2 }"
+
+[<Fact>]
+let ``the key of a verdict follows the program text and --require-contracts, not the time limits`` () =
+    let s = Quod.Pipeline.defaultSettings
+    let key src settings = Quod.Pipeline.verdictKey "p.quod" src settings
+    Assert.True((key cacheSource s).IsSome)
+    Assert.Equal(key cacheSource s, key cacheSource { s with Budget = 0; Timeout = 99 })
+    Assert.NotEqual(key cacheSource s, key (cacheSource + " ") s)
+    Assert.NotEqual(key cacheSource s, key cacheSource { s with RequireContracts = true })
+    Assert.True((key "fn (" s).IsNone)
+
+[<Fact>]
+let ``a program already proved is type-checked again but sends nothing to z3`` () =
+    let s = { Quod.Pipeline.defaultSettings with AlreadyProved = true; Z3 = Some "no-such-z3.exe" }
+    match Quod.Pipeline.check "p.quod" cacheSource s with
+    | Quod.Pipeline.Checked(typed, r) ->
+        Assert.Equal(1, typed.Fns.Length)
+        Assert.Empty(Quod.Pipeline.errorsOf r)
+    | other -> failwithf "%A" other
+    // a type error is still found
+    match Quod.Pipeline.check "p.quod" "fn bad(x: int) -> int { true }" s with
+    | Quod.Pipeline.Rejected _ -> ()
+    | other -> failwithf "%A" other

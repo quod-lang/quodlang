@@ -32,6 +32,8 @@ let private usage =
     + "  -o DIR              output directory (build; default: next to FILE)\n"
     + "  --output-file FILE  the generated file itself (build), instead of -o\n"
     + "  --format msbuild    diagnostics as MSBuild reads them, each with a code QUOD0001...\n"
+    + "  --reverify          run: prove the program again (by default, a program that `quod check` or `quod run`\n"
+    + "                      verified, and that has not changed since, is run without a new proof)\n"
     + "  --files DIR         the directory a program run by `quod run` reads and writes (a main that takes a Files)\n"
     + "  --runtime-checks    build even if some proofs fail: their contracts become run-time\n"
     + "                      assertions (an underspecified contract still blocks the build)"
@@ -50,7 +52,9 @@ type private Options =
       /// --budget was given (quod mcp has its own default otherwise)
       BudgetGiven: bool
       /// the directory a program run by `quod run` reads and writes (--files)
-      FilesDir: string option }
+      FilesDir: string option
+      /// --reverify: `quod run` proves the program again even if an earlier check already did
+      Reverify: bool }
 
 let private parseOptions (args: string list) : Options * string list =
     let rec go (o: Options) (rest: string list) (positional: string list) =
@@ -68,12 +72,13 @@ let private parseOptions (args: string list) : Options * string list =
         | "-o" :: d :: tl -> go { o with OutDir = Some d } tl positional
         | "--output-file" :: f :: tl -> go { o with OutputFile = Some f } tl positional
         | "--function" :: f :: tl -> go { o with Function = Some f } tl positional
+        | "--reverify" :: tl -> go { o with Reverify = true } tl positional
         | "--files" :: d :: tl -> go { o with FilesDir = Some d } tl positional
         | "--format" :: "msbuild" :: tl -> go { o with BuildFormat = true } tl positional
         | "--runtime-checks" :: tl -> go { o with RuntimeChecks = true } tl positional
         | x :: tl -> go o tl (positional @ [ x ])
         | [] -> o, positional
-    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None } args []
+    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false } args []
 
 let private report (o: Options) (ds: Diagnostic list) =
     if o.Json then Console.WriteLine(toJson ds)
@@ -95,12 +100,36 @@ let private parseCommand (file: string) (o: Options) =
             report o (Parser.syntaxDiagnostics file src d)
             1)
 
+/// A program that was verified is remembered next to it, in `.quod-cache/NAME.verified`, as a hash of what the
+/// verdict depends on (Pipeline.verdictKey): `quod run` then starts at once, where proving can take minutes.
+/// The cache is only a speed-up: any doubt (no file, other hash, unwritable directory) means proving again.
+let private cacheFile (file: string) =
+    Path.Combine(Path.GetDirectoryName(Path.GetFullPath file), ".quod-cache", Path.GetFileName file + ".verified")
+
+let private isCached (file: string) (key: string) =
+    try File.Exists(cacheFile file) && File.ReadAllText(cacheFile file).Trim() = key
+    with _ -> false
+
+let private remember (file: string) (key: string) =
+    try
+        let path = cacheFile file
+        let dir = Path.GetDirectoryName path
+        Directory.CreateDirectory dir |> ignore
+        // the folder keeps itself out of version control
+        let ignore' = Path.Combine(dir, ".gitignore")
+        if not (File.Exists ignore') then File.WriteAllText(ignore', "*\n")
+        File.WriteAllText(path, key + "\n")
+    with _ -> ()
+
 /// Check, and report the diagnostics. Ok with the typed program and the verification result,
 /// or Error with the exit code once everything has been reported.
 let private verifyFile (file: string) (src: string) (o: Options) : Result<Typed.TProgram * Vcgen.VerifyResult, int> =
     match Pipeline.check file src o.Settings with
     | Pipeline.Checked(typed, result) ->
         report o result.Diagnostics
+        // really proved, with nothing left out: worth remembering
+        if not o.Settings.AlreadyProved && (Pipeline.errorsOf result).IsEmpty && result.NotAttempted = 0 then
+            Pipeline.verdictKey file src o.Settings |> Option.iter (remember file)
         Ok(typed, result)
     | Pipeline.Rejected ds ->
         report o ds
@@ -189,8 +218,15 @@ let private loadDisk (dir: string) : Result<(string * string) list, string> =
 /// The console is the standard input and output (the lines written are printed when the run ends); the files
 /// are those under `--files DIR`, and what the program leaves is written back there when it ends.
 /// The program is run as it is proved, with no Python or .NET involved.
-let private runCommand (file: string) (o: Options) =
+let private runCommand (file: string) (o0: Options) =
     withFile file (fun src ->
+        // already proved, on this very text: no new proof (the program is still parsed and type-checked)
+        let o =
+            match Pipeline.verdictKey file src o0.Settings with
+            | Some key when not o0.Reverify && isCached file key ->
+                Console.Error.WriteLine("quod: " + file + " was verified earlier and has not changed: run without a new proof (--reverify to prove it again)")
+                { o0 with Settings = { o0.Settings with AlreadyProved = true } }
+            | _ -> o0
         match verifyFile file src o with
         | Result.Error code -> code
         | Ok(typed, result) ->
@@ -199,6 +235,11 @@ let private runCommand (file: string) (o: Options) =
             let capabilityName (t: Typed.Ty) = match t with Typed.TyData d when Capabilities.capabilityTypes.Contains d.DataName -> Some d.DataName | _ -> None
             if not errors.IsEmpty then
                 Console.Error.WriteLine("rejected: " + Pipeline.summary result + "; the program is not run")
+                if result.NotAttempted > 0 then
+                    Console.Error.WriteLine(
+                        "the proof did not finish within the budget (" + (if o.Settings.Budget = 0 then "none" else string o.Settings.Budget + " s")
+                        + "). Prove the program once with: quod check " + file + " --budget 0\n"
+                        + "then `quod run " + file + "` starts at once, as long as the file does not change. Or: quod run " + file + " --budget 0")
                 1
             else
                 match typed.Fns |> List.tryFind (fun f -> f.Name = name) with

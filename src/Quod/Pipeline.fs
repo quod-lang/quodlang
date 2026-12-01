@@ -18,10 +18,14 @@ type Settings =
       /// Stops the check: z3 is killed, and check ends with Failure "cancelled" (quod mcp)
       Cancel: Threading.CancellationToken
       /// Told `done total what` as the check goes on (quod mcp: progress notifications)
-      Progress: float -> int -> string -> unit }
+      Progress: float -> int -> string -> unit
+      /// The proofs were made on this very text by an earlier check (`quod run`, from its cache): parse and
+      /// type-check again, but send nothing to z3 (it need not even be there).
+      AlreadyProved: bool }
 
 let defaultSettings =
-    { Z3 = None; Timeout = 10; Budget = 300; RequireContracts = false; SmtLog = None; Cancel = Threading.CancellationToken.None; Progress = fun _ _ _ -> () }
+    { Z3 = None; Timeout = 10; Budget = 300; RequireContracts = false; SmtLog = None; Cancel = Threading.CancellationToken.None; Progress = fun _ _ _ -> ()
+      AlreadyProved = false }
 
 /// What checking a file gives.
 type Outcome =
@@ -43,6 +47,8 @@ let check (file: string) (src: string) (s: Settings) : Outcome =
         let refused = if typeErrors.IsEmpty then ContractStyle.beforeProofs file typed @ Capabilities.check file typed else []
         if not typeErrors.IsEmpty then Rejected(inFiles typeErrors)
         elif not refused.IsEmpty then Rejected(inFiles refused)
+        elif s.AlreadyProved then
+            Checked(typed, { Diagnostics = loaded.Warnings; Proved = 0; Determined = 0; WithContract = 0; Lemmas = 0; NotAttempted = 0 })
         else
             match Smt.findZ3 s.Z3 with
             | None -> Failure("z3 not found; put it next to quod, set QUOD_Z3, or pass --z3 PATH", 2)
@@ -73,6 +79,19 @@ let check (file: string) (src: string) (s: Settings) : Outcome =
     | Smt.SmtFailure message -> Failure("internal error while talking to z3: " + message, 3)
     | :? IOException as e -> Failure("internal error while talking to z3: " + e.Message, 3)
     | :? ObjectDisposedException as e -> Failure("internal error while talking to z3: " + e.Message, 3)
+
+/// What a verdict depends on, as a hash: the version of quod (z3 comes with it), the text of the program and of
+/// every module of the user it imports (the standard library is in the binary), and `--require-contracts`.
+/// None when the program does not load. The time limits are left out: a verdict "verified" holds whatever they were.
+let verdictKey (file: string) (src: string) (s: Settings) : string option =
+    match (try Modules.load file src with _ -> Result.Error []) with
+    | Ok loaded ->
+        try
+            let modules = [ for KeyValue(name, path) in loaded.Files do if not (path.StartsWith "stdlib/") then yield name + "\n" + File.ReadAllText path ]
+            let text = String.Join("\u0000", [ quodVersion; string s.RequireContracts; src ] @ modules)
+            Some(Convert.ToHexString(Security.Cryptography.SHA256.HashData(Text.Encoding.UTF8.GetBytes text)))
+        with :? IOException -> None
+    | _ -> None
 
 let errorsOf (r: Vcgen.VerifyResult) = r.Diagnostics |> List.filter (fun d -> d.Severity = Error)
 
