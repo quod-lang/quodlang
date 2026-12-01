@@ -271,6 +271,8 @@ let private runCommand (file: string) (o0: Options) =
                             | Some n when n = Capabilities.filesType ->
                                 let entries = initial |> List.fold (fun m (path, text) -> Eval.putEntry m (valueOfString path) (valueOfString text)) []
                                 Eval.VData(n, [ Eval.VMap entries ])
+                            // the clock and the random numbers are the host's (Eval reads them as the program runs)
+                            | Some n when n = Capabilities.clockType || n = Capabilities.randType -> Eval.VData(n, [ Eval.VInt System.Numerics.BigInteger.Zero ])
                             | Some n -> Eval.VData(n, [ Eval.VSeq []; Eval.VSeq(input |> List.map valueOfString) ])
                             | None -> Eval.VBool false
                         let fns = typed.Fns |> List.map (fun g -> g.Name, g) |> Map.ofList

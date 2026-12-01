@@ -1,0 +1,20 @@
+// Randomness, as a capability: a function draws a random number only through a Rand it receives. A Rand
+// is used once, like a Console. Nothing is known of a draw but its range, so a contract that says more
+// is refused, and a function that returns a draw declares its freedom with `loose`. The model keeps the
+// Rand as it is: a draw changes nothing that a contract can see, so a function that only passes a Rand
+// along still has a complete contract.
+struct Rand {
+  state: int,
+}
+
+// The body is a statement so that proofs use the contract only: the body of an expression function is a
+// definition, and what the host draws is not that.
+// A whole number from 0 to n - 1, drawn at random, and the Rand that follows.
+fn below(r: Rand, n: int) -> (Rand, int)
+  requires n > 0
+  ensures result.0 == r
+  ensures 0 <= result.1 < n
+  loose (a, b) => true
+{
+  return (r, r.state % n);
+}

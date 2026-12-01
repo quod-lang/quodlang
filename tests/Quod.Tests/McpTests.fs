@@ -312,3 +312,16 @@ let ``the report says which modules a verdict rests on`` () =
     Assert.True(ok.GetProperty("verified").GetBoolean(), text)
     Assert.Equal("standard library", ok.GetProperty("modules").GetProperty("option").GetString())
     Assert.Contains("modules: option (standard library)", text)
+
+/// 0.8: quod_run replays a program on a clock and a source of random numbers given as numbers: the model's, the same each time.
+[<Fact>]
+let ``quod_run replays a clock and a source of random numbers from the numbers it is given`` () =
+    let program =
+        "import clock\nimport rand\n\n"
+        + "fn roll(r: rand.Rand) -> (rand.Rand, int)\n  ensures 1 <= result.1 <= 6\n  loose (a, b) => true\n{\n  let d = rand.below(r, 6);\n  (d.0, d.1 + 1)\n}\n\n"
+        + "fn elapsed(k: clock.Clock) -> (clock.Clock, int)\n  ensures result.1 >= 0\n  loose (a, b) => true\n{\n  let a = clock.ticks(k);\n  let b = clock.ticks(a.0);\n  (b.0, b.1 - a.1)\n}\n"
+    let rolled, _ = call "quod_run" (withArgs program "\"function\": \"roll\", \"args\": [5]")
+    Assert.Equal("ok", rolled.GetProperty("status").GetString())
+    Assert.Equal("[5,6]", rolled.GetProperty("result").GetRawText())
+    let lasted, _ = call "quod_run" (withArgs program "\"function\": \"elapsed\", \"args\": [100]")
+    Assert.Equal("[102,1]", lasted.GetProperty("result").GetRawText())

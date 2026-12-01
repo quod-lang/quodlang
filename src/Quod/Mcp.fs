@@ -83,6 +83,8 @@ let rec private writeValue (w: Utf8JsonWriter) (v: Eval.Value) =
         w.WriteEndObject()
     // a Console is the lines written: an array of strings
     | Eval.VData(name, [ lines; _ ]) when name = Capabilities.capabilityType -> writeValue w lines
+    // a Clock is its last reading, a Rand its state: one number (what quod_run replays with, in the model)
+    | Eval.VData(name, [ n ]) when name = Capabilities.clockType || name = Capabilities.randType -> writeValue w n
     | Eval.VData(name, xs) ->
         w.WriteStartArray()
         w.WriteStringValue name
@@ -125,6 +127,11 @@ let rec private readValue (t: Ty) (e: JsonElement) : Eval.Value option =
     // a Console is given as the lines already written: [] for a new one
     | TyData d, JsonValueKind.Array when d.DataName = Capabilities.capabilityType ->
         readValue (TySeq(TySeq TyChar)) e |> Option.map (fun lines -> Eval.VData(d.DataName, [ lines; Eval.VSeq [] ]))
+    // a Clock is given as its last reading, a Rand as its state: the model replays them, the same each time
+    | TyData d, JsonValueKind.Number when d.DataName = Capabilities.clockType || d.DataName = Capabilities.randType ->
+        match BigInteger.TryParse(e.GetRawText()) with
+        | true, n -> Some(Eval.VData(d.DataName, [ Eval.VInt n ]))
+        | _ -> None
     // a Files is given as an object from path to text: {} for none
     | TyData d, JsonValueKind.Object when d.DataName = Capabilities.filesType ->
         let entries =

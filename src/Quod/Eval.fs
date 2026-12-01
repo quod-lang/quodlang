@@ -235,6 +235,29 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
             let f = fns.[name]
             let values = args |> List.map go
             match f.Body with
+            // running a program (quod run): the clocks and the random numbers are the host's, not the model's
+            | _ when runsStatements && name = "clock.ticks" ->
+                match values with
+                | [ VData(n, [ VInt last ]) ] ->
+                    let now = BigInteger(System.Diagnostics.Stopwatch.GetTimestamp() * 1000L / System.Diagnostics.Stopwatch.Frequency)
+                    let t = if now < last then last else now
+                    VTuple [ VData(n, [ VInt t ]); VInt t ]
+                | _ -> raise (CannotEvaluate "clock.ticks: not a Clock")
+            | _ when runsStatements && name = "clock.unix" ->
+                match values with
+                | [ c ] -> VTuple [ c; VInt(BigInteger(DateTimeOffset.UtcNow.ToUnixTimeSeconds())) ]
+                | _ -> raise (CannotEvaluate "clock.unix: not a Clock")
+            | _ when runsStatements && name = "rand.below" ->
+                match values with
+                | [ r; VInt n ] when n.Sign > 0 ->
+                    let drawn =
+                        if n <= BigInteger Int64.MaxValue then BigInteger(Random.Shared.NextInt64(int64 n))
+                        else
+                            let bytes = Array.zeroCreate<byte> (n.ToByteArray().Length + 8)
+                            Random.Shared.NextBytes bytes
+                            BigInteger.Remainder(BigInteger(Array.append bytes [| 0uy |]), n)
+                    VTuple [ r; VInt drawn ]
+                | _ -> raise (CannotEvaluate "rand.below: n must be positive")
             | TStmtBody _ when not checking && not runsStatements -> raise (CannotEvaluate("'" + name + "' is a statement function"))
             | _ when checking ->
                 // the caller's obligation: the callee's precondition

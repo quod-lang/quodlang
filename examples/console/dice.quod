@@ -1,0 +1,18 @@
+import console
+import strings
+import rand
+import clock
+
+// Rolls a die, says the roll, and how long the roll took, in milliseconds. `quod run` gives it the host's
+// generator and clock. What a draw and a reading give is not known, so the function is declared loose.
+fn main(c: console.Console, r: rand.Rand, k: clock.Clock) -> (console.Console, rand.Rand, clock.Clock)
+  ensures len(console.written(result.0)) == len(console.written(c)) + 2
+  loose (a, b) => true
+{
+  let t0 = clock.ticks(k);
+  let d = rand.below(r, 6);
+  let t1 = clock.ticks(t0.0);
+  let a = console.say(c, "you rolled " + strings.int_to_string(d.1 + 1));
+  let b = console.say(a, "in " + strings.int_to_string(t1.1 - t0.1) + " ms");
+  (b, d.0, t1.0)
+}

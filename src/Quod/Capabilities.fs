@@ -15,11 +15,17 @@ let capabilityType = "console.Console"
 /// The files, by their flattened name.
 let filesType = "files.Files"
 
+/// The clock, by its flattened name.
+let clockType = "clock.Clock"
+
+/// The source of random numbers, by its flattened name.
+let randType = "rand.Rand"
+
 /// Every capability type: a struct of a module of the standard library, which only that module builds.
-let capabilityTypes = set [ capabilityType; filesType ]
+let capabilityTypes = set [ capabilityType; filesType; clockType; randType ]
 
 /// The functions that read the model: contracts only.
-let private modelFunctions = set [ "console.written"; "console.pending"; "files.contents" ]
+let private modelFunctions = set [ "console.written"; "console.pending"; "files.contents"; "clock.last" ]
 
 let private isCapabilityData (t: Ty) = match t with TyData d -> capabilityTypes.Contains d.DataName | _ -> false
 
@@ -40,7 +46,8 @@ let rec private storesCapability (t: Ty) =
     | TyData d -> d.TypeArgs |> List.exists (fun a -> isCapability a || storesCapability a)
     | _ -> false
 
-let private inModule (name: string) = name.StartsWith "console." || name.StartsWith "files."
+let private inModule (name: string) =
+    name.StartsWith "console." || name.StartsWith "files." || name.StartsWith "clock." || name.StartsWith "rand."
 
 let private children (e: TExpr) : TExpr list =
     match e.Kind with
@@ -64,7 +71,7 @@ let check (file: string) (prog: TProgram) : Diagnostic list =
     for d in prog.Types do
         if not (capabilityTypes.Contains d.DataName) && d.DataCases |> List.exists (fun c -> c.Fields |> List.exists (fun (_, t) -> isCapability t || storesCapability t)) then
             let span = { Start = { Line = 1; Col = 1 }; End = { Line = 1; Col = 1 } }
-            error d.DataName span ("'" + d.DataName + "' holds a Console in a field: a Console is passed and returned, not stored")
+            error d.DataName span ("'" + d.DataName + "' holds a capability (a Console, a Files, a Clock, a Rand) in a field: a capability is passed and returned, not stored")
     for f in prog.Fns do
         if not (inModule f.Name) && not f.IsLemma then
             let fn = f.Name
@@ -72,14 +79,14 @@ let check (file: string) (prog: TProgram) : Diagnostic list =
             let dead = ref false
             // the types
             for p in f.Params do
-                if storesCapability p.Ty then error fn p.Span "a Console cannot be put in a sequence, a map, a set or a type argument: it is passed and returned"
-            if storesCapability f.Ret then error fn f.Span "a Console cannot be put in a sequence, a map, a set or a type argument: it is passed and returned"
+                if storesCapability p.Ty then error fn p.Span "a capability (a Console, a Files, a Clock, a Rand) cannot be put in a sequence, a map, a set or a type argument: it is passed and returned"
+            if storesCapability f.Ret then error fn f.Span "a capability (a Console, a Files, a Clock, a Rand) cannot be put in a sequence, a map, a set or a type argument: it is passed and returned"
             let taken (key: string) =
                 let whole = key.Split('.').[0]
                 consumed.Value |> Set.exists (fun k -> k = key || k = whole || k.StartsWith(key + "."))
             let take (key: string) (span: Span) =
                 if taken key then
-                    error fn span ("'" + key + "' is a Console that has already been used: a Console is used once, so go on with the one that the previous call returned, as in 'let c2 = console.say(c, ...)'")
+                    error fn span ("'" + key + "' is a capability that has already been used: a capability is used once, so go on with the one that the previous call returned, as in 'let c2 = console.say(c, ...)'")
                 consumed.Value <- consumed.Value.Add key
             let release (name: string) =
                 consumed.Value <- consumed.Value |> Set.filter (fun k -> k <> name && not (k.StartsWith(name + ".")))
@@ -97,13 +104,13 @@ let check (file: string) (prog: TProgram) : Diagnostic list =
                     if isCapability ts.[k] then take (n + "." + string k) e.Span
                     elif consumed.Value.Contains n then error fn e.Span ("'" + n + "' has already been used")
                 | ECall(name, args) when modelFunctions.Contains name ->
-                    error fn e.Span ("'" + name + "' reads the model of a capability, for contracts: code cannot read it (what was written, what is left to read, what the files hold)")
+                    error fn e.Span ("'" + name + "' reads the model of a capability, for contracts: code cannot read it (what was written, what is left to read, what the files hold, the last reading of the clock)")
                     ignore args
                 | ECons(_, args) when isCapabilityData e.Ty ->
-                    error fn e.Span "a capability (a Console, a Files) cannot be built: a program receives it, from whoever runs it"
+                    error fn e.Span "a capability (a Console, a Files, a Clock, a Rand) cannot be built: a program receives it, from whoever runs it"
                     ignore args
                 | EField(x, _, _) when isCapabilityData x.Ty ->
-                    error fn e.Span "the model of a capability (the lines of a Console, the files of a Files) is read in contracts, with console.written(c) or files.contents(f); code cannot read it"
+                    error fn e.Span "the model of a capability (the lines of a Console, the files of a Files, the last reading of a Clock) is read in contracts, with console.written(c), files.contents(f) or clock.last(c); code cannot read it"
                 | EIf(c, a, b) ->
                     code c
                     let start = consumed.Value
@@ -129,7 +136,7 @@ let check (file: string) (prog: TProgram) : Diagnostic list =
                 match s.Kind with
                 | SLet(_, n, _, _) when isLemmaBinding n -> ()
                 | SLet(_, n, ty, v) ->
-                    if storesCapability ty then error fn s.Span "a Console cannot be put in a sequence, a map, a set or a type argument: it is passed and returned"
+                    if storesCapability ty then error fn s.Span "a capability (a Console, a Files, a Clock, a Rand) cannot be put in a sequence, a map, a set or a type argument: it is passed and returned"
                     code v
                     release n
                 | SAssign(n, v) ->
@@ -162,7 +169,7 @@ let check (file: string) (prog: TProgram) : Diagnostic list =
                     let isLocal (k: string) = local.Contains(k.Split('.').[0]) && not (Set.contains k entry)
                     consumed.Value <- consumed.Value |> Set.filter (fun k -> not (isLocal k))
                     if not dead.Value && not (Set.isSubset consumed.Value entry) then
-                        error fn s.Span "this loop uses a Console and does not hand it back: end the body by assigning the Console it went on with (c = ...), so that each turn starts with a Console that can be used"
+                        error fn s.Span "this loop uses a capability and does not hand it back: end the body by assigning the capability it went on with (c = ...), so that each turn starts with one that can be used"
                     dead.Value <- false
                     consumed.Value <- afterTest
                 | SAssert _ -> ()
@@ -438,3 +445,167 @@ let csharpFilesRuntime (ns: string) =
           "    }"
           "}"
           "" ]
+
+// --- the modules `clock` and `rand` in the generated code ------------------------------------------
+
+/// clock.py: `Clock()` reads the host's clocks; `Clock(ticks=f, unix=g)` any functions (a test gives its own).
+/// What the proofs rely on is kept here: a reading of `ticks` is never less than the one before.
+let pythonClockRuntime =
+    """# Written by quod, with the program: the clock capability (stdlib/clock.quod). Not generated from Quod.
+from __future__ import annotations
+
+import time as _quod_time
+
+
+class Clock:
+    # What a program reads the time with. Clock() is the host's clocks; Clock(ticks=f, unix=g), any functions
+    # that return whole numbers (a test gives its own). ticks and unix return the same Clock: the proofs
+    # call it the next one, because a Clock is used once.
+
+    def __init__(self, ticks=None, unix=None):
+        self._ticks = ticks if ticks is not None else (lambda: _quod_time.monotonic_ns() // 1000000)
+        self._unix = unix if unix is not None else (lambda: int(_quod_time.time()))
+        self._last = None
+
+
+def ticks(c: Clock):
+    if not isinstance(c, Clock):
+        raise TypeError("a Clock is expected")
+    t = int(c._ticks())
+    # the proofs rely on a clock that never goes back: whatever the function given returns, this one does not
+    if c._last is not None and t < c._last:
+        t = c._last
+    c._last = t
+    return (c, t)
+
+
+def unix(c: Clock):
+    if not isinstance(c, Clock):
+        raise TypeError("a Clock is expected")
+    return (c, int(c._unix()))
+
+
+__all__ = ["Clock", "ticks", "unix"]
+"""
+
+/// rand.py: `Rand()` draws from the system's entropy, `Rand(seed)` from a generator that a seed fixes (a test).
+let pythonRandRuntime =
+    """# Written by quod, with the program: the random capability (stdlib/rand.quod). Not generated from Quod.
+from __future__ import annotations
+
+import random as _quod_random
+
+
+class Rand:
+    # Where a program draws random numbers. Rand() uses the system's entropy; Rand(seed), a generator that the
+    # seed fixes (a test). below returns the same Rand: the proofs call it the next one, because a Rand is used once.
+
+    def __init__(self, seed=None):
+        self._rng = _quod_random.Random(seed)
+
+
+def below(r: Rand, n: int):
+    if not isinstance(r, Rand):
+        raise TypeError("a Rand is expected")
+    if not isinstance(n, int) or isinstance(n, bool):
+        raise TypeError("a whole number is expected, not " + type(n).__name__)
+    if n <= 0:
+        raise ValueError("below needs n > 0")
+    return (r, r._rng.randrange(n))
+
+
+__all__ = ["Rand", "below"]
+"""
+
+/// ClockModule.cs, in the namespace of the program: `new ClockModule.Clock()` reads the host's clocks.
+let private csharpClockRuntimeTemplate =
+    """// Written by quod, with the program: the clock capability (stdlib/clock.quod). Not generated from Quod.
+#pragma warning disable
+using System;
+using System.Diagnostics;
+
+namespace NAMESPACE
+{
+    public static class ClockModule
+    {
+        /// <summary>What a program reads the time with. Clock() is the host's clocks; Clock(ticks, unix) any functions (a test gives its own). Ticks and Unix return the same Clock: the proofs call it the next one, because a Clock is used once.</summary>
+        public sealed class Clock
+        {
+            internal readonly Func<long> _ticks;
+            internal readonly Func<long> _unix;
+            internal long _last = long.MinValue;
+
+            public Clock() : this(null, null) { }
+
+            public Clock(Func<long> ticks, Func<long> unix)
+            {
+                _ticks = ticks ?? (() => Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency);
+                _unix = unix ?? (() => (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds);
+            }
+        }
+
+        /// <summary>A reading of the monotonic clock, in milliseconds. Never less than the one before, whatever the function given returns: the proofs rely on it.</summary>
+        public static (Clock, long) Ticks(Clock c)
+        {
+            if (c == null) throw new ArgumentNullException("c");
+            long t = c._ticks();
+            if (t < c._last) t = c._last;
+            c._last = t;
+            return (c, t);
+        }
+
+        /// <summary>The date and time of the day, in seconds since 1 January 1970 (UTC): the host's wall clock.</summary>
+        public static (Clock, long) Unix(Clock c)
+        {
+            if (c == null) throw new ArgumentNullException("c");
+            return (c, c._unix());
+        }
+    }
+}
+"""
+
+let csharpClockRuntime (ns: string) = csharpClockRuntimeTemplate.Replace("NAMESPACE", ns)
+
+/// RandModule.cs, in the namespace of the program: `new RandModule.Rand()` draws from a system generator.
+let private csharpRandRuntimeTemplate =
+    """// Written by quod, with the program: the random capability (stdlib/rand.quod). Not generated from Quod.
+#pragma warning disable
+using System;
+
+namespace NAMESPACE
+{
+    public static class RandModule
+    {
+        /// <summary>Where a program draws random numbers. Rand() is a system generator; Rand(seed), one that a seed fixes (a test). Below returns the same Rand: the proofs call it the next one, because a Rand is used once.</summary>
+        public sealed class Rand
+        {
+            internal readonly Random _rng;
+
+            public Rand() { _rng = new Random(); }
+
+            public Rand(int seed) { _rng = new Random(seed); }
+        }
+
+        /// <summary>A whole number from 0 to n - 1, drawn at random (n must be positive), and the Rand that follows.</summary>
+        public static (Rand, long) Below(Rand r, long n)
+        {
+            if (r == null) throw new ArgumentNullException("r");
+            if (n <= 0) throw new ArgumentOutOfRangeException("n", "Below needs n > 0");
+            if (n <= int.MaxValue) return (r, r._rng.Next((int)n));
+            // no bias: draws above the largest multiple of n are drawn again
+            ulong un = (ulong)n;
+            ulong bound = ulong.MaxValue - (ulong.MaxValue % un + 1) % un;
+            var bytes = new byte[8];
+            ulong v;
+            do
+            {
+                r._rng.NextBytes(bytes);
+                v = BitConverter.ToUInt64(bytes, 0);
+            } while (v > bound);
+            return (r, (long)(v % un));
+        }
+    }
+}
+"""
+
+let csharpRandRuntime (ns: string) = csharpRandRuntimeTemplate.Replace("NAMESPACE", ns)

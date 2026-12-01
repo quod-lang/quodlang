@@ -1,0 +1,36 @@
+// The clock, as a capability: a function reads the time only through a Clock it receives. A Clock is used
+// once, like a Console. The model is the last reading of a monotonic clock, `clock.last(c)` in contracts:
+// the clock the program is run with never goes back, so a reading is never less than the one before.
+// That is the one thing the proofs may rely on. What the readings are is not known; the host's clock
+// may be wrong, or slow, in ways that are outside the model.
+struct Clock {
+  reading: int,
+}
+
+// The bodies below are the model that the program runs on in a replay; they are written as statements so that
+// proofs use the contracts only: the body of an expression function is a definition, and the host's clock is not that.
+
+// The last reading of the monotonic clock, in milliseconds (in contracts only).
+fn last(c: Clock) -> int
+{
+  c.reading
+}
+
+// A reading of the monotonic clock, in milliseconds from an origin nobody knows: it is for measuring a
+// duration, the difference of two readings, which is never negative. The Clock that follows.
+fn ticks(c: Clock) -> (Clock, int)
+  ensures result.1 >= last(c)
+  ensures last(result.0) == result.1
+  loose (a, b) => true
+{
+  return (Clock(c.reading + 1), c.reading + 1);
+}
+
+// The date and time of the day, in seconds since 1 January 1970 (UTC). It is the host's wall clock,
+// which can be set back: nothing is known of the value, and the last monotonic reading is unchanged.
+fn unix(c: Clock) -> (Clock, int)
+  ensures last(result.0) == last(c)
+  loose (a, b) => true
+{
+  return (c, 0);
+}

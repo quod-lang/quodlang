@@ -1854,7 +1854,10 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
                 | _ -> [ e ]
             let relates (c: TExpr) = mentions l.Left c && mentions l.Right c
             let unrelated = not total && not (conjuncts l.Relation |> List.exists relates)
-            if total || unrelated then
+            // a function that is given a Clock or a Rand is loose because of what the host draws or reads: its freedom
+            // is real and total there, and no relation would say more (stdlib/rand.quod, stdlib/clock.quod)
+            let fromHost = f.Params |> List.exists (fun p -> match p.Ty with TyData d -> d.DataName = "clock.Clock" || d.DataName = "rand.Rand" | _ -> false)
+            if (total || unrelated) && not fromHost then
                 diags.Add
                     { File = file; Span = f.Span; Kind = "completeness"; Status = "loose-accepts-all"; Severity = Warning
                       Fn = Some f.Name; Property = Some "the 'loose' relation restricts the results"

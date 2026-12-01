@@ -270,6 +270,38 @@ fn copy(f: files.Files, from: string, to: string) -> files.Files
 - **`quod run fichier.quod --files DOSSIER`** charge les fichiers de `DOSSIER` (au plus 1000 fichiers de 1 Mo, tous en UTF-8) dans le modèle, exécute `main(c: console.Console, f: files.Files) -> (console.Console, files.Files)` (des capacités quelconques en entrée, les mêmes en sortie, en tuple quand il y en a plusieurs), puis écrit dans `DOSSIER` ce que le programme a changé ou supprimé, à la fin. `quod_run` du serveur MCP prend un `Files` sous forme d'un objet du chemin vers le texte (`{}` pour aucun) et rend les fichiers obtenus.
 - **C# :** `FilesModule.ReadFile`, `WriteFile` et `DeleteFile` rendent le même objet (`ReadFile` la paire, avec une `Option.Option_string`).
 
+### Capacités : l'horloge et le hasard
+
+*Nouveau en 0.8.* `import clock` donne le type `clock.Clock`, `import rand` le type `rand.Rand`. Ce sont des capacités comme la console : une fonction qui n'en a aucune parmi ses paramètres ne peut ni lire l'heure ni tirer un nombre, et chacune s'utilise une fois, ne peut pas être construite par un programme, ni gardée dans une séquence, une table, un ensemble, un champ ou un argument de type.
+
+```rust
+import clock
+import rand
+
+fn roll(r: rand.Rand) -> (rand.Rand, int)
+  ensures 1 <= result.1 <= 6
+  loose (a, b) => true
+{
+  let d = rand.below(r, 6);
+  (d.0, d.1 + 1)
+}
+
+fn elapsed(k: clock.Clock) -> (clock.Clock, int)
+  ensures result.1 >= 0          // prouvé : l'horloge ne recule pas
+  loose (a, b) => true
+{
+  let a = clock.ticks(k);
+  let b = clock.ticks(a.0);
+  (b.0, b.1 - a.1)
+}
+```
+
+- **Ce qu'un contrat peut supposer.** `rand.below(r, n)` exige `n > 0` et rend le même `Rand` et un entier de `0` à `n - 1` : on ne sait rien d'autre du tirage. `clock.ticks(c)` rend une lecture d'une horloge monotone, en millisecondes depuis une origine que personne ne connaît, et la `Clock` suivante ; dans un contrat, `clock.last(c)` est la dernière lecture, et `ticks` rend une lecture qui n'est pas inférieure : la différence de deux lectures n'est jamais négative, et c'est tout. `clock.unix(c)` rend la date et l'heure en secondes depuis le 1er janvier 1970 (UTC), dont on ne sait rien (une horloge murale peut être remise en arrière), et laisse `clock.last` inchangé. Les preuves n'utilisent que ces contrats, pas les corps du modèle.
+- **La liberté se déclare.** Ce qu'un tirage ou une lecture donne n'est pas déterminé par les entrées : une fonction qui le rend, ou qui en dépend, a un contrat que deux résultats satisfont, et le contrôle de complétude le refuse sauf si elle est déclarée `loose`. Pour une fonction qui reçoit une `Clock` ou un `Rand`, `loose (a, b) => true` est la bonne déclaration, et l'avertissement qu'elle accepte tous les résultats n'est pas donné.
+- **Ce que le modèle laisse de côté.** L'hypothèse que l'horloge ne recule pas est celle que les preuves ajoutent à celles de l'hôte : le code généré la garantit (une lecture n'est jamais inférieure à la précédente, quoi que rende la fonction donnée à la `Clock`). Un tirage est aussi aléatoire que le générateur de l'hôte.
+- **Python :** `clock.Clock()` et `rand.Rand()` utilisent l'hôte ; `clock.Clock(ticks=f, unix=g)` et `rand.Rand(seed)` donnent à un test ses propres lectures et un générateur fixé. **C# :** `new ClockModule.Clock()`, `new ClockModule.Clock(ticks, unix)` (deux `Func<long>`), `new RandModule.Rand()`, `new RandModule.Rand(seed)` ; `ClockModule.Ticks` et `Unix`, `RandModule.Below`, rendent le même objet (la paire, avec le long).
+- **`quod run`** donne au programme l'horloge et le générateur de l'hôte. `quod_run` du serveur MCP prend une `Clock` et un `Rand` sous la forme d'un nombre chacun (la dernière lecture, l'état) et rejoue le modèle, le même à chaque fois : une lecture vaut la précédente plus un, un tirage vaut `state % n`.
+
 ### Modules
 
 Depuis la 0.3, un fichier est un module, qui porte le nom du fichier. `import nom`, en tête de fichier, trouve `nom.quod` à côté de lui.

@@ -415,3 +415,86 @@ let ``a program already proved is type-checked again but sends nothing to z3`` (
     match Quod.Pipeline.check "p.quod" "fn bad(x: int) -> int { true }" s with
     | Quod.Pipeline.Rejected _ -> ()
     | other -> failwithf "%A" other
+
+// --- the clock and the random numbers (0.8) ----------------------------------------------------------
+
+let private elapsed =
+    "import clock\n\nfn elapsed(k: clock.Clock) -> (clock.Clock, int)\n  ensures result.1 >= 0\n  loose (a, b) => true\n"
+    + "{\n  let a = clock.ticks(k);\n  let b = clock.ticks(a.0);\n  (b.0, b.1 - a.1)\n}\n"
+
+let private roll =
+    "import rand\n\nfn roll(r: rand.Rand) -> (rand.Rand, int)\n  ensures 1 <= result.1 <= 6\n  loose (a, b) => true\n"
+    + "{\n  let d = rand.below(r, 6);\n  (d.0, d.1 + 1)\n}\n"
+
+[<Fact>]
+let ``a duration is never negative, from the monotonic clock the model admits`` () =
+    verified elapsed
+
+[<Fact>]
+let ``nothing is known of a draw but its range, nor of the wall clock`` () =
+    let proofFails (src: string) =
+        withMain src (fun _ outcome ->
+            match outcome with
+            | Checked(_, r) -> Assert.True(errorsOf r |> List.exists (fun d -> d.Kind = "proof"), "no failed proof")
+            | other -> failwithf "%A" other)
+    proofFails (roll.Replace("1 <= result.1 <= 6", "result.1 == 3"))
+    proofFails (elapsed.Replace("result.1 >= 0", "result.1 > 0"))
+    proofFails "import clock\n\nfn now(k: clock.Clock) -> (clock.Clock, int)\n  ensures result.1 > 1000\n  loose (a, b) => true\n{\n  clock.unix(k)\n}\n"
+
+[<Fact>]
+let ``a function that returns what a draw gave must declare its freedom`` () =
+    withMain (roll.Replace("  loose (a, b) => true\n", "")) (fun _ outcome ->
+        match outcome with
+        | Checked(_, r) -> Assert.True(errorsOf r |> List.exists (fun d -> d.Message.Contains "two different results"))
+        | other -> failwithf "%A" other)
+
+[<Fact>]
+let ``a clock and a source of random numbers are used once, cannot be built, and cannot be read in code`` () =
+    rejected "has already been used" "import clock\n\nfn bad(k: clock.Clock) -> (clock.Clock, int) {\n  let a = clock.ticks(k);\n  clock.ticks(k)\n}\n"
+    rejected "has already been used" "import rand\n\nfn bad(r: rand.Rand) -> (rand.Rand, int) {\n  let a = rand.below(r, 6);\n  rand.below(r, 6)\n}\n"
+    rejected "cannot be built" "import clock\n\nfn bad(k: clock.Clock) -> clock.Clock {\n  clock.Clock(0)\n}\n"
+    rejected "cannot be built" "import rand\n\nfn bad(r: rand.Rand) -> rand.Rand {\n  rand.Rand(1)\n}\n"
+    rejected "reads the model" "import clock\n\nfn bad(k: clock.Clock) -> int {\n  clock.last(k)\n}\n"
+    rejected "cannot be put in a sequence" "import rand\n\nfn bad(r: rand.Rand) -> seq<rand.Rand> {\n  [r]\n}\n"
+
+[<Fact>]
+let ``rand.below refuses a call that does not show n is positive`` () =
+    withMain "import rand\n\nfn bad(r: rand.Rand, n: int) -> (rand.Rand, int)\n{\n  rand.below(r, n)\n}\n" (fun _ outcome ->
+        match outcome with
+        | Checked(_, r) -> Assert.True(errorsOf r |> List.exists (fun d -> d.Kind = "proof"), "no failed proof")
+        | other -> failwithf "%A" other)
+
+[<Fact>]
+let ``the generated Python reads the clock that goes forward and draws within the range`` () =
+    // one file with both programs: their imports put together
+    let both = "import clock\nimport rand\n\n" + elapsed.Replace("import clock\n\n", "") + "\n" + roll.Replace("import rand\n\n", "")
+    withMain both (fun dir outcome ->
+        match outcome with
+        | Checked(typed, r) ->
+            let file = Path.Combine(dir, "main.quod")
+            match generate (Python false) file typed r false with
+            | Result.Error why -> failwith why
+            | Ok g ->
+                File.WriteAllText(Path.Combine(dir, "main.py"), g.Code)
+                for m, text in g.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
+                // the host's clock goes back (10, then 4): the Clock does not
+                let script =
+                    "import clock, rand, main; "
+                    + "ts = iter([10, 4]); k = clock.Clock(ticks=lambda: next(ts)); print(main.elapsed(k)[1]); "
+                    + "r = rand.Rand(7); draws = [main.roll(r)[1] for _ in range(200)]; print(min(draws), max(draws))"
+                let psi = Diagnostics.ProcessStartInfo("python", "-c \"" + script + "\"")
+                psi.WorkingDirectory <- dir
+                psi.RedirectStandardOutput <- true
+                psi.RedirectStandardError <- true
+                psi.UseShellExecute <- false
+                use p = Diagnostics.Process.Start psi
+                let out = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd()
+                p.WaitForExit()
+                Assert.Equal("0\n1 6", out.Trim().Replace("\r\n", "\n"))
+            match generate (CSharp Quod.CodegenCSharp.defaultOptions) file typed r false with
+            | Result.Error why -> failwith why
+            | Ok g ->
+                Assert.Contains("(ClockModule.Clock, long) Elapsed(ClockModule.Clock k)", g.Code)
+                Assert.Contains("RandModule.Below(r, 6L)", g.Code)
+                Assert.Contains("Never less than the one before", g.Imported |> List.find (fun (m, _) -> m = "clock") |> snd)
+        | other -> failwithf "%A" other)

@@ -267,6 +267,38 @@ fn copy(f: files.Files, from: string, to: string) -> files.Files
 - **`quod run file.quod --files DIR`** loads the files under `DIR` (at most 1000 files of 1 MB, all UTF-8) into the model, runs `main(c: console.Console, f: files.Files) -> (console.Console, files.Files)` (any capabilities in, the same ones out, as a tuple when there are several), then writes back to `DIR` what the program changed or deleted, when it ends. `quod_run` of the MCP server takes a `Files` as an object from path to text (`{}` for none) and returns the files that result.
 - **C#:** `FilesModule.ReadFile`, `WriteFile` and `DeleteFile` return the same object (`ReadFile` the pair, with an `Option.Option_string`).
 
+### Capabilities: the clock and random numbers
+
+*New in 0.8.* `import clock` gives the type `clock.Clock`, `import rand` the type `rand.Rand`. They are capabilities like the console: a function that has none among its parameters cannot read the time or draw a number, and each is used once, cannot be built by a program, and cannot be kept in a sequence, a map, a set, a field or a type argument.
+
+```rust
+import clock
+import rand
+
+fn roll(r: rand.Rand) -> (rand.Rand, int)
+  ensures 1 <= result.1 <= 6
+  loose (a, b) => true
+{
+  let d = rand.below(r, 6);
+  (d.0, d.1 + 1)
+}
+
+fn elapsed(k: clock.Clock) -> (clock.Clock, int)
+  ensures result.1 >= 0          // proved: the clock never goes back
+  loose (a, b) => true
+{
+  let a = clock.ticks(k);
+  let b = clock.ticks(a.0);
+  (b.0, b.1 - a.1)
+}
+```
+
+- **What a contract can rely on.** `rand.below(r, n)` needs `n > 0` and returns the same `Rand` and a whole number from `0` to `n - 1`: nothing else is known of it. `clock.ticks(c)` returns a reading of a monotonic clock, in milliseconds from an origin nobody knows, and the `Clock` that follows; in a contract, `clock.last(c)` is the last reading, and `ticks` returns a reading that is not less than it: the difference of two readings is never negative, and that is all. `clock.unix(c)` returns the date and time of the day, in seconds since 1 January 1970 (UTC), about which nothing is known (a wall clock can be set back), and leaves `clock.last` as it was. The proofs use these contracts only, not the model's bodies.
+- **The freedom is declared.** What a draw or a reading gives is not determined by the inputs, so a function that returns it, or something that depends on it, has a contract that two results satisfy: the completeness check refuses it unless it is declared with `loose`. For a function that is given a `Clock` or a `Rand`, `loose (a, b) => true` is the right declaration, and the warning that it accepts every result is not given.
+- **What the model leaves out.** The hypothesis that the clock does not go back is the one the proofs add to the host's: the generated code keeps it (a reading is never less than the one before, whatever the function given to the `Clock` returns). A draw is as random as the host's generator.
+- **Python:** `clock.Clock()` and `rand.Rand()` use the host; `clock.Clock(ticks=f, unix=g)` and `rand.Rand(seed)` give a test its own readings and a fixed generator. **C#:** `new ClockModule.Clock()`, `new ClockModule.Clock(ticks, unix)` (two `Func<long>`), `new RandModule.Rand()`, `new RandModule.Rand(seed)`; `ClockModule.Ticks` and `Unix`, `RandModule.Below`, return the same object (the pair, with the long).
+- **`quod run`** gives a program the host's clock and generator. `quod_run` of the MCP server takes a `Clock` and a `Rand` as a number each (the last reading, the state) and replays the model, which is the same each time: a reading is one more than the one before, a draw is `state % n`.
+
 ### Modules
 
 Since 0.3, a file is a module, named after the file. `import name`, at the top of a file, finds `name.quod` next to it.
