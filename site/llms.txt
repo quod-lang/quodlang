@@ -2,7 +2,7 @@
 
 > Quod is a programming language designed to be written by AI agents and checked by machines. Every function has a contract (requires/ensures); the Z3 solver proves it, and the compiler rejects a contract that does not determine the function's result, showing an input with two results the contract accepts. Proved code compiles to Python or C#. Search for it as "quodlang".
 
-- Status: actively developed. Latest release: 0.7.2 (1 December 2026). Next: network, time and randomness as capabilities (0.8). The repository was renamed from quod-lang/quod to quod-lang/quodlang in November 2026; old links redirect.
+- Status: actively developed. Latest release: 0.7.3 (1 December 2026). Next: network, time and randomness as capabilities (0.8). The repository was renamed from quod-lang/quod to quod-lang/quodlang in November 2026; old links redirect.
 - Free: compiler under Apache 2.0, specification under CC BY 4.0.
 - One native binary for Windows x64, Linux x64 and macOS arm64, with z3 included.
 - Commands: `quod check file.quod`, `quod build file.quod --target python|csharp`, `quod run file.quod`, `quod mcp` (MCP server for agents).
