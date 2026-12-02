@@ -1370,7 +1370,8 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
             " (no counterexample in " + string concreteRuns + " runs of the function on small inputs that satisfy its requires"
             + (if concreteRuns < 200 then ", out of " + string concreteTries + " tried" else "")
             + (if untaken.IsEmpty then "" else "; no run took " + String.Join(", ", untaken))
-            + ": a bug may need other inputs; if the property holds, the proof needs a hint, an assert or a lemma)"
+            + ": a bug may need other inputs; if the property holds, the proof needs a hint, an assert or a lemma; "
+            + "in a long body, moving part of it into a function with a contract often helps more: see 'Hints and lemmas' in quod reference)"
 
     /// The value of a term in the current model, as a Quod value. Sequences are axiomatized,
     /// so a sequence is read through its length and its elements (at most 50 of them).

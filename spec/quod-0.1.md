@@ -235,7 +235,7 @@ fn greet(c: console.Console, name: string) -> console.Console
 - **The model.** In a contract, `console.written(c)` is the `seq<string>` of the lines written so far and `console.pending(c)` the lines still to be read (what the one who runs the program gives is not known: it is any sequence). `console.say(c, line)` has the contract `written(result) == written(c) + [line]` and leaves `pending` as it is; `console.read_line(c)` returns `None` and leaves everything as it is when `pending(c)` is empty, and otherwise `Some(pending(c)[0])` with `pending(result) == pending(c)[1..]`. The proofs rest on this model; the real console (a stream) is not verified, as the host is not. **A contract must also say what it does to `pending`**: one that does not leaves two results possible, and the completeness check says so.
 - **A `Console` is used once.** `let d = console.say(c, "a")` consumes `c`; naming `c` again is an error. Each branch of an `if` or `match` may use it; a loop that uses a console must end each turn by assigning the one it went on with (`d = console.say(d, ...)`).
 - **A program cannot build a `Console`, read its model (`written`, `pending`) in code, or keep one in a sequence, a map, a set, a field or a type argument.** It receives one, and passes it on or returns it (alone or in a tuple). A function with no `Console` among its parameters cannot write.
-- **`quod run file.quod [--function NAME]`** checks the file, then runs `main(c: console.Console) -> console.Console` with the evaluator and prints the lines written (at the end of the run). Proving can take minutes, so a program that `quod check` or `quod run` has verified is remembered (a hash of its text and of the modules it imports, in `.quod-cache/` next to it): while it does not change, `quod run` runs it without proving it again; `--reverify` proves it again. When the proof does not finish within the budget (300 s by default), the program is not run: prove it once with `quod check file.quod --budget 0`. What the program reads is the standard input, taken whole before the run starts (nothing when it is a terminal). `quod_run` of the MCP server takes a console as the array of lines already written (`[]`), or as `{"written": [...], "input": [...]}` to give lines to read, and returns the lines written.
+- **`quod run file.quod [--function NAME]`** checks the file, then runs `main(c: console.Console) -> console.Console` with the evaluator and prints the lines written (at the end of the run). Proving can take minutes, so a program that `quod check` or `quod run` has verified is remembered (a hash of its text and of the modules it imports, in `.quod-cache/` next to it): while it does not change, `quod run` runs it without proving it again; `--reverify` proves it again. When the proof does not finish within the budget (300 s by default), the program is not run: prove it once with `quod check file.quod --budget 0`. What the program reads is the standard input, taken whole before the run starts (nothing when it is a terminal). `main` may take any of the capabilities (a `Console`, `Files`, a `Clock`, a `Rand`), in any order, and returns the same ones in the same order, as a tuple when there are several. `quod_run` of the MCP server takes a console as the array of lines already written (`[]`), or as `{"written": [...], "input": [...]}` to give lines to read, and returns the lines written.
 - **Python:** `console.Console()` uses the standard output and input, `console.Console(stream, source)` any text streams; `console.say` and `console.read_line` return the same object (and `read_line` the pair). **C#:** `new ConsoleModule.Console()`, or `new ConsoleModule.Console(textWriter, textReader)`; `ConsoleModule.Say` and `ConsoleModule.ReadLine` return the same object (`ReadLine` the pair, with an `Option.Option_string`).
 
 ### Capabilities: files
@@ -298,6 +298,20 @@ fn elapsed(k: clock.Clock) -> (clock.Clock, int)
 - **What the model leaves out.** The hypothesis that the clock does not go back is the one the proofs add to the host's: the generated code keeps it (a reading is never less than the one before, whatever the function given to the `Clock` returns). A draw is as random as the host's generator.
 - **Python:** `clock.Clock()` and `rand.Rand()` use the host; `clock.Clock(ticks=f, unix=g)` and `rand.Rand(seed)` give a test its own readings and a fixed generator. **C#:** `new ClockModule.Clock()`, `new ClockModule.Clock(ticks, unix)` (two `Func<long>`), `new RandModule.Rand()`, `new RandModule.Rand(seed)`; `ClockModule.Ticks` and `Unix`, `RandModule.Below`, return the same object (the pair, with the long).
 - **`quod run`** gives a program the host's clock and generator. `quod_run` of the MCP server takes a `Clock` and a `Rand` as a number each (the last reading, the state) and replays the model, which is the same each time: a reading is one more than the one before, a draw is `state % n`.
+
+### The standard library
+
+Modules written in Quod and proved, embedded in the binary; `import name` finds them after the files next to the program.
+Their contracts are the specification; `quod check` does not show warnings about them.
+
+- **`option`**: `enum Option<T> { None, Some(T) }`, `enum Result<T, E> { Ok(T), Err(E) }`; `option.is_some(o) -> bool`,
+  `option.value_or(o, other) -> T`, `option.is_ok(r) -> bool`.
+- **`strings`** (ASCII only; nothing depends on a locale): `is_digit(c)`, `is_space(c)` (space, tab, newline and carriage return),
+  `is_letter(c)`, `starts_with(s, p)`, `ends_with(s, p)`, `find(s, p) -> int` (the first position, or -1), `trim(s) -> string`
+  (without spaces, as `is_space` says, at both ends), `join(xs, sep)`, `split(s, sep: char) -> seq<string>`,
+  `is_int(s) -> bool` (an optional leading `-`, then digits: no `+`, no space), `parse_int(s) -> int` (for an `s` that `is_int`),
+  `int_to_string(n) -> string`.
+- **`maps`**: `get_or(m, k, other) -> V`, `count_up(m, k) -> map<K, nat>`, `merge(a, b)` (for a key in both, the value of `b`). **`console`**, **`files`**, **`clock`**, **`rand`**: the capabilities, above.
 
 ### Modules
 
@@ -383,6 +397,11 @@ What a proof needs beyond the contracts is written in the code, and checked like
   A lemma has no value, so it cannot appear in an expression, and nothing it proves can change
   what the code computes. It is not subject to the completeness check (it has no result to
   determine), and the summary counts lemmas apart.
+- **A proof that times out**, typically a loop measure or invariant in a long body, is rarely helped by one more `assert`:
+  the obligation carries everything the body unfolds (the definitions of the expression functions it calls,
+  `strings` included). Move the part of the body that handles one turn into a function with a contract: a caller
+  knows a statement function by its contract alone, so the loop's obligation no longer sees what is inside.
+  The contract stays as strong as it was (say what is written, what is left to read, what is returned), so nothing is lost.
 - An `exists` in an invariant or an `ensures` needs its witness: keep, in a variable, the index
   that makes it true, and state the fact for that index; the solver does not invent witnesses.
 - Facts about `a % n` for an `n` the solver does not know are mostly beyond Z3 (nonlinear
@@ -533,9 +552,16 @@ of time is not proved: the function's definition stays unknown to the solver.
 
 ## C# backend
 
-- One class per Quod file (`--namespace`, `Quod.Generated` by default), in `Name.g.cs`. The code stays
-  within C# 7.3 and the standard library, for .NET Framework 4.7.2 as for .NET Core and later. A project
-  on .NET Framework needs no extra reference for integers.
+- One class per Quod file (`--namespace`, `Quod.Generated` by default), in `Name.g.cs`. The code uses
+  the standard library only, and compiles with C# 7.3, so with .NET Framework 4.7.2 as with .NET Core and later.
+  A project on .NET Framework needs no extra reference for integers.
+- **The C# version** is `--csharp-version V` (`7.3`, `8` to `14`, or `latest`; `latest`, the newest the generator
+  knows, is the default; `quod_build` has `csharp_version`). It changes how the file reads, not what it does: from 8,
+  `#nullable enable`, so that a caller's compiler sees a `string` as never null (it never is); from 10, a file-scoped
+  namespace (`namespace N;`). The behavior is the same in every version, which the tests check by running the same
+  programs compiled with C# 7.3, 8 and 14. **Code for an older project** (.NET Framework 4.7.2) is asked for with
+  `--csharp-version 7.3`. Quod.Build gives each project its own `LangVersion` (7.3 for an old-style project, which says
+  none); `QuodCSharpVersion` overrides it.
 - Each function is a public method in PascalCase and a private implementation `_quod_f_name`, which
   Quod code calls. Lemmas are not generated. Two functions with the same public name are refused.
 - `int` and `nat` are `long`, computed in `checked` (an overflow raises `OverflowException`; use `i64` to have it proved impossible), `bool` is `bool`, `seq<T>` is `IReadOnlyList<T>` (not copied on entry),

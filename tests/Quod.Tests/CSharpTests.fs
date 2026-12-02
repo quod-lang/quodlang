@@ -44,14 +44,14 @@ let private runner =
     + "    static void Main()\n    {\n"
 
 /// Compile the generated classes and the calls into one program, and run it: label -> what it printed.
-let private buildAndRunWith (defines: string) (framework: string) (sources: (string * string) list) (calls: string list) : Map<string, string> =
+let private buildAndRunFull (langVersion: string) (defines: string) (framework: string) (sources: (string * string) list) (calls: string list) : Map<string, string> =
     let dir = Directory.CreateTempSubdirectory("quod-cs-").FullName
     try
-        // C# 7.3 is what .NET Framework has: the code must compile with it on every target
+        // C# 7.3 is what .NET Framework has: by default the code must compile with it on every target
         File.WriteAllText(
             Path.Combine(dir, "T.csproj"),
             "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>" + framework
-            + "</TargetFramework><LangVersion>7.3</LangVersion><TreatWarningsAsErrors>true</TreatWarningsAsErrors>"
+            + "</TargetFramework><LangVersion>" + langVersion + "</LangVersion><TreatWarningsAsErrors>true</TreatWarningsAsErrors>"
             + "<InvariantGlobalization>true</InvariantGlobalization><EnableDefaultCompileItems>true</EnableDefaultCompileItems>"
             + "<DefineConstants>$(DefineConstants);" + defines + "</DefineConstants></PropertyGroup>\n"
             + (if framework = "net472" then "  <ItemGroup><Reference Include=\"System.Numerics\" /></ItemGroup>\n" else "")
@@ -77,13 +77,17 @@ let private buildAndRunWith (defines: string) (framework: string) (sources: (str
     finally
         try Directory.Delete(dir, true) with _ -> ()
 
+let private buildAndRunWith = buildAndRunFull "7.3"
+
 let private buildAndRun = buildAndRunWith ""
 
-let private generated (index: int) (src: string) (checks: Set<string>) (allRequires: bool) =
-    let options = { Namespace = "T" + string index; CheckAllRequires = allRequires }
+let private generatedAt (lang: int) (index: int) (src: string) (checks: Set<string>) (allRequires: bool) =
+    let options = { Namespace = "T" + string index; CheckAllRequires = allRequires; LangVersion = lang }
     match generate "p.quod" (typedOf src) checks options with
     | Ok code -> "P" + string index + ".g.cs", code
     | Result.Error why -> failwith why
+
+let private generated = generatedAt 703
 
 /// The programs of the repository: inputs drawn as for Python, results compared with the evaluator.
 let private repoPrograms =
@@ -99,14 +103,14 @@ let private repoPrograms =
                + "fn slices(xs: seq<int>, k: nat) -> seq<int> requires k <= len(xs) { xs[k..] + xs[..k] }\n"
                + "fn build(n: nat) -> seq<int> { let mut r: seq<int> = []; let mut i = 0; while i < n invariant 0 <= i && i <= n decreases n - i { r = r + [i]; i = i + 1; } return r; }\n" ])
 
-let private differentialOn (framework: string) =
+let private differentialAt (langText: string) (lang: int) (framework: string) =
     let rnd = Random 20261104
     let sources = ResizeArray()
     let calls = ResizeArray()
     let expected = ResizeArray()
     for i, src in List.indexed repoPrograms.Value do
         let typed = typedOf src
-        sources.Add(generated i src Set.empty false)
+        sources.Add(generatedAt lang i src Set.empty false)
         let ev = Evaluator(typed.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList)
         for f in typed.Fns |> List.filter (fun f -> not f.IsLemma) do
             let mutable found, tries = 0, 0
@@ -125,12 +129,21 @@ let private differentialOn (framework: string) =
                         expected.Add((label, valueText value))
                     | None -> ()
     Assert.True(expected.Count > 100, "too few cases: " + string expected.Count)
-    let got = buildAndRun framework (List.ofSeq sources) (List.ofSeq calls)
+    let got = buildAndRunFull langText "" framework (List.ofSeq sources) (List.ofSeq calls)
     for label, value in expected do
         Assert.Equal(value, got.[label])
 
+let private differentialOn = differentialAt "7.3" 703
+
 [<Fact>]
 let ``the programs of the repository run in C# as in the evaluator`` () = differentialOn "net10.0"
+
+// 0.9: the same programs, in the style of C# 8 (nullable reference types) and of the newest C# (file-scoped namespace)
+[<Fact>]
+let ``they run the same in the style of C# 8`` () = differentialAt "8.0" 800 "net10.0"
+
+[<Fact>]
+let ``they run the same in the style of the newest C#`` () = differentialAt "14.0" 1400 "net10.0"
 
 [<Fact>]
 let ``they do on .NET Framework 4.7.2 too, where it can be built`` () =
@@ -482,3 +495,38 @@ let ``a map with lists of numbers as values runs in C# as in Python`` () =
     Assert.Equal("true", got.["same"])
     Assert.Equal("false", got.["not same"])
     Assert.Equal("3", got.["grouped"])
+
+// --- the C# version (0.9): what the generated code looks like, by version ---------------------------
+
+[<Fact>]
+let ``a C# version is read as the command line, MSBuild and a project say it`` () =
+    let read t = match parseLangVersion t with Ok v -> v | Result.Error why -> failwith why
+    Assert.Equal(703, read "7.3")
+    Assert.Equal(800, read "8")
+    Assert.Equal(800, read "8.0")
+    Assert.Equal(1200, read "12.0")
+    Assert.Equal(latestLangVersion, read "latest")
+    Assert.Equal(latestLangVersion, read "default")
+    Assert.Equal(latestLangVersion, read "preview")
+    // a version the generator does not know yet is written as the newest it knows
+    Assert.Equal(latestLangVersion, read "99")
+    for bad in [ "7.2"; "7"; "6"; "abc"; ""; "8.x" ] do
+        Assert.True((match parseLangVersion bad with Result.Error _ -> true | Ok _ -> false), bad)
+
+[<Fact>]
+let ``the nullable annotations come with C# 8, the namespace of the file with C# 10`` () =
+    let text (lang: int) =
+        match generate "p.quod" (typedOf "fn f(x: int) -> int ensures result == x + 1 { x + 1 }") Set.empty { defaultOptions with Namespace = "N"; LangVersion = lang } with
+        | Ok code -> code
+        | Result.Error why -> failwith why
+    let old, eight, ten = text 703, text 800, text 1000
+    Assert.DoesNotContain("#nullable", old)
+    Assert.Contains("namespace N\n{\n", old)
+    Assert.Contains("#nullable enable", eight)
+    Assert.Contains("namespace N\n{\n", eight)
+    Assert.Contains("#nullable enable", ten)
+    Assert.Contains("namespace N;\n", ten)
+    Assert.DoesNotContain("\n{\n    public static class", ten)
+    Assert.Contains("\npublic static class P\n{\n", ten)
+    // the default is the newest
+    Assert.Equal(text latestLangVersion, (match generate "p.quod" (typedOf "fn f(x: int) -> int ensures result == x + 1 { x + 1 }") Set.empty { defaultOptions with Namespace = "N" } with Ok c -> c | Result.Error w -> failwith w))

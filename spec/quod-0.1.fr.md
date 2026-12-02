@@ -549,8 +549,15 @@ déplié, est classé `restated`.
 ## Backend C#
 
 - Une classe par fichier Quod (`--namespace`, `Quod.Generated` par défaut), dans `Nom.g.cs`. Le code reste
-  dans C# 7.3 et la bibliothèque standard, pour .NET Framework 4.7.2 comme pour .NET Core et suivants. Un
-  projet .NET Framework n'a pas de référence de plus pour les entiers.
+  dans la bibliothèque standard, et se compile avec C# 7.3, donc avec .NET Framework 4.7.2 comme avec .NET Core et suivants.
+  Un projet .NET Framework n'a pas de référence de plus pour les entiers.
+- **La version de C#** est `--csharp-version V` (`7.3`, `8` à `14`, ou `latest` ; `latest`, la plus récente que le
+  générateur connaît, est le défaut ; `quod_build` a `csharp_version`). Elle change la façon dont le fichier se lit, pas
+  ce qu'il fait : dès la 8, `#nullable enable`, pour que le compilateur d'un appelant voie une `string` comme jamais nulle
+  (elle ne l'est jamais) ; dès la 10, un espace de noms de fichier (`namespace N;`). Le comportement est le même dans
+  toutes les versions, ce que les tests vérifient en exécutant les mêmes programmes compilés avec C# 7.3, 8 et 14.
+  **Le code d'un projet ancien** (.NET Framework 4.7.2) se demande avec `--csharp-version 7.3`. Quod.Build donne à
+  chaque projet son propre `LangVersion` (7.3 pour un projet à l'ancienne, qui n'en dit aucun) ; `QuodCSharpVersion` le remplace.
 - Chaque fonction donne une méthode publique en PascalCase et une implémentation privée `_quod_f_nom`, que le
   code Quod appelle. Les lemmes ne sont pas générés. Deux fonctions de même nom public sont refusées.
 - `int` et `nat` sont `long`, calculés en `checked` (un dépassement lève `OverflowException` ; `i64` le fait prouver impossible), `bool` est `bool`, `seq<T>` est `IReadOnlyList<T>` (sans copie à l'entrée),

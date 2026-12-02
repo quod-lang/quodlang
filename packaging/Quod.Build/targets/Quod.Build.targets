@@ -31,7 +31,19 @@
   </Target>
 
   <!-- Changing an option must verify again, so the options are an input: a file rewritten only when they change. -->
-  <Target Name="QuodWriteArguments">
+  <!-- The C# the generated code is written in: the project's own. The SDK resolves LangVersion from the target framework
+       (7.3 for net472, 12.0 for net8.0, 14.0 for net10.0), but only once the project is evaluated: hence a target, not a
+       property. An old-style project says nothing: 7.3, what it can be sure of. QuodCSharpVersion overrides. -->
+  <Target Name="QuodResolveCSharpVersion">
+    <PropertyGroup>
+      <QuodCSharpVersion Condition="'$(QuodCSharpVersion)' == '' And '$(LangVersion)' != '' And '$(LangVersion)' != 'default'">$(LangVersion)</QuodCSharpVersion>
+      <QuodCSharpVersion Condition="'$(QuodCSharpVersion)' == '' And '$(MaxSupportedLangVersion)' != ''">$(MaxSupportedLangVersion)</QuodCSharpVersion>
+      <QuodCSharpVersion Condition="'$(QuodCSharpVersion)' == ''">7.3</QuodCSharpVersion>
+      <QuodArguments>--csharp-version "$(QuodCSharpVersion)" $(QuodArguments)</QuodArguments>
+    </PropertyGroup>
+  </Target>
+
+  <Target Name="QuodWriteArguments" DependsOnTargets="QuodResolveCSharpVersion">
     <Error Condition="'$(QuodRid)' == '' And '@(QuodCompile)' != ''"
            Text="Quod.Build has no quod for this system ($(QuodArchitecture)): it runs on Windows x64, Linux x64 and macOS on Apple silicon. Set QuodExe to a quod of your own." />
     <MakeDir Directories="$(QuodOutputDir)" />

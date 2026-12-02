@@ -97,11 +97,14 @@ let errorsOf (r: Vcgen.VerifyResult) = r.Diagnostics |> List.filter (fun d -> d.
 
 let rec summary (r: Vcgen.VerifyResult) =
     let errors = errorsOf r
-    let proofErrors = errors |> List.filter (fun d -> d.Kind = "proof" && d.Status <> "not-attempted") |> List.length
+    let proofErrors = errors |> List.filter (fun d -> d.Kind = "proof" && d.Status <> "not-attempted" && d.Status <> "inconclusive") |> List.length
+    // not refuted, not proved either: a time limit, or what the solver could not decide
+    let unproved = errors |> List.filter (fun d -> d.Kind = "proof" && d.Status = "inconclusive") |> List.length
     let underspecified = errors |> List.filter (fun d -> d.Kind = "completeness" && d.Status <> "loose-accepts-all") |> List.length
     let looseAll = errors |> List.filter (fun d -> d.Status = "loose-accepts-all") |> List.length
     string r.Proved + " proof obligation(s) proved"
     + (if proofErrors > 0 then ", " + string proofErrors + " failed" else "")
+    + (if unproved > 0 then ", " + string unproved + " not proved (inconclusive: no counterexample either)" else "")
     + (if r.NotAttempted > 0 then ", " + string r.NotAttempted + " not attempted (time budget used up)" else "")
     + "; " + string r.Determined + " of " + string r.WithContract + " contract(s) determine their result"
     + (if underspecified > 0 then ", " + string underspecified + " underspecified" else "")
@@ -148,11 +151,17 @@ type Target =
     | CSharp of CodegenCSharp.Options
 
 /// The target named on the command line or in a tool call.
-let targetOf (name: string) (ns: string option) (allRequires: bool) : Result<Target, string> =
+let targetOf (name: string) (ns: string option) (allRequires: bool) (csharpVersion: string option) : Result<Target, string> =
     match name with
     | "python" -> Ok(Python allRequires)
     | "csharp" ->
-        Ok(CSharp { Namespace = defaultArg ns CodegenCSharp.defaultOptions.Namespace; CheckAllRequires = allRequires })
+        // the C# version: the newest one the generator knows unless it is told (--csharp-version 7.3 for .NET Framework)
+        match csharpVersion with
+        | None -> Ok(CSharp { CodegenCSharp.defaultOptions with Namespace = defaultArg ns CodegenCSharp.defaultOptions.Namespace; CheckAllRequires = allRequires })
+        | Some v ->
+            match CodegenCSharp.parseLangVersion v with
+            | Result.Error why -> Result.Error why
+            | Ok lang -> Ok(CSharp { Namespace = defaultArg ns CodegenCSharp.defaultOptions.Namespace; CheckAllRequires = allRequires; LangVersion = lang })
     | t -> Result.Error("unknown target '" + t + "' (python or csharp)")
 
 /// The code of a file and of the modules it imports (by name), and the functions not fully proved.
@@ -188,13 +197,13 @@ let generate (target: Target) (file: string) (typed: Typed.TProgram) (r: Vcgen.V
             match target, m with
             // the console is not generated from its Quod text: in the code it writes to a stream
             | Python _, Some "console" -> Ok Capabilities.pythonRuntime
-            | CSharp options, Some "console" -> Ok(Capabilities.csharpRuntime options.Namespace)
+            | CSharp options, Some "console" -> Ok(CodegenCSharp.modernize options.LangVersion (Capabilities.csharpRuntime options.Namespace))
             | Python _, Some "files" -> Ok Capabilities.pythonFilesRuntime
-            | CSharp options, Some "files" -> Ok(Capabilities.csharpFilesRuntime options.Namespace)
+            | CSharp options, Some "files" -> Ok(CodegenCSharp.modernize options.LangVersion (Capabilities.csharpFilesRuntime options.Namespace))
             | Python _, Some "clock" -> Ok Capabilities.pythonClockRuntime
-            | CSharp options, Some "clock" -> Ok(Capabilities.csharpClockRuntime options.Namespace)
+            | CSharp options, Some "clock" -> Ok(CodegenCSharp.modernize options.LangVersion (Capabilities.csharpClockRuntime options.Namespace))
             | Python _, Some "rand" -> Ok Capabilities.pythonRandRuntime
-            | CSharp options, Some "rand" -> Ok(Capabilities.csharpRandRuntime options.Namespace)
+            | CSharp options, Some "rand" -> Ok(CodegenCSharp.modernize options.LangVersion (Capabilities.csharpRandRuntime options.Namespace))
             | Python allRequires, _ -> Ok(CodegenPython.generateWith source view (shortNames m) allRequires)
             | CSharp options, _ -> CodegenCSharp.generateIn source view typed (shortNames m) options
         // a copy of a generic of another module may hold a type of this file (review of 0.3)

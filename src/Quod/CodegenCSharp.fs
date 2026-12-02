@@ -1,6 +1,6 @@
 /// C# backend: one static class per Quod file, from the typed representation of a *verified*
-/// program. The code stays within C# 7.3 and the standard library, for .NET Framework 4.7.2 as for
-/// .NET Core. Proved contracts produce no code, except the cheap `requires` at the public boundary:
+/// program. The code uses the standard library only and compiles with C# 7.3, for .NET Framework 4.7.2 as for
+/// .NET Core; `Options.LangVersion` only changes how it reads (nullable from 8, a file-scoped namespace from 10). Proved contracts produce no code, except the cheap `requires` at the public boundary:
 /// a C# caller proves nothing. Design: docs/design/backend-csharp.fr.md.
 module Quod.CodegenCSharp
 
@@ -17,9 +17,52 @@ open Quod.Typed
 type Options =
     { Namespace: string
       /// Check the quantified `requires` at the public boundary too (--check-requires all).
-      CheckAllRequires: bool }
+      CheckAllRequires: bool
+      /// The C# language version the code is written in, as 100 * major + minor: 703 is C# 7.3, 1400 is C# 14.
+      LangVersion: int }
 
-let defaultOptions = { Namespace = "Quod.Generated"; CheckAllRequires = false }
+/// The oldest version Quod writes: what .NET Framework 4.7.2 compiles.
+let oldestLangVersion = 703
+
+/// The newest version the generator knows how to write for, and the default.
+let latestLangVersion = 1400
+
+let defaultOptions = { Namespace = "Quod.Generated"; CheckAllRequires = false; LangVersion = latestLangVersion }
+
+/// A C# version as the command line or a project says it: `7.3`, `9`, `12.0`, `latest`... as 100 * major + minor.
+/// `latest`, `default`, `latestmajor` and `preview` are the newest, and a number above it too: the code does not
+/// change for a version the generator does not know yet.
+let parseLangVersion (text: string) : Result<int, string> =
+    match text.Trim().ToLowerInvariant() with
+    | "latest" | "default" | "latestmajor" | "preview" -> Ok latestLangVersion
+    | t ->
+        let m = Regex.Match(t, @"^(\d+)(?:\.(\d+))?$")
+        if not m.Success then Result.Error("unknown C# version '" + text + "' (7.3, 8, 9, 10, 11, 12, 13, 14, or latest)")
+        else
+            let major = int m.Groups.[1].Value
+            let minor = if m.Groups.[2].Success then int m.Groups.[2].Value else 0
+            let v = major * 100 + minor
+            if v < oldestLangVersion then Result.Error("C# " + text + " is older than C# 7.3, the oldest version Quod writes (.NET Framework 4.7.2)")
+            else Ok(min v latestLangVersion)
+
+/// The generated text in the style of a C# version: from 8, nullable reference types are on, so that a caller
+/// sees `string` as never null (it never is); from 10, the namespace is the file's, with no braces to indent by.
+/// The code itself is the same: what a version adds here is how it reads and what a compiler says of it.
+let modernize (langVersion: int) (text: string) : string =
+    let text =
+        if langVersion >= 800 && text.Contains "#pragma warning disable\n" && not (text.Contains "#nullable enable") then
+            text.Replace("#pragma warning disable\n", "#pragma warning disable\n#nullable enable\n")
+        else text
+    if langVersion < 1000 then text
+    else
+        let lines = text.Split('\n')
+        match lines |> Array.tryFindIndex (fun l -> l.StartsWith "namespace ") with
+        | Some at when at + 1 < lines.Length && lines.[at + 1] = "{" ->
+            // the last closing brace is the namespace's: the lines between, one level less
+            let last = lines |> Array.findIndexBack (fun l -> l = "}")
+            let body = lines.[at + 2 .. last - 1] |> Array.map (fun l -> if l.StartsWith "    " then l.Substring 4 else l)
+            String.Join("\n", Array.concat [ lines.[.. at - 1]; [| lines.[at] + ";"; "" |]; body; lines.[last + 1 ..] ])
+        | _ -> text
 
 let private reserved =
     set [ "abstract"; "as"; "base"; "bool"; "break"; "byte"; "case"; "catch"; "char"; "checked"; "class"; "const"
@@ -1152,6 +1195,8 @@ and private generateInner (sourceFile: string) (prog: TProgram) (whole: TProgram
         // the structs and enums: immutable classes, equal by their values. Quod holds its own
         // representation in `_f0`; a C# caller builds and reads through what checks and converts.
         let dataText = StringBuilder()
+        // from C# 8, `object?`: the argument of Equals may be null, and a caller's compiler is told so
+        let nullable = options.LangVersion >= 800
         let rec holdsCollection (t: Ty) =
             match t with
             | TyMap _ | TySet _ -> true
@@ -1213,7 +1258,7 @@ and private generateInner (sourceFile: string) (prog: TProgram) (whole: TProgram
                 let tests = fields |> List.map (fun (i, (_, t)) -> g.Eq(t, "_f" + string i, "x._f" + string i))
                 dataText.Append(if fields.IsEmpty then "" else "\n")
                         .Append(i2).Append("public bool Equals(").Append(name).Append(" x) { return !ReferenceEquals(x, null)").Append(String.Join("", tests |> List.map (fun t -> " && " + t))).Append("; }\n")
-                        .Append(i2).Append("public override bool Equals(object o) { return Equals(o as ").Append(name).Append("); }\n") |> ignore
+                        .Append(i2).Append(if nullable then "public override bool Equals(object? o) { return Equals(o as " else "public override bool Equals(object o) { return Equals(o as ").Append(name).Append("); }\n") |> ignore
                 if fields |> List.exists (fun (_, (_, t)) -> holdsList t) then g.Help "hash" |> ignore; g.Help "with" |> ignore
                 let hashed = fields |> List.map (fun (i, (_, t)) -> hashOf t ("_f" + string i) 0)
                 // on what it is made of, once: the value does not change
@@ -1238,7 +1283,7 @@ and private generateInner (sourceFile: string) (prog: TProgram) (whole: TProgram
                 dataText.Append(inner).Append("    throw new InvalidOperationException(\"no other case\");\n").Append(inner).Append("}\n\n")
                         .Append(inner).Append("public static bool operator ==(").Append(dataName).Append(" a, ").Append(dataName).Append(" b) { return ReferenceEquals(a, b) || (!ReferenceEquals(a, null) && a.Equals(b)); }\n")
                         .Append(inner).Append("public static bool operator !=(").Append(dataName).Append(" a, ").Append(dataName).Append(" b) { return !(a == b); }\n")
-                        .Append(inner).Append("public override bool Equals(object o) { return ReferenceEquals(this, o); }\n")
+                        .Append(inner).Append(if nullable then "public override bool Equals(object? o) { return ReferenceEquals(this, o); }\n" else "public override bool Equals(object o) { return ReferenceEquals(this, o); }\n")
                         .Append(inner).Append("public override int GetHashCode() { return 0; }\n") |> ignore
                 dataText.Append(indent).Append("}\n\n") |> ignore
         let eqFunctions = g.EqFunctions()
@@ -1266,4 +1311,4 @@ and private generateInner (sourceFile: string) (prog: TProgram) (whole: TProgram
             out.Append(indent).Append(h).Append("\n\n") |> ignore
         out.Length <- out.Length - 1
         out.Append("    }\n}\n") |> ignore
-        Ok(out.ToString().Replace("\r\n", "\n"))
+        Ok(modernize options.LangVersion (out.ToString().Replace("\r\n", "\n")))

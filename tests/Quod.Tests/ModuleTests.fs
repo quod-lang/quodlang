@@ -138,7 +138,7 @@ let ``python: a module per file, a private function has no public name`` () =
 
 [<Fact>]
 let ``csharp: a class per module, a private function has no public method`` () =
-    let g = generated (CSharp { Namespace = "N"; CheckAllRequires = false })
+    let g = generated (CSharp { Namespace = "N"; CheckAllRequires = false; LangVersion = 703 })
     Assert.Contains("Lib.Quad(", g.Code)
     let text = g.Imported |> List.find (fun (m, _) -> m = "lib") |> snd
     Assert.Contains("public static class Lib", text)
@@ -381,7 +381,7 @@ let ``a class keeps a copy of the lists it is given`` () =
     withFiles [ "main", "struct Batch { scores: seq<i32> }\n\nfn wrap(xs: seq<i32>) -> Batch\n  ensures result == Batch(xs)\n{\n  Batch(xs)\n}\n" ] (fun dir outcome ->
         match outcome with
         | Checked(typed, r) ->
-            match generate (CSharp { Namespace = "N"; CheckAllRequires = false }) (Path.Combine(dir, "main.quod")) typed r false with
+            match generate (CSharp { Namespace = "N"; CheckAllRequires = false; LangVersion = 703 }) (Path.Combine(dir, "main.quod")) typed r false with
             | Ok g ->
                 Assert.Contains(": this(_quod_copy(scores), true)", g.Code)
                 Assert.Contains("return _quod_f_wrap(_quod_copy(xs));", g.Code)
@@ -435,7 +435,7 @@ let ``C#: division by -1 is guarded, and a class is equal by value`` () =
     withFiles [ "main", "struct B { xs: seq<i32> }\n\nenum E { A, C(value: i32) }\n\nfn md(a: i32, b: i32) -> i32\n  requires b != 0\n  ensures result == a % b\n{\n  a % b\n}\n" ] (fun dir outcome ->
         match outcome with
         | Checked(typed, r) ->
-            match generate (CSharp { Namespace = "N"; CheckAllRequires = false }) (Path.Combine(dir, "main.quod")) typed r false with
+            match generate (CSharp { Namespace = "N"; CheckAllRequires = false; LangVersion = 703 }) (Path.Combine(dir, "main.quod")) typed r false with
             | Ok g ->
                 Assert.Contains("if (b == -1) return 0;", g.Code)
                 Assert.Contains("IEquatable<B>", g.Code)
@@ -509,7 +509,7 @@ let ``csharp: a copy of a generic can hold a type of the file`` () =
     withFiles [ "main", "import option\n\nstruct Pt { x: i32 }\n\nfn f(p: Pt) -> option.Option<Pt>\n  ensures result == option.Some(p)\n{\n  option.Some(p)\n}\n" ] (fun dir outcome ->
         match outcome with
         | Checked(typed, r) ->
-            match generate (CSharp { Namespace = "N"; CheckAllRequires = false }) (Path.Combine(dir, "main.quod")) typed r false with
+            match generate (CSharp { Namespace = "N"; CheckAllRequires = false; LangVersion = 703 }) (Path.Combine(dir, "main.quod")) typed r false with
             | Ok g ->
                 let text = g.Imported |> List.find (fun (m, _) -> m = "option") |> snd
                 Assert.Contains("Main.Pt", text)
@@ -547,7 +547,7 @@ let ``csharp: with runtime checks, what a type promises is computed without boun
     withFiles [ "main", unprovedTypes ] (fun dir outcome ->
         match outcome with
         | Checked(typed, r) ->
-            match generate (CSharp { Namespace = "N"; CheckAllRequires = false }) (Path.Combine(dir, "main.quod")) typed r true with
+            match generate (CSharp { Namespace = "N"; CheckAllRequires = false; LangVersion = 703 }) (Path.Combine(dir, "main.quod")) typed r true with
             | Ok g ->
                 Assert.Contains("_quod_fit32(checked((long)x * (long)1000))", g.Code)
                 Assert.Contains("_quod_fit_nat(", g.Code)
@@ -560,7 +560,7 @@ let ``csharp: a generic struct has the name of its copy`` () =
     withFiles [ "main", "struct Box<T> { v: T }\n\nfn one() -> Box<int>\n  ensures result == Box(1)\n{\n  Box(1)\n}\n" ] (fun dir outcome ->
         match outcome with
         | Checked(typed, r) ->
-            match generate (CSharp { Namespace = "N"; CheckAllRequires = false }) (Path.Combine(dir, "main.quod")) typed r false with
+            match generate (CSharp { Namespace = "N"; CheckAllRequires = false; LangVersion = 703 }) (Path.Combine(dir, "main.quod")) typed r false with
             | Ok g ->
                 Assert.Contains("public sealed class Box_int : IEquatable<Box_int>", g.Code)
                 Assert.Contains("public Box_int(long v)", g.Code)
@@ -577,7 +577,7 @@ let ``csharp: a type named like its file does not name the class`` () =
         withFiles files (fun dir outcome ->
             match outcome with
             | Checked(typed, r) ->
-                match generate (CSharp { Namespace = "N"; CheckAllRequires = false }) (Path.Combine(dir, "main.quod")) typed r false with
+                match generate (CSharp { Namespace = "N"; CheckAllRequires = false; LangVersion = 703 }) (Path.Combine(dir, "main.quod")) typed r false with
                 | Ok g -> check g
                 | Result.Error why -> failwith why
             | other -> failwithf "%A" other)
@@ -609,7 +609,7 @@ let ``two modules that would be one C# class or one file are refused`` () =
     withFiles files (fun dir outcome ->
         match outcome with
         | Checked(typed, r) ->
-            match generate (CSharp { Namespace = "N"; CheckAllRequires = false }) (Path.Combine(dir, "main.quod")) typed r false with
+            match generate (CSharp { Namespace = "N"; CheckAllRequires = false; LangVersion = 703 }) (Path.Combine(dir, "main.quod")) typed r false with
             | Result.Error why -> Assert.Contains("would both be the C# class 'AB'", why)
             | Ok _ -> failwith "built"
             // Python keeps them apart: a_b.py and aB.py
@@ -621,7 +621,7 @@ let ``two modules that would be one C# class or one file are refused`` () =
     withFiles money (fun dir outcome ->
         match outcome with
         | Checked(typed, r) ->
-            match generate (CSharp { Namespace = "N"; CheckAllRequires = false }) (Path.Combine(dir, "main.quod")) typed r false with
+            match generate (CSharp { Namespace = "N"; CheckAllRequires = false; LangVersion = 703 }) (Path.Combine(dir, "main.quod")) typed r false with
             | Result.Error why -> Assert.Contains("would both be the C# class 'MoneyModule'", why)
             | Ok _ -> failwith "built"
         | other -> failwithf "%A" other)

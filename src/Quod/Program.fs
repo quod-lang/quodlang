@@ -28,6 +28,8 @@ let private usage =
     + "  --smt-log FILE      write every command sent to z3 to FILE\n"
     + "  --target TARGET     code generation target (build): python (default) or csharp\n"
     + "  --namespace NAME    namespace of the generated C# (default Quod.Generated)\n"
+    + "  --csharp-version V  the C# the generated code is written in: 7.3 (.NET Framework 4.7.2), 8 ... 14, or latest\n"
+    + "                      (default: latest, the newest the generator knows)\n"
     + "  --check-requires all  also check the quantified requires when a public function is called\n"
     + "  -o DIR              output directory (build; default: next to FILE)\n"
     + "  --output-file FILE  the generated file itself (build), instead of -o\n"
@@ -54,7 +56,9 @@ type private Options =
       /// the directory a program run by `quod run` reads and writes (--files)
       FilesDir: string option
       /// --reverify: `quod run` proves the program again even if an earlier check already did
-      Reverify: bool }
+      Reverify: bool
+      /// --csharp-version: the C# the generated code is written in (the newest one the generator knows by default)
+      CSharpVersion: string option }
 
 let private parseOptions (args: string list) : Options * string list =
     let rec go (o: Options) (rest: string list) (positional: string list) =
@@ -73,14 +77,16 @@ let private parseOptions (args: string list) : Options * string list =
         | "--output-file" :: f :: tl -> go { o with OutputFile = Some f } tl positional
         | "--function" :: f :: tl -> go { o with Function = Some f } tl positional
         | "--reverify" :: tl -> go { o with Reverify = true } tl positional
+        | "--csharp-version" :: v :: tl -> go { o with CSharpVersion = Some v } tl positional
         | "--files" :: d :: tl -> go { o with FilesDir = Some d } tl positional
         | "--format" :: "msbuild" :: tl -> go { o with BuildFormat = true } tl positional
         | "--runtime-checks" :: tl -> go { o with RuntimeChecks = true } tl positional
         | x :: tl -> go o tl (positional @ [ x ])
         | [] -> o, positional
-    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false } args []
+    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None } args []
 
 let private report (o: Options) (ds: Diagnostic list) =
+    let ds = shown ds
     if o.Json then Console.WriteLine(toJson ds)
     else for d in ds do if d.Severity <> Info then Console.Error.WriteLine((if o.BuildFormat then toBuildText else toText) d) // notes: in the summary
 
@@ -150,7 +156,7 @@ let private checkCommand (file: string) (o: Options) =
             if errors.IsEmpty then 0 else 1) // an inconclusive completeness verdict is a warning only
 
 let private buildCommand (file: string) (o: Options) =
-    match Pipeline.targetOf o.Target o.Namespace o.AllRequires with
+    match Pipeline.targetOf o.Target o.Namespace o.AllRequires o.CSharpVersion with
     | Result.Error why ->
         Console.Error.WriteLine("error: " + why)
         2

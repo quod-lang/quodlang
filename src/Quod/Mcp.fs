@@ -258,7 +258,7 @@ let contractCases (file: string) (src: string) (fn: string) (casesJson: string) 
 
 /// The diagnostics as the command line prints them (notes are in the summary).
 let private reportText (ds: Diagnostic list) =
-    ds |> List.filter (fun d -> d.Severity <> Info) |> List.map toText |> String.concat "\n"
+    shown ds |> List.filter (fun d -> d.Severity <> Info) |> List.map toText |> String.concat "\n"
 
 /// The modules a verdict rests on, and where each came from: the same `import m` depends on `file_name`.
 let private modulesOf (file: string) (typed: TProgram) =
@@ -278,7 +278,7 @@ let private writeModules (w: Utf8JsonWriter) (modules: (string * string) list) =
 
 let private writeDiagnostics (w: Utf8JsonWriter) (ds: Diagnostic list) =
     w.WriteStartArray("diagnostics")
-    for d in ds do writeDiagnostic w d
+    for d in shown ds do writeDiagnostic w d
     w.WriteEndArray()
 
 /// La ligne de résumé, suivie de la version de quod qui l'a produite : un agent voit ainsi quel binaire a répondu.
@@ -304,7 +304,7 @@ let private check (base': Pipeline.Settings) (args: JsonElement) : ToolResult =
 
 let private build (base': Pipeline.Settings) (args: JsonElement) : ToolResult =
     let target =
-        match Pipeline.targetOf (defaultArg (str args "target") "python") (str args "namespace") (str args "check_requires" = Some "all") with
+        match Pipeline.targetOf (defaultArg (str args "target") "python") (str args "namespace") (str args "check_requires" = Some "all") (str args "csharp_version") with
         | Ok t -> t
         | Result.Error why -> failTool why
     let file, src = program args
@@ -460,7 +460,8 @@ let private tools =
       "{\"type\": \"object\", \"properties\": {" + programProperties + "," + budgetProperties
       + ",\"target\": {\"type\": \"string\", \"enum\": [\"python\", \"csharp\"]}, \"runtime_checks\": {\"type\": \"boolean\"}, "
       + "\"namespace\": {\"type\": \"string\", \"description\": \"C#: the namespace of the class\"}, "
-      + "\"check_requires\": {\"type\": \"string\", \"enum\": [\"all\"], \"description\": \"Also check the quantified requires when a public function is called\"}}}"
+      + "\"check_requires\": {\"type\": \"string\", \"enum\": [\"all\"], \"description\": \"Also check the quantified requires when a public function is called\"},"
+      + "\"csharp_version\": {\"type\": \"string\", \"description\": \"The C# the generated code is written in (target csharp): 7.3 for .NET Framework 4.7.2, or 8 to 14; latest by default\"}}}"
       "quod_run",
       "Run one function of a Quod program on given arguments, checking every assertion, invariant, bound and contract on the way, without the solver. "
       + "Integers are JSON numbers (or strings for big ones), sequences and tuples are arrays. Returns the result, or the obligation that fails, with its text (and the value returned, for a postcondition).",

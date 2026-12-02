@@ -85,7 +85,7 @@ manque « `result == x` quand `x` est déjà dans l'intervalle ».
 
 `quod build fichier.quod --target python` produit ensuite un module Python : les contrats prouvés
 deviennent de la documentation, pas des vérifications à l'exécution.
-`--target csharp` produit du C# 7.3 (donc .NET Framework 4.7.2 comme .NET ; pour le construire avec un projet .NET, voir [Quod.Build](packaging/Quod.Build/README.md)) : le `int` de Quod est un `long`
+`--target csharp` produit du C# dans la version demandée par `--csharp-version` (la plus récente par défaut ; `7.3` pour .NET Framework 4.7.2 ; pour le construire avec un projet .NET, voir [Quod.Build](packaging/Quod.Build/README.md)) : le `int` de Quod est un `long`
 calculé en `checked`, et un dépassement lève une exception au lieu de rendre un résultat faux (`i32` et
 `i64` ont leurs bornes prouvées).
 

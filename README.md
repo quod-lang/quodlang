@@ -82,7 +82,7 @@ For `x = 0` in `[-1, 0]`, both `0` (the right answer) and `-1` satisfy the contr
 "`result == x` when `x` is already in range".
 
 `quod build file.quod --target python` then generates a Python module: proved contracts become
-documentation, not run-time checks. `--target csharp` generates C# 7.3 (to build it with a .NET project, see [Quod.Build](packaging/Quod.Build/README.md)) (so .NET Framework 4.7.2 as well
+documentation, not run-time checks. `--target csharp` generates C# in the version you ask for with `--csharp-version` (the newest by default; `7.3` for .NET Framework 4.7.2); to build it with a .NET project, see [Quod.Build](packaging/Quod.Build/README.md) (so .NET Framework 4.7.2 as well
 as .NET): Quod's `int` is a `long` computed in `checked`, and an overflow throws instead of returning a wrong
 result (`i32` and `i64` have their bounds proved).
 

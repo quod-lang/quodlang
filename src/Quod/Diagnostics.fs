@@ -8,7 +8,7 @@ open System.Text.Json
 open Quod.Syntax
 
 /// The version of quod, in --version and in the header of generated code.
-let quodVersion = "0.8.0"
+let quodVersion = "0.9.0"
 
 type Severity =
     | Error
@@ -105,6 +105,11 @@ let writeDiagnostic (w: Utf8JsonWriter) (d: Diagnostic) =
     d.Reason |> Option.iter (fun r -> w.WriteString("reason", r))
     w.WriteString("message", d.Message)
     w.WriteEndObject()
+
+/// What is shown to whoever runs quod: not the warnings and notes about the standard library, which nobody
+/// writing a program can act on (an error in it, if there ever were one, stays). The summary still counts them.
+let shown (ds: Diagnostic list) =
+    ds |> List.filter (fun d -> not (d.Severity <> Error && d.File.Replace('\\', '/').StartsWith "stdlib/"))
 
 let toJson (ds: Diagnostic list) =
     use ms = new MemoryStream()
