@@ -424,10 +424,12 @@ let rec private valueOf (t: Ty) (e: SExpr) : Eval.Value option =
 
 /// z3's reason-unknown answer, `(:reason-unknown "(incomplete quantifiers)")`, as its text:
 /// `incomplete quantifiers`.
-let private reasonText (answer: string) =
+let reasonText (answer: string) =
     let a, b = answer.IndexOf '"', answer.LastIndexOf '"'
     let text = if a >= 0 && b > a then answer.Substring(a + 1, b - a - 1).Trim() else ""
     let text = if text.StartsWith "(" && text.EndsWith ")" then text.Substring(1, text.Length - 2).Trim() else text
+    // z3 says it ran into a limit of its own, which reads like a crash and is a refusal to go on, like a time limit
+    let text = if text.Contains "Overflow encountered" then "the solver reached an internal limit on the size of this obligation (" + text + "): not a verdict about the program" else text
     if text = "" then "unknown" else text
 
 // --- concrete witness search ------------------------------------------------------------

@@ -688,3 +688,21 @@ let ``the generated Python adds the headers of the host to its requests, and not
                 let runtime = g.Imported |> List.find (fun (m, _) -> m = "net") |> snd
                 Assert.Contains("IReadOnlyDictionary<string, IReadOnlyList<string>> headers", runtime)
         | other -> failwithf "%A" other)
+
+// --- 0.11.1: what the blind trial of the secrets found ---------------------------------------------------------
+
+[<Fact>]
+let ``a capability in a witness shows its fields by name`` () =
+    let none = Quod.Eval.VSeq []
+    Assert.Equal("console.Console(written=[], pending=[])", Quod.Eval.valueText (Quod.Eval.VData("console.Console", [ none; none ])))
+    Assert.Equal("net.Net(sent=[], replies=[])", Quod.Eval.valueText (Quod.Eval.VData("net.Net", [ none; none ])))
+    Assert.Equal("clock.Clock(last=3)", Quod.Eval.valueText (Quod.Eval.VData("clock.Clock", [ Quod.Eval.VInt(System.Numerics.BigInteger 3) ])))
+    // another type of the program is shown as it was
+    Assert.Equal("p.Box(3)", Quod.Eval.valueText (Quod.Eval.VData("p.Box", [ Quod.Eval.VInt(System.Numerics.BigInteger 3) ])))
+
+[<Fact>]
+let ``an internal limit of the solver is told as a limit, not as a crash`` () =
+    let text = Quod.Vcgen.reasonText "(:reason-unknown \"Overflow encountered when expanding vector\")"
+    Assert.Contains("internal limit", text)
+    Assert.Contains("not a verdict about the program", text)
+    Assert.Equal("incomplete", Quod.Vcgen.reasonText "(:reason-unknown \"incomplete\")")

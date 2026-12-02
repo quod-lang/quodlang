@@ -125,12 +125,25 @@ let addElement (items: Value list) (x: Value) =
             | _ -> x :: rest
     go items
 
+/// The fields of the capabilities, by name, to show a value with them: `console.Console(written=[...], pending=[...])`, not
+/// two lists that nothing says apart (blind trial of 0.11.0).
+let private capabilityFields (name: string) =
+    match name with
+    | "console.Console" -> Some [ "written"; "pending" ]
+    | "files.Files" -> Some [ "files" ]
+    | "clock.Clock" -> Some [ "last" ]
+    | "rand.Rand" -> Some [ "state" ]
+    | "net.Net" -> Some [ "sent"; "replies" ]
+    | _ -> None
+
 let rec valueText (v: Value) =
     match v with
     | VInt n -> n.ToString()
     | VBool b -> if b then "true" else "false"
     | VChar c -> "'" + charText c + "'"
     | VData(name, []) -> name
+    | VData(name, xs) when (capabilityFields name |> Option.map List.length) = Some xs.Length ->
+        name + "(" + (List.map2 (fun f x -> f + "=" + valueText x) (capabilityFields name).Value xs |> String.concat ", ") + ")"
     | VData(name, xs) -> name + "(" + (xs |> List.map valueText |> String.concat ", ") + ")"
     | VSeq xs when not xs.IsEmpty && xs |> List.forall (function VChar _ -> true | _ -> false) ->
         "\"" + (xs |> List.map (function VChar c -> charText c | _ -> "") |> String.concat "") + "\""

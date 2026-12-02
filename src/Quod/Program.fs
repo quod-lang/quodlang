@@ -38,7 +38,7 @@ let private usage =
     + "                      verified, and that has not changed since, is run without a new proof)\n"
     + "  --allow-host HOST   run: a host that the program may send HTTP requests to (repeat for several): none by default\n"
     + "  --header HOST LINE  run: a header added to every request to HOST, which the program never sees: \"Authorization: Bearer ${TOKEN}\"\n"
-    + "                      (${NAME} is read from the environment: no secret on the command line; HOST must be allowed; https only)\n"
+    + "                      (${NAME} is read from the environment: no secret on the command line; HOST must be allowed; https only, or to a server of this machine)\n"
     + "  --files DIR        the directory a program run by `quod run` reads and writes (a main that takes a Files)\n"
     + "  --runtime-checks    build even if some proofs fail: their contracts become run-time\n"
     + "                      assertions (an underspecified contract still blocks the build)"
