@@ -142,6 +142,34 @@ let rec valueText (v: Value) =
 /// The hosts a program run by `quod run` may contact (--allow-host): none unless the one who runs it says so.
 let mutable allowedHosts: string list = []
 
+/// The headers the one who runs the program adds to the requests to a host, as (host, "Name: value"), where the value may
+/// name environment variables, `${NAME}` (quod run --header HOST LINE). The program never sees them.
+let mutable hostHeaders: (string * string) list = []
+
+let private isLoopback (host: string) = host = "localhost" || host = "127.0.0.1" || host = "::1" || host = "[::1]"
+
+/// The header lines of a request to a host: the program's, without those that the host sets itself, then the host's, with their
+/// `${VARIABLE}` read from the environment (`lookup`). What the host sets is a secret, so it goes over https only, or to a server of
+/// this machine. Nothing is added to a request to another host.
+let hostHeaderLines (lookup: string -> string option) (host: string) (scheme: string) (programLines: string list) (configured: (string * string) list) : string list =
+    let mine = configured |> List.filter (fun (h, _) -> h = host) |> List.map snd
+    if mine.IsEmpty then programLines
+    else
+        if scheme <> "https" && not (isLoopback host) then
+            raise (CannotEvaluate("net: the headers set for '" + host + "' hold a secret: they go over https only (or to a server of this machine), not over " + scheme))
+        let expand (line: string) =
+            System.Text.RegularExpressions.Regex.Replace(
+                line,
+                @"\$\{([A-Za-z_][A-Za-z0-9_]*)\}",
+                System.Text.RegularExpressions.MatchEvaluator(fun m ->
+                    match lookup m.Groups.[1].Value with
+                    | Some v -> v
+                    | None -> raise (CannotEvaluate("net: the variable '" + m.Groups.[1].Value + "', which a header for '" + host + "' needs, is not set"))))
+        let nameOf (line: string) = (match line.IndexOf ':' with -1 -> line | i -> line.Substring(0, i)).Trim().ToLowerInvariant()
+        let set = mine |> List.map expand
+        let names = set |> List.map nameOf |> Set.ofList
+        (programLines |> List.filter (fun l -> not (names.Contains(nameOf l)))) @ set
+
 /// Told each line a program that runs says, as it says it (quod run prints it at once: a run that stops, or one that waits
 /// for the network, has shown what it wrote so far).
 let mutable onSay: string -> unit = ignore
@@ -168,6 +196,9 @@ let private sendRequest (meth: string) (url: string) (headers: string list) (bod
     let host = uri.Host.ToLowerInvariant()
     if not (allowedHosts |> List.contains host) then
         raise (CannotEvaluate("net: the host '" + host + "' is not allowed: quod run <file> --allow-host " + host))
+    // the secrets of the host, added here, where the program does not look
+    let headers =
+        hostHeaderLines (fun v -> match Environment.GetEnvironmentVariable v with null -> None | s -> Some s) host uri.Scheme headers hostHeaders
     try
         // "localhost" is the IPv4 loopback address: a connection refused on ::1 takes about 2 s to fail on Windows, per request
         let target, hostHeader =

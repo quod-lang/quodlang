@@ -665,9 +665,13 @@ class Net:
     # followed); Net(allowed_hosts, send=f) sends through f(method, url, header_lines, body) -> (status, text), which a test
     # supplies. get and post return the same Net: the proofs call it the next one, because a Net is used once.
 
-    def __init__(self, allowed_hosts=(), send=None):
+    # headers={host: ["Name: value", ...]} are what the host adds to every request to that host: a secret that the program
+    # never sees (the lines go over https only, or to a server of this machine; they replace a header of the same name).
+
+    def __init__(self, allowed_hosts=(), send=None, headers=None):
         self._allowed = frozenset(h.lower() for h in allowed_hosts)
         self._send = send if send is not None else _quod_send
+        self._headers = {h.lower(): list(lines) for h, lines in (headers or {}).items()}
 
 
 def _quod_request_of(n, url, headers):
@@ -680,7 +684,14 @@ def _quod_request_of(n, url, headers):
         raise ValueError("the url " + repr(url) + " is not an http or https address")
     if parts.hostname.lower() not in n._allowed:
         raise ValueError("the host " + repr(parts.hostname) + " is not one that this Net may contact")
-    return list(headers)
+    host = parts.hostname.lower()
+    mine = n._headers.get(host, [])
+    if not mine:
+        return list(headers)
+    if parts.scheme != "https" and host not in ("localhost", "127.0.0.1", "::1"):
+        raise ValueError("the headers set for " + repr(host) + " hold a secret: they go over https only (or to a server of this machine)")
+    names = {line.partition(":")[0].strip().lower() for line in mine}
+    return [line for line in headers if line.partition(":")[0].strip().lower() not in names] + list(mine)
 
 
 def _quod_reply(n, status, text):
@@ -726,14 +737,19 @@ namespace NAMESPACE
         {
             internal readonly HashSet<string> _allowed;
             internal readonly Func<string, string, IReadOnlyList<string>, string, (long, string)> _send;
+            internal readonly Dictionary<string, IReadOnlyList<string>> _headers = new Dictionary<string, IReadOnlyList<string>>();
 
-            public Net(IEnumerable<string> allowedHosts) : this(allowedHosts, null) { }
+            public Net(IEnumerable<string> allowedHosts) : this(allowedHosts, null, null) { }
 
-            public Net(IEnumerable<string> allowedHosts, Func<string, string, IReadOnlyList<string>, string, (long, string)> send)
+            public Net(IEnumerable<string> allowedHosts, Func<string, string, IReadOnlyList<string>, string, (long, string)> send) : this(allowedHosts, send, null) { }
+
+            /// <summary>The headers are, by host, what the host adds to every request to that host: a secret that the program never sees (over https only, or to a server of this machine; they replace a header of the same name).</summary>
+            public Net(IEnumerable<string> allowedHosts, Func<string, string, IReadOnlyList<string>, string, (long, string)> send, IReadOnlyDictionary<string, IReadOnlyList<string>> headers)
             {
                 if (allowedHosts == null) throw new ArgumentNullException("allowedHosts");
                 _allowed = new HashSet<string>(allowedHosts.Select(h => h.ToLowerInvariant()));
                 _send = send ?? Send;
+                if (headers != null) foreach (var kv in headers) _headers[kv.Key.ToLowerInvariant()] = kv.Value;
             }
         }
 
@@ -794,6 +810,25 @@ namespace NAMESPACE
                 throw new ArgumentException("the host '" + uri.Host + "' is not one that this Net may contact");
         }
 
+        private static string HeaderName(string line)
+        {
+            int colon = line.IndexOf(':');
+            return (colon < 0 ? line : line.Substring(0, colon)).Trim().ToLowerInvariant();
+        }
+
+        // the lines of a request: the program's, without those that the host sets itself, then the host's
+        private static IReadOnlyList<string> Lines(Net n, string url, IReadOnlyList<string> headers)
+        {
+            var uri = new Uri(url);
+            string host = uri.Host.ToLowerInvariant();
+            IReadOnlyList<string> mine;
+            if (!n._headers.TryGetValue(host, out mine) || mine.Count == 0) return headers;
+            if (uri.Scheme != "https" && host != "localhost" && host != "127.0.0.1" && host != "[::1]" && host != "::1")
+                throw new ArgumentException("the headers set for '" + host + "' hold a secret: they go over https only (or to a server of this machine)");
+            var names = new HashSet<string>(mine.Select(HeaderName));
+            return headers.Where(l => !names.Contains(HeaderName(l))).Concat(mine).ToList();
+        }
+
         private static (Net, long, string) Reply(Net n, (long, string) r)
         {
             // the proofs rely on a status that is 0 or an HTTP status, whatever the function given returns
@@ -805,7 +840,7 @@ namespace NAMESPACE
         public static (Net, long, string) Get(Net n, string url, IReadOnlyList<string> headers)
         {
             Check(n, url, headers);
-            return Reply(n, n._send("GET", url, headers, null));
+            return Reply(n, n._send("GET", url, Lines(n, url, headers), null));
         }
 
         /// <summary>A POST of the body to the url; the same results as Get.</summary>
@@ -813,7 +848,7 @@ namespace NAMESPACE
         {
             Check(n, url, headers);
             if (body == null) throw new ArgumentNullException("body");
-            return Reply(n, n._send("POST", url, headers, body));
+            return Reply(n, n._send("POST", url, Lines(n, url, headers), body));
         }
 
         private static string _text(IReadOnlyList<int> xs)

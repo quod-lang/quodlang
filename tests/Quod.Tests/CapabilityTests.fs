@@ -618,3 +618,73 @@ let ``the generated clients reach localhost by its IPv4 address`` () =
     // a connection refused on ::1 takes about 2 s on Windows, for every request
     Assert.Contains("127.0.0.1", Quod.Capabilities.pythonNetRuntime)
     Assert.Contains("127.0.0.1", Quod.Capabilities.csharpNetRuntime "N")
+
+// --- 0.11: the secrets of the host ----------------------------------------------------------------------------
+
+let private env (pairs: (string * string) list) (name: string) = pairs |> List.tryFind (fun (k, _) -> k = name) |> Option.map snd
+
+[<Fact>]
+let ``the host adds its headers to the requests to its host, reads its variables, and sets what the program set`` () =
+    let configured = [ ("api.example.com", "Authorization: Bearer ${API_TOKEN}"); ("api.example.com", "X-Team: ${TEAM}-blue") ]
+    let lines = Quod.Eval.hostHeaderLines (env [ "API_TOKEN", "s3cret"; "TEAM", "red" ]) "api.example.com" "https" [ "Accept: text/plain"; "authorization: from the program" ] configured
+    Assert.Equal<string list>([ "Accept: text/plain"; "Authorization: Bearer s3cret"; "X-Team: red-blue" ], lines)
+    // another host gets nothing of it
+    Assert.Equal<string list>([ "Accept: text/plain" ], Quod.Eval.hostHeaderLines (env []) "other.example.com" "https" [ "Accept: text/plain" ] configured)
+
+[<Fact>]
+let ``a secret goes over https only, or to a server of the machine, and a variable that is missing stops the request`` () =
+    let configured = [ ("api.example.com", "Authorization: Bearer ${API_TOKEN}"); ("localhost", "Authorization: Bearer ${API_TOKEN}") ]
+    let stops (f: unit -> string list) (expected: string) =
+        let e = Assert.Throws<Quod.Eval.CannotEvaluate>(fun () -> f () |> ignore)
+        Assert.Contains(expected, e.Data0)
+    stops (fun () -> Quod.Eval.hostHeaderLines (env [ "API_TOKEN", "x" ]) "api.example.com" "http" [] configured) "https only"
+    stops (fun () -> Quod.Eval.hostHeaderLines (env []) "api.example.com" "https" [] configured) "'API_TOKEN'"
+    // a server of this machine may use http
+    Assert.Equal<string list>([ "Authorization: Bearer x" ], Quod.Eval.hostHeaderLines (env [ "API_TOKEN", "x" ]) "localhost" "http" [] configured)
+
+let private runPythonCheck (dir: string) (script: string) =
+    File.WriteAllText(Path.Combine(dir, "check.py"), script)
+    let psi = Diagnostics.ProcessStartInfo("python", "check.py")
+    psi.WorkingDirectory <- dir
+    psi.RedirectStandardOutput <- true
+    psi.RedirectStandardError <- true
+    psi.UseShellExecute <- false
+    use p = Diagnostics.Process.Start psi
+    let out = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd()
+    p.WaitForExit()
+    out.Trim().Replace("\r\n", "\n")
+
+[<Fact>]
+let ``the generated Python adds the headers of the host to its requests, and not over plain http`` () =
+    let program =
+        "import net\n\nfn one(n: net.Net) -> net.Net\n  ensures net.sent(result) == net.sent(n) + [(\"GET\", \"http://localhost:8765/x\", \"\")]\n  loose (a, b) => true\n"
+        + "{\n  let r = net.get(n, \"http://localhost:8765/x\", [\"Accept: text/plain\", \"authorization: from the program\"]);\n  r.0\n}\n\n"
+        + "fn far(n: net.Net) -> net.Net\n  ensures net.sent(result) == net.sent(n) + [(\"GET\", \"http://a.io/x\", \"\")]\n  loose (a, b) => true\n"
+        + "{\n  let r = net.get(n, \"http://a.io/x\", []);\n  r.0\n}\n"
+    withMain program (fun dir outcome ->
+        match outcome with
+        | Checked(typed, r) ->
+            match generate (Python false) (Path.Combine(dir, "main.quod")) typed r false with
+            | Result.Error why -> failwith why
+            | Ok g ->
+                File.WriteAllText(Path.Combine(dir, "main.py"), g.Code)
+                for m, text in g.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
+                let script =
+                    String.concat "\n"
+                        [ "import net, main"
+                          "seen = []"
+                          "n = net.Net(['localhost', 'a.io'], send=lambda m, u, h, b: (seen.append(h) or (200, 'ok')), headers={'localhost': ['Authorization: Bearer s3cret'], 'a.io': ['Authorization: Bearer s3cret']})"
+                          "main.one(n)"
+                          "print(seen)"
+                          "try:"
+                          "    main.far(n)"
+                          "except ValueError as e:"
+                          "    print('refused:', 'https only' in str(e))"
+                          "print(len(seen))" ]
+                Assert.Equal("[['Accept: text/plain', 'Authorization: Bearer s3cret']]\nrefused: True\n1", runPythonCheck dir script)
+            match generate (CSharp Quod.CodegenCSharp.defaultOptions) (Path.Combine(dir, "main.quod")) typed r false with
+            | Result.Error why -> failwith why
+            | Ok g ->
+                let runtime = g.Imported |> List.find (fun (m, _) -> m = "net") |> snd
+                Assert.Contains("IReadOnlyDictionary<string, IReadOnlyList<string>> headers", runtime)
+        | other -> failwithf "%A" other)

@@ -37,7 +37,9 @@ let private usage =
     + "  --reverify          run: prove the program again (by default, a program that `quod check` or `quod run`\n"
     + "                      verified, and that has not changed since, is run without a new proof)\n"
     + "  --allow-host HOST   run: a host that the program may send HTTP requests to (repeat for several): none by default\n"
-    + "  --files DIR         the directory a program run by `quod run` reads and writes (a main that takes a Files)\n"
+    + "  --header HOST LINE  run: a header added to every request to HOST, which the program never sees: \"Authorization: Bearer ${TOKEN}\"\n"
+    + "                      (${NAME} is read from the environment: no secret on the command line; HOST must be allowed; https only)\n"
+    + "  --files DIR        the directory a program run by `quod run` reads and writes (a main that takes a Files)\n"
     + "  --runtime-checks    build even if some proofs fail: their contracts become run-time\n"
     + "                      assertions (an underspecified contract still blocks the build)"
 
@@ -61,7 +63,9 @@ type private Options =
       /// --csharp-version: the C# the generated code is written in (the newest one the generator knows by default)
       CSharpVersion: string option
       /// --allow-host: the hosts a program run by `quod run` may contact (none by default)
-      AllowHosts: string list }
+      AllowHosts: string list
+      /// --header HOST LINE: a header that is added to every request to that host, its ${VARIABLES} read from the environment
+      HostHeaders: (string * string) list }
 
 let private parseOptions (args: string list) : Options * string list =
     let rec go (o: Options) (rest: string list) (positional: string list) =
@@ -81,13 +85,14 @@ let private parseOptions (args: string list) : Options * string list =
         | "--function" :: f :: tl -> go { o with Function = Some f } tl positional
         | "--reverify" :: tl -> go { o with Reverify = true } tl positional
         | "--csharp-version" :: v :: tl -> go { o with CSharpVersion = Some v } tl positional
+        | "--header" :: h :: line :: tl -> go { o with HostHeaders = o.HostHeaders @ [ h.ToLowerInvariant(), line ] } tl positional
         | "--allow-host" :: h :: tl -> go { o with AllowHosts = o.AllowHosts @ [ h.ToLowerInvariant() ] } tl positional
         | "--files" :: d :: tl -> go { o with FilesDir = Some d } tl positional
         | "--format" :: "msbuild" :: tl -> go { o with BuildFormat = true } tl positional
         | "--runtime-checks" :: tl -> go { o with RuntimeChecks = true } tl positional
         | x :: tl -> go o tl (positional @ [ x ])
         | [] -> o, positional
-    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None; AllowHosts = [] } args []
+    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None; AllowHosts = []; HostHeaders = [] } args []
 
 let private report (o: Options) (ds: Diagnostic list) =
     let ds = shown ds
@@ -290,6 +295,7 @@ let private runCommand (file: string) (o0: Options) =
                         let fns = typed.Fns |> List.map (fun g -> g.Name, g) |> Map.ofList
                         // a program runs its statement functions, as long as it needs (Ctrl+C stops it)
                         Eval.allowedHosts <- o.AllowHosts
+                        Eval.hostHeaders <- o.HostHeaders
                         // the console lines are written as they are said: a run that stops, or that waits for the network, has shown them
                         Eval.onSay <- (fun line -> Console.WriteLine line; Console.Out.Flush())
                         let ev = Eval.Evaluator(fns, false, true)
@@ -345,7 +351,18 @@ let main argv =
     | [ "parse"; file ] -> parseCommand file o
     | [ "check"; file ] -> checkCommand file o
     | [ "build"; file ] -> buildCommand file o
-    | [ "run"; file ] -> runCommand file o
+    | [ "run"; file ] ->
+        // a header is for a host that is allowed, and it is a header
+        let wrong =
+            o.HostHeaders |> List.tryPick (fun (h, line) ->
+                if not (List.contains h o.AllowHosts) then Some("--header " + h + ": the host is not allowed; add --allow-host " + h)
+                elif line.IndexOf ':' <= 0 then Some("--header " + h + ": '" + line + "' is not a header (Name: value)")
+                else None)
+        match wrong with
+        | Some why ->
+            Console.Error.WriteLine("error: " + why)
+            2
+        | None -> runCommand file o
     | [ "contract"; file; cases ] when o.Function.IsSome ->
         withFile file (fun src ->
             match Mcp.contractCases file src o.Function.Value (File.ReadAllText cases) with
