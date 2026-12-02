@@ -139,6 +139,52 @@ let rec valueText (v: Value) =
     | VMap entries -> "{" + (entries |> List.map (fun (k, x) -> valueText k + ": " + valueText x) |> String.concat ", ") + "}"
     | VSet xs -> "{" + (xs |> List.map valueText |> String.concat ", ") + "}"
 
+/// The hosts a program run by `quod run` may contact (--allow-host): none unless the one who runs it says so.
+let mutable allowedHosts: string list = []
+
+/// One client per request: a connection that a server has closed, kept in a pool and used again, fails a POST (which is not
+/// tried again), and "Connection: close" does not stop a client from using a connection for the next request.
+let private newHttpClient () =
+    new System.Net.Http.HttpClient(new System.Net.Http.HttpClientHandler(AllowAutoRedirect = false), Timeout = TimeSpan.FromSeconds 30.0)
+
+let private textOf (v: Value) =
+    match v with
+    | VSeq cs -> String.Join("", cs |> List.map (function VChar c -> Char.ConvertFromUtf32 c | _ -> ""))
+    | _ -> ""
+
+let private valueOfText (s: string) =
+    VSeq [ for r in s.EnumerateRunes() -> VChar r.Value ]
+
+/// One request of a program that runs, as the generated code sends it: http or https to an allowed host, no redirect
+/// followed, 30 s. The status and the text; 0 and the reason if the request failed. A host that is not allowed stops the program.
+let private sendRequest (meth: string) (url: string) (headers: string list) (body: string option) : int * string =
+    let mutable uri: Uri = null
+    if not (Uri.TryCreate(url, UriKind.Absolute, &uri)) || (uri.Scheme <> "http" && uri.Scheme <> "https") then
+        raise (CannotEvaluate("net: '" + url + "' is not an http or https address"))
+    let host = uri.Host.ToLowerInvariant()
+    if not (allowedHosts |> List.contains host) then
+        raise (CannotEvaluate("net: the host '" + host + "' is not allowed: quod run <file> --allow-host " + host))
+    try
+        use request = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod(meth), url)
+        // one connection per request: a pooled one that the server has closed would fail a POST, which is not tried again
+        request.Headers.ConnectionClose <- Nullable true
+        body |> Option.iter (fun b -> request.Content <- new System.Net.Http.StringContent(b, Text.UTF8Encoding(false)))
+        for line in headers do
+            let colon = line.IndexOf ':'
+            if colon > 0 then
+                let name, value = line.Substring(0, colon).Trim(), line.Substring(colon + 1).Trim()
+                if not (request.Headers.TryAddWithoutValidation(name, value)) && not (isNull request.Content) then
+                    request.Content.Headers.Remove name |> ignore
+                    request.Content.Headers.TryAddWithoutValidation(name, value) |> ignore
+        use client = newHttpClient ()
+        use response = client.Send request
+        use reader = new IO.StreamReader(response.Content.ReadAsStream())
+        let status = int response.StatusCode
+        (if status >= 100 && status <= 599 then status else 0), reader.ReadToEnd()
+    with
+    | CannotEvaluate _ -> reraise ()
+    | e -> 0, (if isNull e.InnerException then e.Message else e.Message + ": " + e.InnerException.Message)
+
 /// Evaluates expressions and runs functions. In checking mode, what would be an evaluation
 /// error is a broken obligation (Violation): an index out of bounds, a division by zero, a
 /// negative nat, a call outside its precondition; and running a statement function checks its
@@ -247,6 +293,18 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
                 match values with
                 | [ c ] -> VTuple [ c; VInt(BigInteger(DateTimeOffset.UtcNow.ToUnixTimeSeconds())) ]
                 | _ -> raise (CannotEvaluate "clock.unix: not a Clock")
+            | _ when runsStatements && (name = "net.get" || name = "net.post") ->
+                let lines (v: Value) = match v with VSeq xs -> xs |> List.map textOf | _ -> []
+                match name, values with
+                | "net.get", [ VData(n, [ VSeq sent; replies ]); url; headers ] ->
+                    let status, text = sendRequest "GET" (textOf url) (lines headers) None
+                    let entry = VTuple [ valueOfText "GET"; url; valueOfText "" ]
+                    VTuple [ VData(n, [ VSeq(sent @ [ entry ]); replies ]); VInt(BigInteger status); valueOfText text ]
+                | "net.post", [ VData(n, [ VSeq sent; replies ]); url; headers; body ] ->
+                    let status, text = sendRequest "POST" (textOf url) (lines headers) (Some(textOf body))
+                    let entry = VTuple [ valueOfText "POST"; url; body ]
+                    VTuple [ VData(n, [ VSeq(sent @ [ entry ]); replies ]); VInt(BigInteger status); valueOfText text ]
+                | _ -> raise (CannotEvaluate("net: not a Net"))
             | _ when runsStatements && name = "rand.below" ->
                 match values with
                 | [ r; VInt n ] when n.Sign > 0 ->

@@ -204,6 +204,8 @@ let generate (target: Target) (file: string) (typed: Typed.TProgram) (r: Vcgen.V
             | CSharp options, Some "clock" -> Ok(CodegenCSharp.modernize options.LangVersion (Capabilities.csharpClockRuntime options.Namespace))
             | Python _, Some "rand" -> Ok Capabilities.pythonRandRuntime
             | CSharp options, Some "rand" -> Ok(CodegenCSharp.modernize options.LangVersion (Capabilities.csharpRandRuntime options.Namespace))
+            | Python _, Some "net" -> Ok Capabilities.pythonNetRuntime
+            | CSharp options, Some "net" -> Ok(CodegenCSharp.modernize options.LangVersion (Capabilities.csharpNetRuntime options.Namespace))
             | Python allRequires, _ -> Ok(CodegenPython.generateWith source view (shortNames m) allRequires)
             | CSharp options, _ -> CodegenCSharp.generateIn source view typed (shortNames m) options
         // a copy of a generic of another module may hold a type of this file (review of 0.3)

@@ -36,6 +36,7 @@ let private usage =
     + "  --format msbuild    diagnostics as MSBuild reads them, each with a code QUOD0001...\n"
     + "  --reverify          run: prove the program again (by default, a program that `quod check` or `quod run`\n"
     + "                      verified, and that has not changed since, is run without a new proof)\n"
+    + "  --allow-host HOST   run: a host that the program may send HTTP requests to (repeat for several): none by default\n"
     + "  --files DIR         the directory a program run by `quod run` reads and writes (a main that takes a Files)\n"
     + "  --runtime-checks    build even if some proofs fail: their contracts become run-time\n"
     + "                      assertions (an underspecified contract still blocks the build)"
@@ -58,7 +59,9 @@ type private Options =
       /// --reverify: `quod run` proves the program again even if an earlier check already did
       Reverify: bool
       /// --csharp-version: the C# the generated code is written in (the newest one the generator knows by default)
-      CSharpVersion: string option }
+      CSharpVersion: string option
+      /// --allow-host: the hosts a program run by `quod run` may contact (none by default)
+      AllowHosts: string list }
 
 let private parseOptions (args: string list) : Options * string list =
     let rec go (o: Options) (rest: string list) (positional: string list) =
@@ -78,12 +81,13 @@ let private parseOptions (args: string list) : Options * string list =
         | "--function" :: f :: tl -> go { o with Function = Some f } tl positional
         | "--reverify" :: tl -> go { o with Reverify = true } tl positional
         | "--csharp-version" :: v :: tl -> go { o with CSharpVersion = Some v } tl positional
+        | "--allow-host" :: h :: tl -> go { o with AllowHosts = o.AllowHosts @ [ h.ToLowerInvariant() ] } tl positional
         | "--files" :: d :: tl -> go { o with FilesDir = Some d } tl positional
         | "--format" :: "msbuild" :: tl -> go { o with BuildFormat = true } tl positional
         | "--runtime-checks" :: tl -> go { o with RuntimeChecks = true } tl positional
         | x :: tl -> go o tl (positional @ [ x ])
         | [] -> o, positional
-    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None } args []
+    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None; AllowHosts = [] } args []
 
 let private report (o: Options) (ds: Diagnostic list) =
     let ds = shown ds
@@ -279,10 +283,13 @@ let private runCommand (file: string) (o0: Options) =
                                 Eval.VData(n, [ Eval.VMap entries ])
                             // the clock and the random numbers are the host's (Eval reads them as the program runs)
                             | Some n when n = Capabilities.clockType || n = Capabilities.randType -> Eval.VData(n, [ Eval.VInt System.Numerics.BigInteger.Zero ])
+                            // a Net: nothing sent yet, nothing to replay (the real requests go to the hosts that were allowed)
+                            | Some n when n = Capabilities.netType -> Eval.VData(n, [ Eval.VSeq []; Eval.VSeq [] ])
                             | Some n -> Eval.VData(n, [ Eval.VSeq []; Eval.VSeq(input |> List.map valueOfString) ])
                             | None -> Eval.VBool false
                         let fns = typed.Fns |> List.map (fun g -> g.Name, g) |> Map.ofList
                         // a program runs its statement functions, as long as it needs (Ctrl+C stops it)
+                        Eval.allowedHosts <- o.AllowHosts
                         let ev = Eval.Evaluator(fns, false, true)
                         ev.StepLimit <- Int32.MaxValue
                         try

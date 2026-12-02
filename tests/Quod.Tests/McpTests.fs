@@ -325,3 +325,15 @@ let ``quod_run replays a clock and a source of random numbers from the numbers i
     Assert.Equal("[5,6]", rolled.GetProperty("result").GetRawText())
     let lasted, _ = call "quod_run" (withArgs program "\"function\": \"elapsed\", \"args\": [100]")
     Assert.Equal("[102,1]", lasted.GetProperty("result").GetRawText())
+
+/// 0.10: quod_run never sends a request: a Net is given the replies it will get, and gives back the requests it was asked to send.
+[<Fact>]
+let ``quod_run replays the replies it is given to a net and reports the requests`` () =
+    let program =
+        "import net\n\nfn visit(n: net.Net) -> (net.Net, int, string)\n  ensures net.sent(result.0) == net.sent(n) + [(\"GET\", \"http://a.io/x\", \"\")]\n  loose (a, b) => true\n{\n  net.get(n, \"http://a.io/x\", [])\n}\n"
+    let ok, _ = call "quod_run" (withArgs program "\"function\": \"visit\", \"args\": [[[200, \"hello\"], [500, \"later\"]]]")
+    Assert.Equal("ok", ok.GetProperty("status").GetString())
+    Assert.Equal("[[[\"GET\",\"http://a.io/x\",[]]],200,\"hello\"]", ok.GetProperty("result").GetRawText().Replace(" ", ""))
+    // nothing to replay: the request fails, with a reason, and the status is 0
+    let none, _ = call "quod_run" (withArgs program "\"function\": \"visit\", \"args\": [[]]")
+    Assert.Contains(",0,\"no reply to replay\"", none.GetProperty("result").GetRawText())

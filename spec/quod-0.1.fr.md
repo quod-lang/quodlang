@@ -302,6 +302,38 @@ fn elapsed(k: clock.Clock) -> (clock.Clock, int)
 - **Python :** `clock.Clock()` et `rand.Rand()` utilisent l'hôte ; `clock.Clock(ticks=f, unix=g)` et `rand.Rand(seed)` donnent à un test ses propres lectures et un générateur fixé. **C# :** `new ClockModule.Clock()`, `new ClockModule.Clock(ticks, unix)` (deux `Func<long>`), `new RandModule.Rand()`, `new RandModule.Rand(seed)` ; `ClockModule.Ticks` et `Unix`, `RandModule.Below`, rendent le même objet (la paire, avec le long).
 - **`quod run`** donne au programme l'horloge et le générateur de l'hôte. `quod_run` du serveur MCP prend une `Clock` et un `Rand` sous la forme d'un nombre chacun (la dernière lecture, l'état) et rejoue le modèle, le même à chaque fois : une lecture vaut la précédente plus un, un tirage vaut `state % n`.
 
+### Capacités : le réseau
+
+*Nouveau en 0.10.* `import net` donne le type `net.Net` et deux opérations, qui envoient une requête HTTP et rendent la `Net` suivante, le statut et le corps, en texte :
+
+```rust
+import console
+import net
+
+fn fetch(n: net.Net, url: string) -> (net.Net, int, string)
+  ensures net.sent(result.0) == net.sent(n) + [("GET", url, "")]
+  loose (a, b) => true
+{
+  net.get(n, url, ["Accept: text/plain"])
+}
+
+fn announce(n: net.Net) -> net.Net
+  ensures net.sent(result) == net.sent(n) + [("POST", "https://hooks.example.com/done", "finished")]
+  loose (a, b) => true
+{
+  net.post(n, "https://hooks.example.com/done", ["Content-Type: text/plain"], "finished").0
+}
+```
+
+- **Les opérations.** `net.get(n, url, headers)` et `net.post(n, url, headers, body)` ; `headers` est une séquence de lignes `Nom: valeur`. Le statut vaut `0` si la requête a échoué (hôte inconnu, délai dépassé, certificat refusé, réponse qui n'est pas du HTTP) : le corps est alors la raison. Sinon il va de 100 à 599, et un 404 ou un 500 est une réponse comme une autre, pas un échec. Seul du texte entre et sort (UTF-8).
+- **Ce qu'un contrat peut dire.** Dans un contrat, `net.sent(n)` est la liste des requêtes envoyées jusque-là, chacune sous la forme `(méthode, url, corps)` (le corps d'un GET est `""`) : `get` ajoute `("GET", url, "")`, `post` ajoute `("POST", url, body)`, et rien d'autre n'est envoyé. Un contrat peut donc dire qu'une fonction envoie exactement une requête, à cette adresse, ou aucune. De la réponse, les preuves connaissent le statut (0, ou 100 à 599) et rien d'autre : le corps, et le statut lui-même, sont ceux du serveur. Une fonction qui les rend ou qui en dépend déclare sa liberté avec `loose`, comme pour un tirage ; pour une fonction qui reçoit une `Net`, `loose (a, b) => true` est la bonne déclaration, et l'avertissement qu'elle accepte tous les résultats n'est pas donné.
+- **Les mêmes règles que pour la console.** Une `Net` s'utilise une fois, ne peut pas être construite par un programme, ni lue dans le code (`net.sent` est pour les contrats), ni gardée dans une séquence, une table, un ensemble, un champ ou un argument de type. Une fonction sans `Net` parmi ses paramètres ne peut rien envoyer.
+- **Aucune autorité ambiante.** La `Net` est faite par celui qui exécute le programme, avec les hôtes qu'elle peut contacter : une requête vers un autre hôte, ou vers une adresse qui n'est pas `http` ou `https`, est refusée (`ValueError` en Python, `ArgumentException` en C#). Une redirection n'est pas suivie : c'est une réponse (statut 301, par exemple) comme une autre, donc un serveur ne peut pas envoyer le programme vers un hôte qui n'était pas autorisé. Une requête a un délai de 30 s, et une réponse est lue jusqu'à 10 Mo en Python.
+  - **`quod run fichier.quod --allow-host api.example.com`** (répéter l'option pour plusieurs hôtes) est ce qui permet à un programme lancé par `quod run` d'envoyer des requêtes à cet hôte ; **par défaut, il n'en contacte aucun**, et s'arrête en nommant l'hôte quand il essaie. `--allow-host localhost` sert pour un serveur de la machine.
+  - **Python :** `net.Net(['api.example.com'])`, ou `net.Net(hosts, send=f)`, où `f(method, url, header_lines, body)` rend `(status, text)` : un test donne la sienne. **C# :** `new NetModule.Net(new[] { "api.example.com" })`, ou `new NetModule.Net(hosts, send)` avec une `Func<string, string, IReadOnlyList<string>, string, (long, string)>` ; sous .NET Framework le projet référence `System.Net.Http` (Quod.Build le fait). Le code généré garde ce sur quoi les preuves s'appuient : un statut qui n'est ni 0 ni un statut HTTP est lu comme un échec.
+- **`quod_run` du serveur MCP n'envoie jamais de requête.** Il prend une `Net` sous la forme des réponses qu'elle recevra, dans l'ordre, `[[200, "hello"], [404, "no"]]` (`[]` pour aucune), et rend les requêtes que le programme a demandées : le modèle rejoue, donc un test est le même à chaque fois et n'a pas besoin de réseau. Sans réponse restante, une requête échoue avec le statut 0 et la raison `no reply to replay`.
+- **Ce que le modèle laisse de côté.** Les preuves ne disent rien de ce que le serveur fait d'une requête, de ce qu'elle coûte, ni de deux requêtes qui se croisent ; et elles ne savent pas si une requête envoyée a été reçue : un statut 0 peut suivre une requête arrivée au serveur.
+
 ### Modules
 
 Depuis la 0.3, un fichier est un module, qui porte le nom du fichier. `import nom`, en tête de fichier, trouve `nom.quod` à côté de lui.

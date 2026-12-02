@@ -83,6 +83,8 @@ let rec private writeValue (w: Utf8JsonWriter) (v: Eval.Value) =
         w.WriteEndObject()
     // a Console is the lines written: an array of strings
     | Eval.VData(name, [ lines; _ ]) when name = Capabilities.capabilityType -> writeValue w lines
+    // a Net is the requests it sent: an array of [method, url, body]
+    | Eval.VData(name, [ sent; _ ]) when name = Capabilities.netType -> writeValue w sent
     // a Clock is its last reading, a Rand its state: one number (what quod_run replays with, in the model)
     | Eval.VData(name, [ n ]) when name = Capabilities.clockType || name = Capabilities.randType -> writeValue w n
     | Eval.VData(name, xs) ->
@@ -127,6 +129,9 @@ let rec private readValue (t: Ty) (e: JsonElement) : Eval.Value option =
     // a Console is given as the lines already written: [] for a new one
     | TyData d, JsonValueKind.Array when d.DataName = Capabilities.capabilityType ->
         readValue (TySeq(TySeq TyChar)) e |> Option.map (fun lines -> Eval.VData(d.DataName, [ lines; Eval.VSeq [] ]))
+    // a Net is given as the replies it will get, in order: [[200, "body"], [404, "not found"]] ([] for none): quod_run never sends a request
+    | TyData d, JsonValueKind.Array when d.DataName = Capabilities.netType ->
+        readValue (TySeq(TyTuple [ TyInt; TySeq TyChar ])) e |> Option.map (fun replies -> Eval.VData(d.DataName, [ Eval.VSeq []; replies ]))
     // a Clock is given as its last reading, a Rand as its state: the model replays them, the same each time
     | TyData d, JsonValueKind.Number when d.DataName = Capabilities.clockType || d.DataName = Capabilities.randType ->
         match BigInteger.TryParse(e.GetRawText()) with

@@ -235,7 +235,7 @@ fn greet(c: console.Console, name: string) -> console.Console
 - **The model.** In a contract, `console.written(c)` is the `seq<string>` of the lines written so far and `console.pending(c)` the lines still to be read (what the one who runs the program gives is not known: it is any sequence). `console.say(c, line)` has the contract `written(result) == written(c) + [line]` and leaves `pending` as it is; `console.read_line(c)` returns `None` and leaves everything as it is when `pending(c)` is empty, and otherwise `Some(pending(c)[0])` with `pending(result) == pending(c)[1..]`. The proofs rest on this model; the real console (a stream) is not verified, as the host is not. **A contract must also say what it does to `pending`**: one that does not leaves two results possible, and the completeness check says so.
 - **A `Console` is used once.** `let d = console.say(c, "a")` consumes `c`; naming `c` again is an error. Each branch of an `if` or `match` may use it; a loop that uses a console must end each turn by assigning the one it went on with (`d = console.say(d, ...)`).
 - **A program cannot build a `Console`, read its model (`written`, `pending`) in code, or keep one in a sequence, a map, a set, a field or a type argument.** It receives one, and passes it on or returns it (alone or in a tuple). A function with no `Console` among its parameters cannot write.
-- **`quod run file.quod [--function NAME]`** checks the file, then runs `main(c: console.Console) -> console.Console` with the evaluator and prints the lines written (at the end of the run). Proving can take minutes, so a program that `quod check` or `quod run` has verified is remembered (a hash of its text and of the modules it imports, in `.quod-cache/` next to it): while it does not change, `quod run` runs it without proving it again; `--reverify` proves it again. When the proof does not finish within the budget (300 s by default), the program is not run: prove it once with `quod check file.quod --budget 0`. What the program reads is the standard input, taken whole before the run starts (nothing when it is a terminal). `main` may take any of the capabilities (a `Console`, `Files`, a `Clock`, a `Rand`), in any order, and returns the same ones in the same order, as a tuple when there are several. `quod_run` of the MCP server takes a console as the array of lines already written (`[]`), or as `{"written": [...], "input": [...]}` to give lines to read, and returns the lines written.
+- **`quod run file.quod [--function NAME]`** checks the file, then runs `main(c: console.Console) -> console.Console` with the evaluator and prints the lines written (at the end of the run). Proving can take minutes, so a program that `quod check` or `quod run` has verified is remembered (a hash of its text and of the modules it imports, in `.quod-cache/` next to it): while it does not change, `quod run` runs it without proving it again; `--reverify` proves it again. When the proof does not finish within the budget (300 s by default), the program is not run: prove it once with `quod check file.quod --budget 0`. What the program reads is the standard input, taken whole before the run starts (nothing when it is a terminal). `main` may take any of the capabilities (a `Console`, `Files`, a `Clock`, a `Rand`, a `Net`), in any order, and returns the same ones in the same order, as a tuple when there are several. `quod_run` of the MCP server takes a console as the array of lines already written (`[]`), or as `{"written": [...], "input": [...]}` to give lines to read, and returns the lines written.
 - **Python:** `console.Console()` uses the standard output and input, `console.Console(stream, source)` any text streams; `console.say` and `console.read_line` return the same object (and `read_line` the pair). **C#:** `new ConsoleModule.Console()`, or `new ConsoleModule.Console(textWriter, textReader)`; `ConsoleModule.Say` and `ConsoleModule.ReadLine` return the same object (`ReadLine` the pair, with an `Option.Option_string`).
 
 ### Capabilities: files
@@ -299,6 +299,38 @@ fn elapsed(k: clock.Clock) -> (clock.Clock, int)
 - **Python:** `clock.Clock()` and `rand.Rand()` use the host; `clock.Clock(ticks=f, unix=g)` and `rand.Rand(seed)` give a test its own readings and a fixed generator. **C#:** `new ClockModule.Clock()`, `new ClockModule.Clock(ticks, unix)` (two `Func<long>`), `new RandModule.Rand()`, `new RandModule.Rand(seed)`; `ClockModule.Ticks` and `Unix`, `RandModule.Below`, return the same object (the pair, with the long).
 - **`quod run`** gives a program the host's clock and generator. `quod_run` of the MCP server takes a `Clock` and a `Rand` as a number each (the last reading, the state) and replays the model, which is the same each time: a reading is one more than the one before, a draw is `state % n`.
 
+### Capabilities: the network
+
+*New in 0.10.* `import net` gives the type `net.Net` and two operations, which send an HTTP request and return the `Net` that follows, the status and the body, as text:
+
+```rust
+import console
+import net
+
+fn fetch(n: net.Net, url: string) -> (net.Net, int, string)
+  ensures net.sent(result.0) == net.sent(n) + [("GET", url, "")]
+  loose (a, b) => true
+{
+  net.get(n, url, ["Accept: text/plain"])
+}
+
+fn announce(n: net.Net) -> net.Net
+  ensures net.sent(result) == net.sent(n) + [("POST", "https://hooks.example.com/done", "finished")]
+  loose (a, b) => true
+{
+  net.post(n, "https://hooks.example.com/done", ["Content-Type: text/plain"], "finished").0
+}
+```
+
+- **The operations.** `net.get(n, url, headers)` and `net.post(n, url, headers, body)`; `headers` is a sequence of lines `Name: value`. The status is `0` if the request failed (no such host, a time limit, a refused certificate, a reply that is not HTTP): the body is then the reason. Otherwise it is from 100 to 599, and a 404 or a 500 is a reply like another, not a failure. Only text goes in and out (UTF-8).
+- **What a contract can say.** `net.sent(n)` is, in a contract, the list of the requests sent so far, each as `(method, url, body)` (the body of a GET is `""`): `get` adds `("GET", url, "")` and `post` adds `("POST", url, body)`, and nothing else is sent. So a contract can say that a function sends exactly one request, to this address, or none. Of the reply, the proofs know the status (0, or 100 to 599) and nothing else: the body, and the status itself, are the server's. A function that returns or depends on them declares its freedom with `loose`, as for a draw; for a function given a `Net`, `loose (a, b) => true` is the right declaration, and the warning that it accepts every result is not given.
+- **The same rules as for the console.** A `Net` is used once, cannot be built by a program, cannot be read in code (`net.sent` is for contracts), and cannot be kept in a sequence, a map, a set, a field or a type argument. A function with no `Net` among its parameters cannot send anything.
+- **No ambient authority.** The `Net` is made by whoever runs the program, with the hosts it may contact: a request to any other host, or to an address that is not `http` or `https`, is refused (a `ValueError` in Python, an `ArgumentException` in C#). A redirect is not followed: it is a reply (status 301, say) like another, so a server cannot send the program to a host that was not allowed. A request has a time limit of 30 s, and a reply is read up to 10 MB in Python.
+  - **`quod run file.quod --allow-host api.example.com`** (repeat the option for several hosts) is what lets a program run by `quod run` send requests to that host; **by default it contacts none**, and stops with the host's name when it tries. `--allow-host localhost` is for a server of the machine.
+  - **Python:** `net.Net(['api.example.com'])`, or `net.Net(hosts, send=f)`, where `f(method, url, header_lines, body)` returns `(status, text)`: a test gives its own. **C#:** `new NetModule.Net(new[] { "api.example.com" })`, or `new NetModule.Net(hosts, send)` with a `Func<string, string, IReadOnlyList<string>, string, (long, string)>`; on .NET Framework the project references `System.Net.Http` (Quod.Build does). The generated code keeps what the proofs rely on: a status that is not 0 or an HTTP status is read as a failure.
+- **`quod_run` of the MCP server never sends a request.** It takes a `Net` as the replies it will get, in order, `[[200, "hello"], [404, "no"]]` (`[]` for none), and returns the requests the program asked for: the model replays, so a test is the same each time and needs no network. With no reply left, a request fails with the status 0 and the reason `no reply to replay`.
+- **What the model leaves out.** The proofs say nothing of what the server does with a request, of what a request costs, or of two requests that cross; and they do not know whether a request sent was received: a status 0 can follow a request that reached the server.
+
 ### The standard library
 
 Modules written in Quod and proved, embedded in the binary; `import name` finds them after the files next to the program.
@@ -311,7 +343,7 @@ Their contracts are the specification; `quod check` does not show warnings about
   (without spaces, as `is_space` says, at both ends), `join(xs, sep)`, `split(s, sep: char) -> seq<string>`,
   `is_int(s) -> bool` (an optional leading `-`, then digits: no `+`, no space), `parse_int(s) -> int` (for an `s` that `is_int`),
   `int_to_string(n) -> string`.
-- **`maps`**: `get_or(m, k, other) -> V`, `count_up(m, k) -> map<K, nat>`, `merge(a, b)` (for a key in both, the value of `b`). **`console`**, **`files`**, **`clock`**, **`rand`**: the capabilities, above.
+- **`maps`**: `get_or(m, k, other) -> V`, `count_up(m, k) -> map<K, nat>`, `merge(a, b)` (for a key in both, the value of `b`). **`console`**, **`files`**, **`clock`**, **`rand`**, **`net`**: the capabilities, above.
 
 ### Modules
 
@@ -497,7 +529,7 @@ Human-readable by default, JSON with `--json`. One entry per finding:
 ```
 quod check file.quod [--json] [--z3 PATH] [--timeout SECONDS] [--budget SECONDS] [--require-contracts]
 quod build file.quod [--target python|csharp] [--namespace NAME] [--check-requires all] [-o DIR] [--runtime-checks] [--require-contracts] [--json]
-quod run file.quod [--function NAME] [--files DIR]   # check, then run main(c: console.Console) and print what it writes
+quod run file.quod [--function NAME] [--files DIR] [--allow-host HOST]   # check, then run main(c: console.Console) and print what it writes; --allow-host: a host that its requests may reach (none by default)
 quod mcp [--require-contracts]  # check, build, run and the reference, served to an AI agent (MCP, stdio)
 quod reference [SECTION]   # the language reference, or one section of it
 quod contract file.quod cases.json --function NAME   # evaluate a contract on given arguments and results

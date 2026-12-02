@@ -1,0 +1,46 @@
+// The network, as a capability: a function sends an HTTP request only through a Net it receives. A Net is used
+// once, like a Console, and it is made by whoever runs the program with the hosts it may contact: a request to any
+// other host is refused, and a redirect is not followed (it is a reply like another). Only text goes in and out.
+// The model is the list of the requests sent, `net.sent(n)` in contracts, each as (method, url, body): the body is "" for a GET.
+// Of a reply the proofs know one thing: the status is 0 (the request failed: the body says why: no such host,
+// a time limit, a refused certificate) or from 100 to 599. Everything else is the server's, so a function that
+// returns what it received declares its freedom with `loose`.
+struct Net {
+  requests: seq<(string, string, string)>,
+  replies: seq<(int, string)>,
+}
+
+// The requests sent so far (in contracts only), each as (method, url, body).
+fn sent(n: Net) -> seq<(string, string, string)>
+{
+  n.requests
+}
+
+// A GET of `url`, with the header lines `Name: value`: the Net that follows, the status (0 if the request failed) and
+// the body, or the reason it failed. In a replay (quod_run), the replies are those that the caller gave, in order.
+fn get(n: Net, url: string, headers: seq<string>) -> (Net, int, string)
+  ensures sent(result.0) == sent(n) + [("GET", url, "")]
+  ensures result.1 == 0 || (result.1 >= 100 && result.1 <= 599)
+  loose (a, b) => true
+{
+  if len(n.replies) == 0 {
+    return (Net(n.requests + [("GET", url, "")], n.replies), 0, "no reply to replay");
+  }
+  let r = n.replies[0];
+  let status = if r.0 >= 100 && r.0 <= 599 { r.0 } else { 0 };
+  return (Net(n.requests + [("GET", url, "")], n.replies[1..]), status, r.1);
+}
+
+// A POST of `body` to `url`, with the header lines `Name: value`; the same results as get.
+fn post(n: Net, url: string, headers: seq<string>, body: string) -> (Net, int, string)
+  ensures sent(result.0) == sent(n) + [("POST", url, body)]
+  ensures result.1 == 0 || (result.1 >= 100 && result.1 <= 599)
+  loose (a, b) => true
+{
+  if len(n.replies) == 0 {
+    return (Net(n.requests + [("POST", url, body)], n.replies), 0, "no reply to replay");
+  }
+  let r = n.replies[0];
+  let status = if r.0 >= 100 && r.0 <= 599 { r.0 } else { 0 };
+  return (Net(n.requests + [("POST", url, body)], n.replies[1..]), status, r.1);
+}

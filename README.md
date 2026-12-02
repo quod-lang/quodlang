@@ -9,7 +9,7 @@ Search for it as **quodlang**: *quod* alone is a common word. Site: [quod-lang.g
 
 > **Status: Quod 0.7, a young language that is moving.** The compiler checks types, proves
 > contracts with Z3, checks that every contract determines its result, and compiles to Python and
-> to C#. Functions are pure, except those that receive a capability: the console (it writes and reads lines), files, the clock or random numbers (no network yet). It has maps and sets. Agents wrote programs
+> to C#. Functions are pure, except those that receive a capability: the console (it writes and reads lines), files, the clock, random numbers or the network. It has maps and sets. Agents wrote programs
 > of up to 300 lines in it from the reference alone. What was measured is
 > [below](#what-we-learned-so-far). It has had little use outside its author: **feedback and bug
 > reports are what it needs most.** [Download it](https://github.com/quod-lang/quodlang/releases/latest): z3 is included.
@@ -88,7 +88,7 @@ result (`i32` and `i64` have their bounds proved).
 
 ## What Quod cannot do yet
 
-- **The console, files, the clock and random numbers; no network, yet.** A Quod function is pure unless it receives a capability. Since 0.6 the console is one: `console.say` writes a line and `console.read_line` reads one, and the contract says what is written and what is left to read. Since 0.7 so are files: `files.read_file`, `files.write_file` and `files.delete_file`, in a directory chosen by whoever runs the program, with a contract that says what becomes of the files (`quod run` runs a program on the standard input and on a directory; the generated Python and C# take streams and a root). Since 0.8 so are the clock and random numbers: `clock.ticks` reads a monotonic clock (a contract can rely on it never going back, so a duration is never negative), `clock.unix` the date, and `rand.below` draws a number in a range, with nothing else known of it: a function that returns a draw declares its freedom with `loose`. The network comes next; see the [roadmap](#roadmap) and the [design note](docs/design/capacites.fr.md) (in French).
+- **The console, files, the clock, random numbers and the network.** A Quod function is pure unless it receives a capability. Since 0.6 the console is one: `console.say` writes a line and `console.read_line` reads one, and the contract says what is written and what is left to read. Since 0.7 so are files: `files.read_file`, `files.write_file` and `files.delete_file`, in a directory chosen by whoever runs the program, with a contract that says what becomes of the files (`quod run` runs a program on the standard input and on a directory; the generated Python and C# take streams and a root). Since 0.8 so are the clock and random numbers: `clock.ticks` reads a monotonic clock (a contract can rely on it never going back, so a duration is never negative), `clock.unix` the date, and `rand.below` draws a number in a range, with nothing else known of it: a function that returns a draw declares its freedom with `loose`. Since 0.10 so is the network: `net.get` and `net.post` send an HTTP request through a `Net` that whoever runs the program made with the hosts it may contact (`quod run --allow-host api.example.com`; none by default), and a contract says exactly which requests a function sends (`net.sent(result) == net.sent(n) + [("GET", url, "")]`). See the [roadmap](#roadmap) and the [design note](docs/design/capacites.fr.md) (in French).
 - **No classes or inheritance, and none planned** (structs, enums, `match` and generics exist).
 - **Verification can say no to a correct program** (the solver gives up on some nonlinear arithmetic or deep quantifiers), and it takes seconds to a minute on programs of a few hundred lines.
 - **Platforms:** developed and tested on Windows. The Linux and macOS binaries are built and tested by CI, but have been run by hand very little. Tell us if one does not work.
@@ -190,7 +190,7 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
 5. **Quod 0.5** ([released](https://github.com/quod-lang/quodlang/releases/latest)): `map<K, V>` and `set<T>`, with `sorted` as the one way to walk them, and a `maps` library in Quod.
 6. **Quod 0.6** ([released](https://github.com/quod-lang/quodlang/releases/latest)): capabilities, first the console (no ambient authority: a function writes and reads only through a `Console` it receives, used once), `quod run`, and proofs about long strings that no longer time out.
 7. **Quod 0.7** ([released](https://github.com/quod-lang/quodlang/releases/latest)): files as a capability, and strings or lists of numbers as the values of a map in C#.
-8. **Quod 0.8** (time and randomness done): the network as a capability, several C# versions; sealed contracts, general refinement types.
+8. **Quod 0.8 to 0.10** (done): the clock and random numbers (0.8), the C# version (0.9), the network (0.10). Next: sealed contracts, general refinement types.
 9. **Later**: a C backend, towards native code and WASM. **Quod 2.0 will be written in Quod.**
 
 Development happens in the open. If you write Dafny, or let agents write code you need to trust,

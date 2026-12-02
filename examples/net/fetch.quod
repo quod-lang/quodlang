@@ -1,0 +1,16 @@
+import console
+import net
+import strings
+
+// Fetches one page and says the status the server answered. The contract says what is proved of the network: the
+// function sends exactly one request, to this address, and nothing else. What the server answers is not known, so
+// the function is declared loose. `quod run` sends nothing unless it is told which host may be contacted:
+//   quod run examples/net/fetch.quod --allow-host example.com
+fn main(c: console.Console, n: net.Net) -> (console.Console, net.Net)
+  ensures net.sent(result.1) == net.sent(n) + [("GET", "https://example.com/", "")]
+  loose (a, b) => true
+{
+  let r = net.get(n, "https://example.com/", []);
+  let d = console.say(c, "status " + strings.int_to_string(r.1));
+  (d, r.0)
+}

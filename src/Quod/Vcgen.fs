@@ -62,6 +62,18 @@ let private seqOp (op: string) (seqTy: Ty) =
     | TySeq e -> "q." + op + "." + tySig e
     | _ -> "q." + op + ".i"
 
+/// The characters of a string made of literals only: `"GET " + "http://a.io/"` is the literal `"GET http://a.io/"`. Without
+/// this the solver was given a concatenation of two constants to compare with a third, and it timed out on what is the
+/// same string (the request `"GET " + url` of net.get, with a url written in the program).
+let rec private literalChars (e: TExpr) : TExpr list option =
+    match e.Ty, e.Kind with
+    | TySeq TyChar, ESeq xs when xs |> List.forall (fun x -> match x.Kind with EInt _ -> true | _ -> false) -> Some xs
+    | TySeq TyChar, EConcat(a, b) ->
+        match literalChars a, literalChars b with
+        | Some x, Some y -> Some(x @ y)
+        | _ -> None
+    | _ -> None
+
 /// A string written in the program that is long enough to be a constant of its own. Built as `cat (unit c1)
 /// (cat (unit c2) ...)`, each long literal gave the solver as many concatenations to unfold, and a proof that
 /// compared two lines of a console (`written(c) + [a, b]`) timed out from 17 characters on. As a constant with its
@@ -979,6 +991,7 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
                     (if op = ODiv then "(div " else "(mod ") + ta + " " + tb + ")"
             if isBounded e.Ty then ob (boundFact e.Ty term) ("the result fits in " + tyText e.Ty) e.Span
             term
+        | EConcat _ when (literalChars e).IsSome -> go { e with Kind = ESeq (literalChars e).Value }
         | EConcat(a, b) -> "(" + seqOp "cat" e.Ty + " " + go a + " " + go b + ")"
         | ECmp(op, a, b) ->
             let o = match op with OLt -> "<" | OLe -> "<=" | OGt -> ">" | OGe -> ">="
@@ -1673,6 +1686,7 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
                 match s.Ty with
                 | TySet el -> if not (sorteds |> Seq.exists (fun x -> tySig x = tySig el)) then sorteds.Add el
                 | _ -> ()
+            | EConcat _ when (literalChars e).IsSome -> visitE { e with Kind = ESeq (literalChars e).Value }
             | ESeq _ when (longLiteral e).IsSome ->
                 let key, chars = (longLiteral e).Value
                 if not (literals.ContainsKey key) then literals.[key] <- ("lit." + string literals.Count, chars)
@@ -1855,9 +1869,9 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
                 | _ -> [ e ]
             let relates (c: TExpr) = mentions l.Left c && mentions l.Right c
             let unrelated = not total && not (conjuncts l.Relation |> List.exists relates)
-            // a function that is given a Clock or a Rand is loose because of what the host draws or reads: its freedom
+            // a function that is given a Clock, a Rand or a Net is loose because of what the host draws, reads or receives: its freedom
             // is real and total there, and no relation would say more (stdlib/rand.quod, stdlib/clock.quod)
-            let fromHost = f.Params |> List.exists (fun p -> match p.Ty with TyData d -> d.DataName = "clock.Clock" || d.DataName = "rand.Rand" | _ -> false)
+            let fromHost = f.Params |> List.exists (fun p -> match p.Ty with TyData d -> d.DataName = "clock.Clock" || d.DataName = "rand.Rand" || d.DataName = "net.Net" | _ -> false)
             if (total || unrelated) && not fromHost then
                 diags.Add
                     { File = file; Span = f.Span; Kind = "completeness"; Status = "loose-accepts-all"; Severity = Warning

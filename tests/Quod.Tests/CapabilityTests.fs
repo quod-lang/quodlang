@@ -498,3 +498,86 @@ let ``the generated Python reads the clock that goes forward and draws within th
                 Assert.Contains("RandModule.Below(r, 6L)", g.Code)
                 Assert.Contains("Never less than the one before", g.Imported |> List.find (fun (m, _) -> m = "clock") |> snd)
         | other -> failwithf "%A" other)
+
+// --- the network (0.10) ---------------------------------------------------------------------------------
+
+let private oneGet =
+    "import net\n\nfn one(n: net.Net) -> net.Net\n  ensures net.sent(result) == net.sent(n) + [(\"GET\", \"http://a.io/x\", \"\")]\n  loose (a, b) => true\n"
+    + "{\n  let r = net.get(n, \"http://a.io/x\", []);\n  r.0\n}\n"
+
+let private statusOf =
+    "import net\n\nfn status(n: net.Net) -> (net.Net, int)\n  ensures result.1 == 0 || (result.1 >= 100 && result.1 <= 599)\n  loose (a, b) => true\n"
+    + "{\n  let r = net.get(n, \"http://a.io/x\", []);\n  (r.0, r.1)\n}\n"
+
+[<Fact>]
+let ``what a program sends is proved, and nothing is known of the answer but its status`` () =
+    verified oneGet
+    verified statusOf
+    verified "import net\n\nfn two(n: net.Net) -> net.Net\n  ensures net.sent(result) == net.sent(n) + [(\"GET\", \"http://a.io/x\", \"\"), (\"POST\", \"http://a.io/y\", \"hello\")]\n  loose (a, b) => true\n{\n  let a = net.get(n, \"http://a.io/x\", []);\n  let b = net.post(a.0, \"http://a.io/y\", [], \"hello\");\n  b.0\n}\n"
+    let proofFails (src: string) =
+        withMain src (fun _ outcome ->
+            match outcome with
+            | Checked(_, r) -> Assert.True(errorsOf r |> List.exists (fun d -> d.Kind = "proof"), "no failed proof")
+            | other -> failwithf "%A" other)
+    proofFails (statusOf.Replace("result.1 == 0 || (result.1 >= 100 && result.1 <= 599)", "result.1 == 200"))
+    proofFails (oneGet.Replace("\"http://a.io/x\", \"\")]", "\"http://a.io/z\", \"\")]"))
+
+[<Fact>]
+let ``a literal written in two pieces is the literal written in one`` () =
+    verified "fn same() -> bool\n  ensures result == true\n{\n  \"GET \" + \"http://localhost:8765/hello\" == \"GET http://localhost:8765/hello\"\n}\n"
+
+[<Fact>]
+let ``a net is used once, cannot be built, and cannot be read in code`` () =
+    rejected "has already been used" "import net\n\nfn bad(n: net.Net) -> (net.Net, int, string) {\n  let a = net.get(n, \"http://a.io/\", []);\n  net.get(n, \"http://a.io/\", [])\n}\n"
+    rejected "cannot be built" "import net\n\nfn bad(n: net.Net) -> net.Net {\n  net.Net([], [])\n}\n"
+    rejected "reads the model" "import net\n\nfn bad(n: net.Net) -> int {\n  len(net.sent(n))\n}\n"
+    rejected "cannot be put in a sequence" "import net\n\nfn bad(n: net.Net) -> seq<net.Net> {\n  [n]\n}\n"
+
+[<Fact>]
+let ``the generated Python sends to the hosts it was given only, and keeps the status the proofs rely on`` () =
+    withMain oneGet (fun dir outcome ->
+        match outcome with
+        | Checked(typed, r) ->
+            let file = Path.Combine(dir, "main.quod")
+            match generate (Python false) file typed r false with
+            | Result.Error why -> failwith why
+            | Ok g ->
+                File.WriteAllText(Path.Combine(dir, "main.py"), g.Code)
+                for m, text in g.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
+                let script =
+                    String.concat "\n"
+                        [ "import net, main"
+                          "seen = []"
+                          "ok = net.Net(['a.io'], send=lambda m, u, h, b: (seen.append((m, u, h, b)) or (404, 'nope')))"
+                          "main.one(ok)"
+                          "print(seen)"
+                          "wild = net.Net(['a.io'], send=lambda m, u, h, b: (999, 'x'))"
+                          "print(net.get(wild, 'http://a.io/x', [])[1:])"
+                          "down = net.Net(['a.io'], send=lambda m, u, h, b: (0, 'no such host'))"
+                          "print(net.get(down, 'http://a.io/x', [])[1:])"
+                          "try:"
+                          "    main.one(net.Net(['b.io']))"
+                          "except ValueError:"
+                          "    print('refused')"
+                          "try:"
+                          "    net.get(ok, 'file:///etc/passwd', [])"
+                          "except ValueError:"
+                          "    print('not http')" ]
+                File.WriteAllText(Path.Combine(dir, "check.py"), script)
+                let psi = Diagnostics.ProcessStartInfo("python", "check.py")
+                psi.WorkingDirectory <- dir
+                psi.RedirectStandardOutput <- true
+                psi.RedirectStandardError <- true
+                psi.UseShellExecute <- false
+                use p = Diagnostics.Process.Start psi
+                let out = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd()
+                p.WaitForExit()
+                Assert.Equal("[('GET', 'http://a.io/x', [], None)]\n(0, 'status 999 is not an HTTP status')\n(0, 'no such host')\nrefused\nnot http", out.Trim().Replace("\r\n", "\n"))
+            match generate (CSharp Quod.CodegenCSharp.defaultOptions) file typed r false with
+            | Result.Error why -> failwith why
+            | Ok g ->
+                let runtime = g.Imported |> List.find (fun (m, _) -> m = "net") |> snd
+                Assert.Contains("public Net(IEnumerable<string> allowedHosts)", runtime)
+                Assert.Contains("AllowAutoRedirect = false", runtime)
+                Assert.Contains("NetModule._quod_pub_get(", g.Code)
+        | other -> failwithf "%A" other)

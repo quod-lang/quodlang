@@ -21,11 +21,14 @@ let clockType = "clock.Clock"
 /// The source of random numbers, by its flattened name.
 let randType = "rand.Rand"
 
+/// The network, by its flattened name.
+let netType = "net.Net"
+
 /// Every capability type: a struct of a module of the standard library, which only that module builds.
-let capabilityTypes = set [ capabilityType; filesType; clockType; randType ]
+let capabilityTypes = set [ capabilityType; filesType; clockType; randType; netType ]
 
 /// The functions that read the model: contracts only.
-let private modelFunctions = set [ "console.written"; "console.pending"; "files.contents"; "clock.last" ]
+let private modelFunctions = set [ "console.written"; "console.pending"; "files.contents"; "clock.last"; "net.sent" ]
 
 let private isCapabilityData (t: Ty) = match t with TyData d -> capabilityTypes.Contains d.DataName | _ -> false
 
@@ -47,7 +50,7 @@ let rec private storesCapability (t: Ty) =
     | _ -> false
 
 let private inModule (name: string) =
-    name.StartsWith "console." || name.StartsWith "files." || name.StartsWith "clock." || name.StartsWith "rand."
+    name.StartsWith "console." || name.StartsWith "files." || name.StartsWith "clock." || name.StartsWith "rand." || name.StartsWith "net."
 
 let private children (e: TExpr) : TExpr list =
     match e.Kind with
@@ -71,7 +74,7 @@ let check (file: string) (prog: TProgram) : Diagnostic list =
     for d in prog.Types do
         if not (capabilityTypes.Contains d.DataName) && d.DataCases |> List.exists (fun c -> c.Fields |> List.exists (fun (_, t) -> isCapability t || storesCapability t)) then
             let span = { Start = { Line = 1; Col = 1 }; End = { Line = 1; Col = 1 } }
-            error d.DataName span ("'" + d.DataName + "' holds a capability (a Console, a Files, a Clock, a Rand) in a field: a capability is passed and returned, not stored")
+            error d.DataName span ("'" + d.DataName + "' holds a capability (a Console, a Files, a Clock, a Rand, a Net) in a field: a capability is passed and returned, not stored")
     for f in prog.Fns do
         if not (inModule f.Name) && not f.IsLemma then
             let fn = f.Name
@@ -79,8 +82,8 @@ let check (file: string) (prog: TProgram) : Diagnostic list =
             let dead = ref false
             // the types
             for p in f.Params do
-                if storesCapability p.Ty then error fn p.Span "a capability (a Console, a Files, a Clock, a Rand) cannot be put in a sequence, a map, a set or a type argument: it is passed and returned"
-            if storesCapability f.Ret then error fn f.Span "a capability (a Console, a Files, a Clock, a Rand) cannot be put in a sequence, a map, a set or a type argument: it is passed and returned"
+                if storesCapability p.Ty then error fn p.Span "a capability (a Console, a Files, a Clock, a Rand, a Net) cannot be put in a sequence, a map, a set or a type argument: it is passed and returned"
+            if storesCapability f.Ret then error fn f.Span "a capability (a Console, a Files, a Clock, a Rand, a Net) cannot be put in a sequence, a map, a set or a type argument: it is passed and returned"
             let taken (key: string) =
                 let whole = key.Split('.').[0]
                 consumed.Value |> Set.exists (fun k -> k = key || k = whole || k.StartsWith(key + "."))
@@ -104,13 +107,13 @@ let check (file: string) (prog: TProgram) : Diagnostic list =
                     if isCapability ts.[k] then take (n + "." + string k) e.Span
                     elif consumed.Value.Contains n then error fn e.Span ("'" + n + "' has already been used")
                 | ECall(name, args) when modelFunctions.Contains name ->
-                    error fn e.Span ("'" + name + "' reads the model of a capability, for contracts: code cannot read it (what was written, what is left to read, what the files hold, the last reading of the clock)")
+                    error fn e.Span ("'" + name + "' reads the model of a capability, for contracts: code cannot read it (what was written, what is left to read, what the files hold, the last reading of the clock, the requests sent)")
                     ignore args
                 | ECons(_, args) when isCapabilityData e.Ty ->
-                    error fn e.Span "a capability (a Console, a Files, a Clock, a Rand) cannot be built: a program receives it, from whoever runs it"
+                    error fn e.Span "a capability (a Console, a Files, a Clock, a Rand, a Net) cannot be built: a program receives it, from whoever runs it"
                     ignore args
                 | EField(x, _, _) when isCapabilityData x.Ty ->
-                    error fn e.Span "the model of a capability (the lines of a Console, the files of a Files, the last reading of a Clock) is read in contracts, with console.written(c), files.contents(f) or clock.last(c); code cannot read it"
+                    error fn e.Span "the model of a capability (the lines of a Console, the files of a Files, the last reading of a Clock, the requests of a Net) is read in contracts, with console.written(c), files.contents(f), clock.last(c) or net.sent(n); code cannot read it"
                 | EIf(c, a, b) ->
                     code c
                     let start = consumed.Value
@@ -136,7 +139,7 @@ let check (file: string) (prog: TProgram) : Diagnostic list =
                 match s.Kind with
                 | SLet(_, n, _, _) when isLemmaBinding n -> ()
                 | SLet(_, n, ty, v) ->
-                    if storesCapability ty then error fn s.Span "a capability (a Console, a Files, a Clock, a Rand) cannot be put in a sequence, a map, a set or a type argument: it is passed and returned"
+                    if storesCapability ty then error fn s.Span "a capability (a Console, a Files, a Clock, a Rand, a Net) cannot be put in a sequence, a map, a set or a type argument: it is passed and returned"
                     code v
                     release n
                 | SAssign(n, v) ->
@@ -609,3 +612,230 @@ namespace NAMESPACE
 """
 
 let csharpRandRuntime (ns: string) = csharpRandRuntimeTemplate.Replace("NAMESPACE", ns)
+
+// --- the module `net` in the generated code ----------------------------------------------------------
+
+/// net.py: `Net(allowed_hosts)` sends HTTP requests to those hosts only (a request to another one raises a ValueError),
+/// follows no redirect, and gives a time limit of 30 s and 10 MB; `Net(hosts, send=f)` sends them through `f(method,
+/// url, header_lines, body)`, which returns (status, text): a test gives its own. What the proofs rely on is kept here:
+/// a status is 0 (the request failed, the text says why) or from 100 to 599.
+let pythonNetRuntime =
+    """# Written by quod, with the program: the network capability (stdlib/net.quod). Not generated from Quod.
+from __future__ import annotations
+
+import urllib.error as _quod_error
+import urllib.parse as _quod_parse
+import urllib.request as _quod_request
+
+
+class _NoRedirect(_quod_request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _quod_send(method, url, headers, body):
+    data = None if body is None else body.encode("utf-8")
+    request = _quod_request.Request(url, data=data, method=method)
+    for line in headers:
+        name, _, value = line.partition(":")
+        if name.strip() != "":
+            request.add_header(name.strip(), value.strip())
+    opener = _quod_request.build_opener(_NoRedirect)
+    try:
+        with opener.open(request, timeout=30) as response:
+            return response.status, response.read(10000000).decode("utf-8", errors="replace")
+    except _quod_error.HTTPError as e:
+        return e.code, e.read(10000000).decode("utf-8", errors="replace")
+    except Exception as e:
+        return 0, str(e)
+
+
+class Net:
+    # What a program sends requests through. Net(allowed_hosts) contacts those hosts only (http and https, no redirect
+    # followed); Net(allowed_hosts, send=f) sends through f(method, url, header_lines, body) -> (status, text), which a test
+    # supplies. get and post return the same Net: the proofs call it the next one, because a Net is used once.
+
+    def __init__(self, allowed_hosts=(), send=None):
+        self._allowed = frozenset(h.lower() for h in allowed_hosts)
+        self._send = send if send is not None else _quod_send
+
+
+def _quod_request_of(n, url, headers):
+    if not isinstance(n, Net):
+        raise TypeError("a Net is expected")
+    if not isinstance(url, str):
+        raise TypeError("a string is expected, not " + type(url).__name__)
+    parts = _quod_parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("the url " + repr(url) + " is not an http or https address")
+    if parts.hostname.lower() not in n._allowed:
+        raise ValueError("the host " + repr(parts.hostname) + " is not one that this Net may contact")
+    return list(headers)
+
+
+def _quod_reply(n, status, text):
+    status = int(status)
+    # the proofs rely on a status that is 0 or an HTTP status, whatever the function given returns
+    if status != 0 and not (100 <= status <= 599):
+        return (n, 0, "status " + str(status) + " is not an HTTP status")
+    return (n, status, text if isinstance(text, str) else str(text))
+
+
+def get(n: Net, url: str, headers):
+    lines = _quod_request_of(n, url, headers)
+    status, text = n._send("GET", url, lines, None)
+    return _quod_reply(n, status, text)
+
+
+def post(n: Net, url: str, headers, body: str):
+    lines = _quod_request_of(n, url, headers)
+    if not isinstance(body, str):
+        raise TypeError("a string is expected, not " + type(body).__name__)
+    status, text = n._send("POST", url, lines, body)
+    return _quod_reply(n, status, text)
+
+
+__all__ = ["Net", "get", "post"]
+"""
+
+let private csharpNetRuntimeTemplate =
+    """// Written by quod, with the program: the network capability (stdlib/net.quod). Not generated from Quod.
+#pragma warning disable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net.Http;
+using System.Text;
+
+namespace NAMESPACE
+{
+    public static class NetModule
+    {
+        /// <summary>What a program sends requests through. Net(allowedHosts) contacts those hosts only (http and https, no redirect followed, 30 s); Net(allowedHosts, send) sends through a function (a test gives its own). Get and Post return the same Net: the proofs call it the next one, because a Net is used once.</summary>
+        public sealed class Net
+        {
+            internal readonly HashSet<string> _allowed;
+            internal readonly Func<string, string, IReadOnlyList<string>, string, (long, string)> _send;
+
+            public Net(IEnumerable<string> allowedHosts) : this(allowedHosts, null) { }
+
+            public Net(IEnumerable<string> allowedHosts, Func<string, string, IReadOnlyList<string>, string, (long, string)> send)
+            {
+                if (allowedHosts == null) throw new ArgumentNullException("allowedHosts");
+                _allowed = new HashSet<string>(allowedHosts.Select(h => h.ToLowerInvariant()));
+                _send = send ?? Send;
+            }
+        }
+
+        // one client per request: a connection that a server has closed, kept in a pool and used again, fails a POST, which is not tried again
+        private static HttpClient NewClient() { return new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) }; }
+
+        private static (long, string) Send(string method, string url, IReadOnlyList<string> headers, string body)
+        {
+            try
+            {
+                var request = new HttpRequestMessage(new HttpMethod(method), url);
+                // one connection per request: a pooled one that the server has closed would fail a POST, which is not tried again
+                request.Headers.ConnectionClose = true;
+                if (body != null) request.Content = new StringContent(body, new UTF8Encoding(false));
+                foreach (var line in headers)
+                {
+                    int colon = line.IndexOf(':');
+                    if (colon <= 0) continue;
+                    string name = line.Substring(0, colon).Trim();
+                    string value = line.Substring(colon + 1).Trim();
+                    if (request.Headers.TryAddWithoutValidation(name, value)) continue;
+                    if (request.Content == null) continue;
+                    request.Content.Headers.Remove(name);
+                    request.Content.Headers.TryAddWithoutValidation(name, value);
+                }
+                using (var client = NewClient())
+                using (var response = client.SendAsync(request).GetAwaiter().GetResult())
+                {
+                    string text = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    return ((long)(int)response.StatusCode, text);
+                }
+            }
+            catch (Exception e)
+            {
+                return (0, e.Message);
+            }
+        }
+
+        private static void Check(Net n, string url, IReadOnlyList<string> headers)
+        {
+            if (n == null) throw new ArgumentNullException("n");
+            if (url == null) throw new ArgumentNullException("url");
+            if (headers == null) throw new ArgumentNullException("headers");
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || (uri.Scheme != "http" && uri.Scheme != "https"))
+                throw new ArgumentException("the url '" + url + "' is not an http or https address");
+            if (!n._allowed.Contains(uri.Host.ToLowerInvariant()))
+                throw new ArgumentException("the host '" + uri.Host + "' is not one that this Net may contact");
+        }
+
+        private static (Net, long, string) Reply(Net n, (long, string) r)
+        {
+            // the proofs rely on a status that is 0 or an HTTP status, whatever the function given returns
+            if (r.Item1 != 0 && (r.Item1 < 100 || r.Item1 > 599)) return (n, 0, "status " + r.Item1 + " is not an HTTP status");
+            return (n, r.Item1, r.Item2 ?? "");
+        }
+
+        /// <summary>A GET of the url, with header lines `Name: value`: the Net that follows, the status (0 if the request failed) and the body, or the reason it failed.</summary>
+        public static (Net, long, string) Get(Net n, string url, IReadOnlyList<string> headers)
+        {
+            Check(n, url, headers);
+            return Reply(n, n._send("GET", url, headers, null));
+        }
+
+        /// <summary>A POST of the body to the url; the same results as Get.</summary>
+        public static (Net, long, string) Post(Net n, string url, IReadOnlyList<string> headers, string body)
+        {
+            Check(n, url, headers);
+            if (body == null) throw new ArgumentNullException("body");
+            return Reply(n, n._send("POST", url, headers, body));
+        }
+
+        private static string _text(IReadOnlyList<int> xs)
+        {
+            if (xs == null) throw new ArgumentNullException("xs");
+            var b = new StringBuilder(xs.Count);
+            for (int i = 0; i < xs.Count; i++) b.Append(char.ConvertFromUtf32(xs[i]));
+            return b.ToString();
+        }
+
+        private static IReadOnlyList<int> _points(string s)
+        {
+            var r = new List<int>(s.Length);
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) { r.Add(char.ConvertToUtf32(s[i], s[i + 1])); i++; }
+                else if (char.IsSurrogate(s[i])) r.Add(0xFFFD);
+                else r.Add(s[i]);
+            }
+            return r;
+        }
+
+        private static IReadOnlyList<string> _lines(IReadOnlyList<IReadOnlyList<int>> xs)
+        {
+            if (xs == null) throw new ArgumentNullException("xs");
+            return xs.Select(_text).ToList();
+        }
+
+        internal static (Net, long, IReadOnlyList<int>) _quod_pub_get(Net n, IReadOnlyList<int> url, IReadOnlyList<IReadOnlyList<int>> headers)
+        {
+            var r = Get(n, _text(url), _lines(headers));
+            return (r.Item1, r.Item2, _points(r.Item3));
+        }
+
+        internal static (Net, long, IReadOnlyList<int>) _quod_pub_post(Net n, IReadOnlyList<int> url, IReadOnlyList<IReadOnlyList<int>> headers, IReadOnlyList<int> body)
+        {
+            var r = Post(n, _text(url), _lines(headers), _text(body));
+            return (r.Item1, r.Item2, _points(r.Item3));
+        }
+    }
+}
+"""
+
+/// NetModule.cs, in the namespace of the program: `new NetModule.Net(hosts)`. On .NET Framework, System.Net.Http is a reference of the project.
+let csharpNetRuntime (ns: string) = csharpNetRuntimeTemplate.Replace("NAMESPACE", ns)
