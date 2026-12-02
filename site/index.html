@@ -41,11 +41,11 @@
 <strong>checked by machines</strong>. Every function carries a contract, the Z3 solver proves it,
 and the compiler checks that the contract determines the result. Proved code compiles to Python or C#.</p>
 
-<p class="status"><strong>Status:</strong> actively developed. Latest release: <strong>0.9.0</strong>, 2 December 2026.
-Next: the network as a capability.</p>
+<p class="status"><strong>Status:</strong> actively developed. Latest release: <strong>0.10.0</strong>, 2 December 2026.
+Next: trials by agents and by people on the capabilities, then sealed contracts and refinement types.</p>
 
 <div class="buttons">
-  <a class="primary" href="https://github.com/quod-lang/quodlang/releases/latest">Download Quod 0.9</a>
+  <a class="primary" href="https://github.com/quod-lang/quodlang/releases/latest">Download Quod 0.10</a>
   <a href="https://github.com/quod-lang/quodlang">Source on GitHub</a>
 </div>
 
@@ -94,7 +94,7 @@ is just <code>x</code>:</p>
   <li>Integers (<code>int</code>, <code>i32</code>, <code>i64</code>), booleans, strings, sequences, tuples, maps and sets; structs, enums, <code>match</code> and generics; modules.</li>
   <li>Contracts (<code>requires</code>, <code>ensures</code>), loop invariants and termination measures, lemmas erased from the generated code.</li>
   <li>The completeness check, with a witness when a contract is too weak, and a report of each contract's style (by properties, by a model, or restating the body).</li>
-  <li>Pure functions by default; the console, files, the clock and random numbers as capabilities a function must receive, with contracts on what is written and read (a duration measured with the clock is proved never negative).</li>
+  <li>Pure functions by default; the console, files, the clock, random numbers and the network as capabilities a function must receive, with contracts on what is written, read and sent (a duration measured with the clock is proved never negative; a program contacts only the hosts it was given).</li>
   <li>Backends: Python, and C# in the version you choose (the newest by default, 7.3 for .NET Framework 4.7.2), with an MSBuild package that follows the project's own.</li>
   <li>A single native binary for Windows, Linux and macOS, z3 included.</li>
 </ul>
@@ -127,7 +127,7 @@ and <a href="https://dev.to/malek_aitouaret_f026758c/green-proofs-empty-promises
 
 <h2>Limits</h2>
 <ul>
-  <li>No network yet; it is the next capability.</li>
+  <li>The network is HTTP, in text only; nothing is known of a reply but its status, and an authentication token is written in the program (keeping it on the host's side is not done).</li>
   <li>The solver can say no to a correct program (nonlinear arithmetic, deep quantifiers), and checking takes seconds to a minute on a few hundred lines.</li>
   <li>Developed on Windows; the Linux and macOS binaries are tested by CI, little by hand.</li>
 </ul>
