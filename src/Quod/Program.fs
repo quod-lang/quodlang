@@ -290,6 +290,8 @@ let private runCommand (file: string) (o0: Options) =
                         let fns = typed.Fns |> List.map (fun g -> g.Name, g) |> Map.ofList
                         // a program runs its statement functions, as long as it needs (Ctrl+C stops it)
                         Eval.allowedHosts <- o.AllowHosts
+                        // the console lines are written as they are said: a run that stops, or that waits for the network, has shown them
+                        Eval.onSay <- (fun line -> Console.WriteLine line; Console.Out.Flush())
                         let ev = Eval.Evaluator(fns, false, true)
                         ev.StepLimit <- Int32.MaxValue
                         try
@@ -318,11 +320,7 @@ let private runCommand (file: string) (o0: Options) =
                                         for (k, _) in initial do
                                             if not (after.ContainsKey k) then File.Delete(Path.Combine(root, k))
                                 | _ -> ()
-                            for part in parts do
-                                match part with
-                                | Eval.VData(n, [ Eval.VSeq lines; _ ]) when n = Capabilities.capabilityType ->
-                                    for line in lines do Console.WriteLine(stringOfValue line)
-                                | _ -> ()
+                            // what was said has been printed as it was said (Eval.onSay)
                             code
                         with
                         | Eval.Violation(label, _) ->

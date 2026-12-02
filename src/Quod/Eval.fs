@@ -142,6 +142,10 @@ let rec valueText (v: Value) =
 /// The hosts a program run by `quod run` may contact (--allow-host): none unless the one who runs it says so.
 let mutable allowedHosts: string list = []
 
+/// Told each line a program that runs says, as it says it (quod run prints it at once: a run that stops, or one that waits
+/// for the network, has shown what it wrote so far).
+let mutable onSay: string -> unit = ignore
+
 /// One client per request: a connection that a server has closed, kept in a pool and used again, fails a POST (which is not
 /// tried again), and "Connection: close" does not stop a client from using a connection for the next request.
 let private newHttpClient () =
@@ -165,7 +169,11 @@ let private sendRequest (meth: string) (url: string) (headers: string list) (bod
     if not (allowedHosts |> List.contains host) then
         raise (CannotEvaluate("net: the host '" + host + "' is not allowed: quod run <file> --allow-host " + host))
     try
-        use request = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod(meth), url)
+        // "localhost" is the IPv4 loopback address: a connection refused on ::1 takes about 2 s to fail on Windows, per request
+        let target, hostHeader =
+            if host = "localhost" then UriBuilder(uri, Host = "127.0.0.1").Uri.ToString(), Some uri.Authority else url, None
+        use request = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod(meth), target)
+        hostHeader |> Option.iter (fun h -> request.Headers.Host <- h)
         // one connection per request: a pooled one that the server has closed would fail a POST, which is not tried again
         request.Headers.ConnectionClose <- Nullable true
         body |> Option.iter (fun b -> request.Content <- new System.Net.Http.StringContent(b, Text.UTF8Encoding(false)))
@@ -282,6 +290,12 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
             let values = args |> List.map go
             match f.Body with
             // running a program (quod run): the clocks and the random numbers are the host's, not the model's
+            | _ when runsStatements && name = "console.say" ->
+                let next = ev.Run(f, values)
+                (match values with
+                 | [ _; line ] -> onSay (textOf line)
+                 | _ -> ())
+                next
             | _ when runsStatements && name = "clock.ticks" ->
                 match values with
                 | [ VData(n, [ VInt last ]) ] ->

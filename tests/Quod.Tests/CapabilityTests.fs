@@ -581,3 +581,40 @@ let ``the generated Python sends to the hosts it was given only, and keeps the s
                 Assert.Contains("AllowAutoRedirect = false", runtime)
                 Assert.Contains("NetModule._quod_pub_get(", g.Code)
         | other -> failwithf "%A" other)
+
+// --- 0.10.1: what the blind trial of the network found ----------------------------------------------------
+
+[<Fact>]
+let ``a run says each line as it is said, so a run that stops has shown what it wrote`` () =
+    let src =
+        "import console\nimport net\n\nfn main(c: console.Console, n: net.Net) -> (console.Console, net.Net) {\n"
+        + "  let a = console.say(c, \"first\");\n  let r = net.get(n, \"http://nowhere.example/\", []);\n  (console.say(a, \"second\"), r.0)\n}\n"
+    withMain src (fun _ outcome ->
+        match outcome with
+        | Checked(typed, _) ->
+            let fns = typed.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList
+            let said = ResizeArray<string>()
+            Quod.Eval.onSay <- said.Add
+            Quod.Eval.allowedHosts <- []
+            try
+                let start = [ Quod.Eval.VData("console.Console", [ Quod.Eval.VSeq []; Quod.Eval.VSeq [] ]); Quod.Eval.VData("net.Net", [ Quod.Eval.VSeq []; Quod.Eval.VSeq [] ]) ]
+                // the host is not allowed: the run stops, after the first line
+                Assert.Throws<Quod.Eval.CannotEvaluate>(fun () -> Quod.Eval.Evaluator(fns, false, true).Run(fns.["main"], start) |> ignore) |> ignore
+                Assert.Equal<string list>([ "first" ], List.ofSeq said)
+            finally
+                Quod.Eval.onSay <- ignore
+        | other -> failwithf "%A" other)
+
+[<Fact>]
+let ``a character that is not closed gives one message, not one for every clause after it`` () =
+    // the line break inside the character literal is the mistake of the trial: '\n' written as a real new line
+    let src = "fn f(x: int) -> int\n  requires x >= 0\n  ensures result == x\n{\n  let c = '\n';\n  x\n}\n\nfn g(x: int) -> int\n  requires x >= 0\n  ensures result == x\n{\n  x\n}\n"
+    match check "p.quod" src settings with
+    | Rejected ds -> Assert.Equal(1, ds.Length)
+    | other -> failwithf "%A" other
+
+[<Fact>]
+let ``the generated clients reach localhost by its IPv4 address`` () =
+    // a connection refused on ::1 takes about 2 s on Windows, for every request
+    Assert.Contains("127.0.0.1", Quod.Capabilities.pythonNetRuntime)
+    Assert.Contains("127.0.0.1", Quod.Capabilities.csharpNetRuntime "N")

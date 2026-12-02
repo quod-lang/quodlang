@@ -338,6 +338,17 @@ let private existsHint =
     + "(e.g. 'let mut w = 0;', set where the value is found), state it in the loop invariant "
     + "('xs[w] == m'), and the ensures follows"
 
+/// Does the goal contain an `exists` that is to be proved, not one under a `not` (which is a `forall` in the other direction,
+/// and has no witness to give)? The advice above does not fit the second.
+let private hasPositiveExists (goal: string) =
+    let needle = "(exists (("
+    let rec from (i: int) =
+        match goal.IndexOf(needle, i, StringComparison.Ordinal) with
+        | -1 -> false
+        | k when k >= 5 && goal.Substring(k - 5, 5) = "(not " -> from (k + needle.Length)
+        | _ -> true
+    from 0
+
 /// What translating an expression produces besides its term: obligations (each already closed
 /// under the guards of its position) and facts (valid implications, e.g. callee contracts).
 type private Collector() =
@@ -1471,7 +1482,7 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
             { File = file; Span = o.Span; Kind = "proof"; Status = status; Severity = Error
               Fn = Some current.Value.Fn.Name; Property = Some o.Label; Counterexample = cex
               Reason = reason; Evidence = (if cex.IsEmpty then None else evidence)
-              Message = message + (if status = "inconclusive" && o.Goal.Contains "(exists ((" then existsHint else "") }
+              Message = message + (if status = "inconclusive" && hasPositiveExists o.Goal then existsHint else "") }
 
     /// Translate e on the current path: check its obligations, assume its facts.
     member v.Eval(st: State, e: TExpr) : State * string =
@@ -2032,7 +2043,11 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
                 false
             | _, None ->
                 report "inconclusive" Warning ("completeness not decided: the solver found neither two results the contract accepts nor a proof that they are equal (the contract may well be complete). "
-                        + "Try to find two different results it accepts on a small input; if there are none, state the result more directly: for an index, what holds before it and at it") []
+                        + "Try to find two different results it accepts on a small input; if there are none, state the result more directly: "
+                        + (match f.Ret with
+                           | TyInt | TyNat | TyI32 | TyI64 -> "for an index, what holds before it and at it"
+                           | TySeq _ -> "for a sequence or a string, its length and what each element is (a loop invariant that says so, or a function that builds it with a contract)"
+                           | _ -> "say what each part of the result is, in terms of the inputs")) []
                 false
         z3.Pop()
         // What a `loose` allows, shown rather than judged: any loose that passes holds under the

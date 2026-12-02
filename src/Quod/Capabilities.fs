@@ -635,7 +635,17 @@ class _NoRedirect(_quod_request.HTTPRedirectHandler):
 
 def _quod_send(method, url, headers, body):
     data = None if body is None else body.encode("utf-8")
-    request = _quod_request.Request(url, data=data, method=method)
+    parts = _quod_parse.urlsplit(url)
+    target = url
+    host_header = None
+    # "localhost" is the IPv4 loopback address: a connection refused on ::1 takes about 2 s to fail on Windows, per request
+    if (parts.hostname or "").lower() == "localhost":
+        netloc = "127.0.0.1" + (":" + str(parts.port) if parts.port else "")
+        target = _quod_parse.urlunsplit(parts._replace(netloc=netloc))
+        host_header = parts.netloc
+    request = _quod_request.Request(target, data=data, method=method)
+    if host_header is not None:
+        request.add_header("Host", host_header)
     for line in headers:
         name, _, value = line.partition(":")
         if name.strip() != "":
@@ -734,7 +744,17 @@ namespace NAMESPACE
         {
             try
             {
-                var request = new HttpRequestMessage(new HttpMethod(method), url);
+                // "localhost" is the IPv4 loopback address: a connection refused on ::1 takes about 2 s to fail on Windows, per request
+                var uri = new Uri(url);
+                string target = url;
+                string hostHeader = null;
+                if (uri.Host.ToLowerInvariant() == "localhost")
+                {
+                    target = new UriBuilder(uri) { Host = "127.0.0.1" }.Uri.ToString();
+                    hostHeader = uri.Authority;
+                }
+                var request = new HttpRequestMessage(new HttpMethod(method), target);
+                if (hostHeader != null) request.Headers.Host = hostHeader;
                 // one connection per request: a pooled one that the server has closed would fail a POST, which is not tried again
                 request.Headers.ConnectionClose = true;
                 if (body != null) request.Content = new StringContent(body, new UTF8Encoding(false));

@@ -774,7 +774,10 @@ let habits (file: string) (src: string) : Diagnostic list =
 /// The syntax error that stopped the parser, followed by the habits found elsewhere in the file.
 let syntaxDiagnostics (file: string) (src: string) (first: Diagnostic) : Diagnostic list =
     let same (h: Diagnostic) = h.Span.Start.Line = first.Span.Start.Line && first.Message.Contains h.Message
-    first :: (habits file src |> List.filter (fun h -> not (same h)))
+    // a string or a character that is not closed breaks the line scan too (its braces are counted wrong): the rest
+    // would be 17 messages about clauses that are fine (blind trial of 0.10.0)
+    if first.Message.Contains "is not closed on its line" then [ first ]
+    else first :: (habits file src |> List.filter (fun h -> not (same h)))
 
 /// Parse a single expression (used by tests and, later, by tools that check one contract).
 let parseExpression (file: string) (src: string) : Expr =
