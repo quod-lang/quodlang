@@ -59,10 +59,19 @@ let rec private claims (e: TExpr) : TExpr list =
     | EEq(v, { Kind = EResult }) -> [ v ]
     | _ -> []
 
-/// A variable or a literal is no restatement: `ensures len(xs) == 0 ==> result == xs`.
+/// A literal: a number, a boolean, a string or a list or a tuple of literals.
+let rec private literal (e: TExpr) =
+    match e.Kind with
+    | EInt _ | EBool _ -> true
+    | ESeq xs | ETuple xs -> List.forall literal xs
+    | _ -> false
+
+/// A variable or a literal is no restatement: `ensures len(xs) == 0 ==> result == xs`, and `guess < secret ==> result == "higher"`
+/// (a function that answers a constant by case says its table; the table is the specification: blind trial of 0.8.0).
 let rec private compound (e: TExpr) =
     match e.Kind with
     | EVar _ | EInt _ | EBool _ | EResult -> false
+    | _ when literal e -> false
     | EToNat x -> compound x
     | _ -> true
 

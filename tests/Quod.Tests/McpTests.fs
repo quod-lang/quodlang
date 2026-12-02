@@ -333,7 +333,7 @@ let ``quod_run replays the replies it is given to a net and reports the requests
         "import net\n\nfn visit(n: net.Net) -> (net.Net, int, string)\n  ensures net.sent(result.0) == net.sent(n) + [(\"GET\", \"http://a.io/x\", \"\")]\n  loose (a, b) => true\n{\n  net.get(n, \"http://a.io/x\", [])\n}\n"
     let ok, _ = call "quod_run" (withArgs program "\"function\": \"visit\", \"args\": [[[200, \"hello\"], [500, \"later\"]]]")
     Assert.Equal("ok", ok.GetProperty("status").GetString())
-    Assert.Equal("[[[\"GET\",\"http://a.io/x\",[]]],200,\"hello\"]", ok.GetProperty("result").GetRawText().Replace(" ", ""))
+    Assert.Equal("[[[\"GET\",\"http://a.io/x\",\"\"]],200,\"hello\"]", ok.GetProperty("result").GetRawText().Replace(" ", ""))
     // nothing to replay: the request fails, with a reason, and the status is 0
     let none, _ = call "quod_run" (withArgs program "\"function\": \"visit\", \"args\": [[]]")
     Assert.Contains(",0,\"no reply to replay\"", none.GetProperty("result").GetRawText())

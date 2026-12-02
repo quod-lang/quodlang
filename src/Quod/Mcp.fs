@@ -108,6 +108,26 @@ let rec private writeValue (w: Utf8JsonWriter) (v: Eval.Value) =
             w.WriteEndArray()
         w.WriteEndArray()
 
+/// A value written by its type: a string is a string, the empty one too (`""`, not `[]`), in a pair, a list, the requests of a
+/// `Net` or the lines of a `Console`. The value alone cannot tell the empty string from an empty list (blind trial of 0.10.0).
+let rec private writeTyped (w: Utf8JsonWriter) (t: Ty) (v: Eval.Value) =
+    match t, v with
+    | TySeq TyChar, Eval.VSeq [] -> w.WriteStringValue ""
+    | TySeq TyChar, Eval.VSeq _ -> writeValue w v
+    | TySeq e, Eval.VSeq xs ->
+        w.WriteStartArray()
+        for x in xs do writeTyped w e x
+        w.WriteEndArray()
+    | TyTuple ts, Eval.VTuple xs when ts.Length = xs.Length ->
+        w.WriteStartArray()
+        List.iter2 (writeTyped w) ts xs
+        w.WriteEndArray()
+    | TyData d, Eval.VData(name, [ lines; _ ]) when d.DataName = Capabilities.capabilityType && name = d.DataName ->
+        writeTyped w (TySeq(TySeq TyChar)) lines
+    | TyData d, Eval.VData(name, [ sent; _ ]) when d.DataName = Capabilities.netType && name = d.DataName ->
+        writeTyped w (TySeq(TyTuple [ TySeq TyChar; TySeq TyChar; TySeq TyChar ])) sent
+    | _ -> writeValue w v
+
 /// A JSON argument as a value of type t: integers as numbers (or strings, for big ones), booleans,
 /// sequences and tuples as arrays.
 let rec private readValue (t: Ty) (e: JsonElement) : Eval.Value option =
@@ -403,7 +423,7 @@ let private run (args: JsonElement) : ToolResult =
         let ev = Eval.Evaluator(fns, true)
         try
             let v = Eval.withBigStack (fun () -> ev.Run(f, values))
-            outcome "ok" (name + " returns " + (match f.Ret, v with TySeq TyChar, Eval.VSeq [] -> "\"\"" | _ -> Eval.valueText v)) (fun w -> w.WritePropertyName "result"; (match f.Ret, v with TySeq TyChar, Eval.VSeq [] -> w.WriteStringValue "" | _ -> writeValue w v))
+            outcome "ok" (name + " returns " + (match f.Ret, v with TySeq TyChar, Eval.VSeq [] -> "\"\"" | _ -> Eval.valueText v)) (fun w -> w.WritePropertyName "result"; writeTyped w f.Ret v)
         with
         | Eval.Violation(label, span) ->
             // what was broken: the clause of a postcondition, else the source line; and for a

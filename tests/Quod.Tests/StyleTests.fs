@@ -66,6 +66,16 @@ let ``a model that copies the body is a restatement, whatever its parameters are
 let ``a variable or a literal is no restatement`` () =
     let s = styles "fn id(xs: seq<int>) -> seq<int> ensures result == xs { xs }"
     Assert.Equal(Properties, s.["id"])
+    // the table of a function that answers a constant by case is its specification (blind trial of 0.8.0: `hint`)
+    let hint = styles "fn hint(secret: int, guess: int) -> string
+  ensures guess < secret ==> result == \"higher\"
+  ensures guess > secret ==> result == \"lower\"
+  ensures guess == secret ==> result == \"found\"
+{ if guess < secret { \"higher\" } else if guess > secret { \"lower\" } else { \"found\" } }"
+    Assert.Equal(Properties, hint.["hint"])
+    // but a computed value is still a restatement
+    let computed = styles "fn f(x: int) -> int ensures result == x * 2 + 1 { x * 2 + 1 }"
+    Assert.Equal(Restated, computed.["f"])
 
 [<Fact>]
 let ``a statement function without ensures has no contract (Haiku's rle_encode)`` () =
