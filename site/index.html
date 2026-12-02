@@ -41,11 +41,11 @@
 <strong>checked by machines</strong>. Every function carries a contract, the Z3 solver proves it,
 and the compiler checks that the contract determines the result. Proved code compiles to Python or C#.</p>
 
-<p class="status"><strong>Status:</strong> actively developed. Latest release: <strong>0.8.0</strong>, 2 December 2026.
-Next: the network as a capability, and C# language versions beyond 7.3.</p>
+<p class="status"><strong>Status:</strong> actively developed. Latest release: <strong>0.9.0</strong>, 2 December 2026.
+Next: the network as a capability.</p>
 
 <div class="buttons">
-  <a class="primary" href="https://github.com/quod-lang/quodlang/releases/latest">Download Quod 0.8</a>
+  <a class="primary" href="https://github.com/quod-lang/quodlang/releases/latest">Download Quod 0.9</a>
   <a href="https://github.com/quod-lang/quodlang">Source on GitHub</a>
 </div>
 
@@ -95,7 +95,7 @@ is just <code>x</code>:</p>
   <li>Contracts (<code>requires</code>, <code>ensures</code>), loop invariants and termination measures, lemmas erased from the generated code.</li>
   <li>The completeness check, with a witness when a contract is too weak, and a report of each contract's style (by properties, by a model, or restating the body).</li>
   <li>Pure functions by default; the console, files, the clock and random numbers as capabilities a function must receive, with contracts on what is written and read (a duration measured with the clock is proved never negative).</li>
-  <li>Backends: Python, and C# 7.3 (.NET and .NET Framework 4.7.2), with an MSBuild package.</li>
+  <li>Backends: Python, and C# in the version you choose (the newest by default, 7.3 for .NET Framework 4.7.2), with an MSBuild package that follows the project's own.</li>
   <li>A single native binary for Windows, Linux and macOS, z3 included.</li>
 </ul>
 
