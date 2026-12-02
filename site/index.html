@@ -41,11 +41,11 @@
 <strong>checked by machines</strong>. Every function carries a contract, the Z3 solver proves it,
 and the compiler checks that the contract determines the result. Proved code compiles to Python or C#.</p>
 
-<p class="status"><strong>Status:</strong> actively developed. Latest release: <strong>0.10.1</strong>, 2 December 2026.
+<p class="status"><strong>Status:</strong> actively developed. Latest release: <strong>0.11.0</strong>, 2 December 2026.
 Next: trials by agents and by people on the capabilities, then sealed contracts and refinement types.</p>
 
 <div class="buttons">
-  <a class="primary" href="https://github.com/quod-lang/quodlang/releases/latest">Download Quod 0.10</a>
+  <a class="primary" href="https://github.com/quod-lang/quodlang/releases/latest">Download Quod 0.11</a>
   <a href="https://github.com/quod-lang/quodlang">Source on GitHub</a>
 </div>
 
@@ -127,7 +127,7 @@ and <a href="https://dev.to/malek_aitouaret_f026758c/green-proofs-empty-promises
 
 <h2>Limits</h2>
 <ul>
-  <li>The network is HTTP, in text only; nothing is known of a reply but its status, and an authentication token is written in the program (keeping it on the host's side is not done).</li>
+  <li>The network is HTTP, in text only; nothing is known of a reply but its status, and an authentication token is kept by whoever runs the program, not by the program (<code>--header host "Authorization: Bearer ${TOKEN}"</code>, read from the environment).</li>
   <li>The solver can say no to a correct program (nonlinear arithmetic, deep quantifiers), and checking takes seconds to a minute on a few hundred lines.</li>
   <li>Developed on Windows; the Linux and macOS binaries are tested by CI, little by hand.</li>
 </ul>
