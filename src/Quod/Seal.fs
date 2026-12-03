@@ -386,6 +386,23 @@ let sealedState (lockPath: string) (entries: Entry list) (prog: Program) (files:
     let unchanged = ours |> List.filter (fun e -> now |> List.exists (fun (c, _) -> c = e))
     unchanged.Length, ours.Length
 
+/// The functions of the program that the lock seals.
+let sealedNames (lockPath: string) (entries: Entry list) (prog: Program) (files: Map<string, string>) (rootFile: string) : Set<string> =
+    let now = currentBlocks lockPath prog files rootFile
+    entries |> List.filter (fun e -> now |> List.exists (fun (c, _) -> c.File = e.File && c.Fn = e.Fn)) |> List.map (fun e -> e.Fn) |> Set.ofList
+
+/// A contract that does not determine its result, when it is sealed: the advice to add clauses or a `loose` is a
+/// proposal there, and the message says so (an agent that has not read about seals would otherwise stop, or weaken).
+let annotate (sealedFns: Set<string>) (ds: Diagnostic list) : Diagnostic list =
+    ds |> List.map (fun d ->
+        match d.Fn with
+        | Some f when d.Kind = "completeness" && d.Severity = Error && sealedFns.Contains f ->
+            { d with
+                Message =
+                    d.Message + ". This contract is sealed: a stronger one is written in its place, keeping the sealed clauses and adding to them, "
+                    + "and it is checked as a proposal that a person accepts (a `loose` is a change of the contract too: the person reads it the same way)" }
+        | _ -> d)
+
 /// What `quod seal` records for a program: the functions with an `ensures` that are not private, or those named. The entries of the
 /// lock that stay are the others (other files, functions not sealed this time).
 let seal (lockPath: string) (existing: Entry list) (prog: Program) (files: Map<string, string>) (rootFile: string) (named: string list) (removed: string list) : Entry list * string list =

@@ -189,3 +189,11 @@ let ``x in s does not chain, and says what to write`` () =
 [<Fact>]
 let ``a function that hides an operation on maps says so`` () =
     assertError "also an operation on maps and sets" "fn put(x: int) -> int { x }\nfn g(m: map<int, int>) -> map<int, int> { put(m, 1, 2) }"
+
+[<Fact>]
+let ``an unknown type is reported where it is written, with the spelling of a type that exists`` () =
+    let src = "fn id(a: int, x: Int) -> int\n  ensures result == a\n{\n  a\n}\n"
+    let d = snd (typecheck src) |> List.find (fun d -> d.Message.Contains "unknown type")
+    Assert.Equal("unknown type 'Int': did you mean 'int'?", d.Message)
+    Assert.Equal(1, d.Span.Start.Line)
+    Assert.Equal(15, d.Span.Start.Col)

@@ -256,7 +256,12 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
             | _ ->
                 match declared.TryFind n with
                 | None ->
-                    c.Error({ Start = { Line = 1; Col = 1 }; End = { Line = 1; Col = 1 } }, "", "unknown type '" + n + "'")
+                    // the type written in another case, or a type of the program: said by name
+                    let known = [ "int"; "nat"; "bool"; "char"; "string"; "i32"; "i64" ] @ (declared |> Map.toList |> List.map fst |> List.filter (fun d -> not (d.Contains "__")))
+                    let near = known |> List.tryFind (fun k -> String.Equals(k, n, StringComparison.OrdinalIgnoreCase))
+                    let hint = match near with Some k -> ": did you mean '" + k + "'?" | None -> ""
+                    // where the type is written: the parameter, the `let` or the function that is being read
+                    c.Error(keySpan, "", "unknown type '" + n + "'" + hint)
                     TyError
                 | Some d when List.contains n within ->
                     c.Error(d.TypeSpan, "", "the type '" + n + "' holds itself: recursive types are not in Quod 0.3, since a value must be copied as it is")

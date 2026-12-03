@@ -55,7 +55,11 @@ let check (file: string) (src: string) (s: Settings) : Outcome =
         let lemmas = proposals |> List.collect (fun p -> p.Lemmas)
         let lemmaNames = lemmas |> List.map (fun l -> l.Name) |> Set.ofList
         let loaded = if lemmas.IsEmpty then loaded else { loaded with Program = { loaded.Program with Fns = loaded.Program.Fns @ lemmas } }
-        let settle (ds: Diagnostic list) = match lockPath with Some l -> Seal.settle l file proposals ds | None -> ds
+        let sealedFns =
+            match lockPath with
+            | Some l -> Seal.sealedNames l (Seal.read l) loaded.Program loaded.Files file
+            | None -> Set.empty
+        let settle (ds: Diagnostic list) = match lockPath with Some l -> Seal.annotate sealedFns (Seal.settle l file proposals ds) | None -> ds
         let withoutLemmas (t: Typed.TProgram) = if lemmas.IsEmpty then t else { t with Fns = t.Fns |> List.filter (fun f -> not (lemmaNames.Contains f.Name)) }
         let inFiles = settle >> List.map (Modules.inFile loaded.Files)
         let typed, typeErrors = Typecheck.check file loaded.Program

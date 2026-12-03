@@ -231,3 +231,21 @@ let ``a proposal in a module of the program is proved in that module`` () =
             Assert.Equal(Some "util.double", d.Fn)
             Assert.Equal(Path.Combine(dir, "util.quod"), d.File)
         | other -> failwithf "%A" other)
+
+[<Fact>]
+let ``a sealed contract that does not determine its result says that a stronger one is a proposal`` () =
+    let loose = "fn half(x: nat) -> nat\n  ensures result <= x\n{\n  x / 2\n}\n"
+    sealed' [ "half.quod", loose ] "half.quod" (fun dir ->
+        match checkIn dir "half.quod" loose with
+        | Checked(_, r) ->
+            let d = errorsOf r |> List.find (fun d -> d.Kind = "completeness")
+            Assert.Contains("This contract is sealed: a stronger one is written in its place, keeping the sealed clauses", d.Message)
+        | other -> failwithf "%A" other
+        // the same contract without a seal says nothing of it
+        let alone = Path.Combine(Path.GetTempPath(), "quod-noseal-" + Guid.NewGuid().ToString "N" + ".quod")
+        File.WriteAllText(alone, loose)
+        try
+            match check alone loose settings with
+            | Checked(_, r) -> Assert.DoesNotContain(errorsOf r, fun d -> d.Message.Contains "This contract is sealed")
+            | other -> failwithf "%A" other
+        finally File.Delete alone)
