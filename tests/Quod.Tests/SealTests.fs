@@ -71,16 +71,19 @@ let ``a program as it was sealed is checked, and comments, spacing, new function
         | other -> failwithf "%A" other)
 
 [<Fact>]
-let ``a sealed contract that is weakened, strengthened, narrowed or given another type is refused, with the clause`` () =
+let ``a sealed contract that is weakened or narrowed is refused with the clause, and a new type before anything is proved`` () =
     sealed' [ "rules.quod", rules ] "rules.quod" (fun dir ->
         let at (changed: string) = checkIn dir "rules.quod" changed
-        refused "ensures #3 removed" (at (rules.Replace("  ensures lo <= x <= hi ==> result == x\n", "")))
-        refused "ensures #2 changed: `x > hi ==> result == hi` became `x > hi ==> result >= lo`" (at (rules.Replace("result == hi", "result >= lo")))
-        refused "ensures #4 added" (at (rules.Replace("  ensures lo <= x <= hi ==> result == x\n", "  ensures lo <= x <= hi ==> result == x\n  ensures result >= lo\n")))
-        refused "requires #2 added" (at (rules.Replace("  requires lo <= hi\n", "  requires lo <= hi\n  requires hi < 1000\n")))
+        let notRefinement (expected: string) (outcome: Outcome) =
+            match outcome with
+            | Checked(_, r) -> Assert.Contains(errorsOf r, fun d -> d.Property = Some "refinement of the sealed contract" && d.Message.Contains expected)
+            | other -> failwithf "%A" other
+        notRefinement "sealed ensures #3 (`lo <= x && x <= hi ==> result == x`) does not follow" (at (rules.Replace("  ensures lo <= x <= hi ==> result == x\n", "")))
+        notRefinement "sealed ensures #2 (`x > hi ==> result == hi`) does not follow" (at (rules.Replace("result == hi", "result >= lo")))
+        notRefinement "the proposed requires #2 does not follow" (at (rules.Replace("  requires lo <= hi\n", "  requires lo <= hi\n  requires hi < 1000\n")))
         refused "the signature changed" (at (rules.Replace("fn clamp(x: int, lo: int, hi: int) -> int", "fn clamp(x: int, lo: int, hi: int) -> i64")))
-        // and it is refused before anything is proved: the message is about the seal, nothing else
-        match at (rules.Replace("  ensures lo <= x <= hi ==> result == x\n", "")) with
+        // a new signature is refused before anything is proved: the message is about the seal, nothing else
+        match at (rules.Replace("fn clamp(x: int, lo: int, hi: int) -> int", "fn clamp(x: int, lo: int, hi: int) -> i64")) with
         | Rejected ds -> Assert.True(ds |> List.forall (fun d -> d.Status.StartsWith "sealed-"))
         | other -> failwithf "%A" other)
 
@@ -108,13 +111,13 @@ let ``the contracts of a module of the program are sealed too, and a lock can be
         let lock = File.ReadAllText(Path.Combine(dir, "contracts.lock"))
         Assert.Contains("file util.quod", lock)
         Assert.Contains("file main.quod", lock)
-        // the module is changed: the program that imports it is refused, in the module's own name
+        // the module is changed: a sealed contract of the program calls it, so the program is refused
         File.WriteAllText(Path.Combine(dir, "util.quod"), util.Replace("ensures result == x * 2", "ensures result >= x"))
         let path = Path.Combine(dir, "main.quod")
-        refused "sealed contract changed in 'util.double'" (check path main settings)
+        refused "sealed contract changed in 'quad': the definition of `util.double`, which the contract calls, changed" (check path main settings)
         // the lock named, from another place: the same
         let elsewhere = { settings with LockFile = Some(Path.Combine(dir, "contracts.lock")) }
-        refused "sealed contract changed in 'util.double'" (check path main elsewhere))
+        refused "sealed contract changed in 'quad'" (check path main elsewhere))
 
 [<Fact>]
 let ``the lock reads as it is written, and what it says of a contract is readable`` () =
@@ -127,7 +130,7 @@ let ``the lock reads as it is written, and what it says of a contract is readabl
 let ``the MCP server refuses a program whose sealed contract changed, and has no tool to seal`` () =
     sealed' [ "rules.quod", rules ] "rules.quod" (fun dir ->
         let path = Path.Combine(dir, "rules.quod")
-        File.WriteAllText(path, rules.Replace("  ensures lo <= x <= hi ==> result == x\n", ""))
+        File.WriteAllText(path, rules.Replace("fn clamp(x: int, lo: int, hi: int) -> int", "fn clamp(x: int, lo: int, hi: int) -> i64"))
         let call (tool: string) =
             let line =
                 "{\"jsonrpc\": \"2.0\", \"id\": 9, \"method\": \"tools/call\", \"params\": {\"name\": \"" + tool + "\", \"arguments\": {\"path\": "
@@ -138,7 +141,7 @@ let ``the MCP server refuses a program whose sealed contract changed, and has no
         let checked' = call "quod_check"
         Assert.False(checked'.GetProperty("verified").GetBoolean())
         Assert.Contains("sealed contract(s) changed", checked'.GetProperty("summary").GetString())
-        Assert.Contains("ensures #3 removed", checked'.GetProperty("diagnostics").[0].GetProperty("message").GetString())
+        Assert.Contains("the signature changed", checked'.GetProperty("diagnostics").[0].GetProperty("message").GetString())
         let built = call "quod_build"
         Assert.False(built.GetProperty("built").GetBoolean())
         // no tool changes the lock: the four tools are the ones that read
@@ -147,25 +150,20 @@ let ``the MCP server refuses a program whose sealed contract changed, and has no
 
 [<Fact>]
 let ``clauses are matched by their text: removing one in the middle is one removal, and the lock is named`` () =
+    let sealedLines = [ "fn clamp(x: int, lo: int, hi: int) -> int"; "  ensures A"; "  ensures B"; "  ensures C" ]
+    Assert.Equal<string list>([ "ensures #2 removed: `B`" ], Quod.Seal.describe sealedLines [ "fn clamp(x: int, lo: int, hi: int) -> int"; "  ensures A"; "  ensures C" ])
+    Assert.Equal<string list>([ "ensures #2 changed: `B` became `D`" ], Quod.Seal.describe sealedLines [ "fn clamp(x: int, lo: int, hi: int) -> int"; "  ensures A"; "  ensures D"; "  ensures C" ])
+    Assert.Equal<string list>([ "the ensures clauses are in another order: put them back as sealed" ], Quod.Seal.describe sealedLines [ "fn clamp(x: int, lo: int, hi: int) -> int"; "  ensures B"; "  ensures A"; "  ensures C" ])
+    // a refusal names the lock
     sealed' [ "rules.quod", rules ] "rules.quod" (fun dir ->
-        match checkIn dir "rules.quod" (rules.Replace("  ensures x > hi ==> result == hi\n", "")) with
-        | Rejected [ d ] ->
-            Assert.Contains("ensures #2 removed: `x > hi ==> result == hi`", d.Message)
-            Assert.DoesNotContain("#3", d.Message)
-            Assert.DoesNotContain("changed:", d.Message.Substring(d.Message.IndexOf ':' + 1))
-            Assert.Contains("(lock: " + Path.Combine(dir, "contracts.lock") + ")", d.Message)
-        | other -> failwithf "%A" other
-        // the same clauses in another order are said to be so
-        let swapped =
-            rules.Replace("  ensures x < lo ==> result == lo\n  ensures x > hi ==> result == hi\n", "  ensures x > hi ==> result == hi\n  ensures x < lo ==> result == lo\n")
-        refused "the ensures clauses are in another order" (checkIn dir "rules.quod" swapped))
+        refused ("(lock: " + Path.Combine(dir, "contracts.lock") + ")") (checkIn dir "rules.quod" (rules.Replace("fn clamp(x: int, lo: int, hi: int) -> int", "fn clamp(x: int, lo: int, hi: int) -> i64"))))
 
 [<Fact>]
 let ``a seal that holds is said in the summary, with the lock`` () =
     sealed' [ "rules.quod", rules ] "rules.quod" (fun dir ->
         let path = Path.Combine(dir, "rules.quod")
         File.WriteAllText(path, rules)
-        Assert.Equal(Some("2 sealed contract(s) unchanged (lock: " + Path.Combine(dir, "contracts.lock") + ")"), sealNote path rules settings)
+        Assert.Equal(Some("2 sealed contract(s) unchanged (lock: " + Path.Combine(dir, "contracts.lock") + ")"), sealNote path rules settings [])
         let line =
             "{\"jsonrpc\": \"2.0\", \"id\": 9, \"method\": \"tools/call\", \"params\": {\"name\": \"quod_check\", \"arguments\": {\"path\": "
             + System.Text.Json.JsonSerializer.Serialize path + "}}}"
@@ -174,4 +172,62 @@ let ``a seal that holds is said in the summary, with the lock`` () =
         Assert.Contains("; 2 sealed contract(s) unchanged (lock: ", result.GetProperty("summary").GetString())
         // a program next to no lock says nothing of a seal
         let alone = Path.Combine(Path.GetTempPath(), "quod-noseal-" + Guid.NewGuid().ToString "N" + ".quod")
-        Assert.Equal(None, sealNote alone rules settings))
+        Assert.Equal(None, sealNote alone rules settings []))
+
+let private stronger = rules.Replace("  ensures lo <= x <= hi ==> result == x\n", "  ensures lo <= x <= hi ==> result == x\n  ensures lo <= result && result <= hi\n")
+
+[<Fact>]
+let ``a stronger contract written in place is a proposal: proved to refine the sealed one, verified, and said`` () =
+    sealed' [ "rules.quod", rules ] "rules.quod" (fun dir ->
+        let path = Path.Combine(dir, "rules.quod")
+        match checkIn dir "rules.quod" stronger with
+        | Checked(typed, r) ->
+            Assert.Empty(errorsOf r)
+            let d = r.Diagnostics |> List.find (fun d -> d.Status = "sealed-proposal")
+            Assert.Equal(Some "clamp", d.Fn)
+            Assert.Equal(path, d.File)
+            Assert.Contains("ensures #4 added: `lo <= result && result <= hi`", d.Message)
+            Assert.Contains("quod seal --accept", d.Message)
+            // the lemmas of the proof are neither counted nor generated
+            Assert.Equal(0, r.Lemmas)
+            Assert.DoesNotContain(typed.Fns, fun f -> f.Name.Contains "__sealed_")
+            Assert.Equal(Some("1 sealed contract(s) unchanged, 1 proposal(s) awaiting a seal (clamp) (lock: " + Path.Combine(dir, "contracts.lock") + ")"),
+                         sealNote path stronger settings r.Diagnostics)
+        | other -> failwithf "%A" other)
+
+[<Fact>]
+let ``a proposal that weakens an ensures or asks more of the callers is refused, with the sealed clause and the values`` () =
+    sealed' [ "rules.quod", rules ] "rules.quod" (fun dir ->
+        match checkIn dir "rules.quod" (rules.Replace("  ensures x > hi ==> result == hi\n", "")) with
+        | Checked(_, r) ->
+            let d = errorsOf r |> List.find (fun d -> d.Property = Some "refinement of the sealed contract")
+            Assert.Equal(Some "clamp", d.Fn)
+            Assert.Contains("sealed ensures #2 (`x > hi ==> result == hi`) does not follow from the proposed contract", d.Message)
+            Assert.Contains(d.Counterexample, fun (n, _) -> n = "result")
+            Assert.DoesNotContain(r.Diagnostics, fun d -> d.Status = "sealed-proposal")
+        | other -> failwithf "%A" other
+        match checkIn dir "rules.quod" (rules.Replace("  requires lo <= hi\n", "  requires lo <= hi\n  requires hi < 1000\n")) with
+        | Checked(_, r) ->
+            Assert.Contains(errorsOf r, fun d -> d.Message.Contains "the proposed requires #2 does not follow from the sealed requires")
+        | other -> failwithf "%A" other)
+
+[<Fact>]
+let ``a change of signature or of a definition the contract calls is no proposal: it is refused before the proofs`` () =
+    sealed' [ "rules.quod", rules ] "rules.quod" (fun dir ->
+        refused "the signature changed" (checkIn dir "rules.quod" (stronger.Replace("fn clamp(x: int, lo: int, hi: int) -> int", "fn clamp(x: int, lo: int, hi: int) -> i64")))
+        let helper = rules.Replace("if lo < hi { lo } else { hi }", "if lo > hi { lo } else { hi }").Replace("  ensures result == floor_of(a, b)\n", "  ensures result == floor_of(a, b)\n  ensures result <= a\n")
+        refused "the definition of `floor_of`, which the contract calls, changed" (checkIn dir "rules.quod" helper))
+
+[<Fact>]
+let ``a proposal in a module of the program is proved in that module`` () =
+    let util = "fn double(x: int) -> int\n  ensures result == x * 2\n{\n  x * 2\n}\n"
+    let main = "import util\n\nfn quad(x: int) -> int\n  ensures result == x * 4\n{\n  util.double(util.double(x))\n}\n"
+    sealed' [ "util.quod", util; "main.quod", main ] "main.quod" (fun dir ->
+        File.WriteAllText(Path.Combine(dir, "util.quod"), util.Replace("ensures result == x * 2", "ensures result == x * 2\n  ensures result - x == x"))
+        match check (Path.Combine(dir, "main.quod")) main settings with
+        | Checked(_, r) ->
+            Assert.Empty(errorsOf r)
+            let d = r.Diagnostics |> List.find (fun d -> d.Status = "sealed-proposal")
+            Assert.Equal(Some "util.double", d.Fn)
+            Assert.Equal(Path.Combine(dir, "util.quod"), d.File)
+        | other -> failwithf "%A" other)

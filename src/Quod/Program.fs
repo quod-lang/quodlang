@@ -11,7 +11,8 @@ let private usage =
     + "  check   type-check FILE, prove its contracts, check that they are complete\n"
     + "  build   check FILE, then generate code (only for a verified program)\n"
     + "  seal    record the contracts of FILE in contracts.lock (a person runs it): check, build, run and mcp then refuse\n"
-    + "          a program whose sealed contract changed (--fn NAME to seal those only, --remove NAME, --lock FILE)\n"
+    + "          a program whose sealed contract changed (--fn NAME to seal those only, --remove NAME, --lock FILE,\n"
+    + "          --accept to seal only the proposals that check proves: stronger contracts written in place of sealed ones)\n"
     + "  run     check FILE, then run its main(c: console.Console) and print what it writes (--function NAME for another)\n"
     + "  mcp     serve check, build, run and the language reference to an AI agent (MCP, stdio)\n"
     + "  contract FILE CASES --function NAME   evaluate a contract on the arguments and results of a JSON file\n"
@@ -71,7 +72,9 @@ type private Options =
       /// quod seal --fn NAME (repeated): the functions to seal, instead of every public one with an ensures
       SealFns: string list
       /// quod seal --remove NAME (repeated): the functions to take out of the lock
-      SealRemove: string list }
+      SealRemove: string list
+      /// quod seal --accept: seal the proposals that the check proves, and nothing else
+      SealAccept: bool }
 
 let private parseOptions (args: string list) : Options * string list =
     let rec go (o: Options) (rest: string list) (positional: string list) =
@@ -93,6 +96,7 @@ let private parseOptions (args: string list) : Options * string list =
         | "--csharp-version" :: v :: tl -> go { o with CSharpVersion = Some v } tl positional
         | "--lock" :: p :: tl -> go { o with Settings = { s with LockFile = Some p } } tl positional
         | "--fn" :: n :: tl -> go { o with SealFns = o.SealFns @ [ n ] } tl positional
+        | "--accept" :: tl -> go { o with SealAccept = true } tl positional
         | "--remove" :: n :: tl -> go { o with SealRemove = o.SealRemove @ [ n ] } tl positional
         | "--header" :: h :: line :: tl -> go { o with HostHeaders = o.HostHeaders @ [ h.ToLowerInvariant(), line ] } tl positional
         | "--allow-host" :: h :: tl -> go { o with AllowHosts = o.AllowHosts @ [ h.ToLowerInvariant() ] } tl positional
@@ -101,7 +105,7 @@ let private parseOptions (args: string list) : Options * string list =
         | "--runtime-checks" :: tl -> go { o with RuntimeChecks = true } tl positional
         | x :: tl -> go o tl (positional @ [ x ])
         | [] -> o, positional
-    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None; AllowHosts = []; HostHeaders = []; SealFns = []; SealRemove = [] } args []
+    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None; AllowHosts = []; HostHeaders = []; SealFns = []; SealRemove = []; SealAccept = false } args []
 
 let private report (o: Options) (ds: Diagnostic list) =
     let ds = shown ds
@@ -169,7 +173,7 @@ let private checkCommand (file: string) (o: Options) =
         | Ok(_, result) ->
             let errors = Pipeline.errorsOf result
             if not o.Json then
-                let line = Pipeline.withSealNote file src o.Settings ((if errors.IsEmpty then "verified: " else "rejected: ") + Pipeline.summary result)
+                let line = Pipeline.withSealNote file src o.Settings result.Diagnostics ((if errors.IsEmpty then "verified: " else "rejected: ") + Pipeline.summary result)
                 if errors.IsEmpty then Console.WriteLine line else Console.Error.WriteLine line
             if errors.IsEmpty then 0 else 1) // an inconclusive completeness verdict is a warning only
 
@@ -252,7 +256,34 @@ let private sealCommand (file: string) (o: Options) =
                 | Some p -> p
                 | None -> Path.Combine(Path.GetDirectoryName(Path.GetFullPath file), Seal.lockName)
             let existing = Seal.read lockPath
-            let entries, missing = Seal.seal lockPath existing loaded.Program loaded.Files file o.SealFns o.SealRemove
+            // --accept: the check proves the proposals (and the rest of the program); only those are sealed
+            let accepted =
+                if not o.SealAccept then Ok o.SealFns
+                else
+                    match Pipeline.check file src { o.Settings with LockFile = Some lockPath } with
+                    | Pipeline.Failure(message, code) ->
+                        Console.Error.WriteLine("error: " + message)
+                        Result.Error code
+                    | Pipeline.Rejected ds ->
+                        report o ds
+                        Console.Error.WriteLine("not accepted: the program is rejected; nothing was sealed")
+                        Result.Error 1
+                    | Pipeline.Checked(_, r) when not (Pipeline.errorsOf r).IsEmpty ->
+                        report o r.Diagnostics
+                        Console.Error.WriteLine("not accepted: the program is not verified (" + Pipeline.summary r + "); nothing was sealed")
+                        Result.Error 1
+                    | Pipeline.Checked(_, r) ->
+                        let proposals =
+                            r.Diagnostics |> List.filter (fun d -> d.Status = "sealed-proposal") |> List.choose (fun d -> d.Fn) |> List.distinct
+                            |> List.filter (fun f -> o.SealFns.IsEmpty || List.contains f o.SealFns)
+                        if proposals.IsEmpty then
+                            Console.WriteLine("nothing to accept: no proposal in " + file + " (the program is verified, and its sealed contracts are unchanged)")
+                            Result.Error 0
+                        else Ok proposals
+            match accepted with
+            | Result.Error code -> code
+            | Ok named ->
+            let entries, missing = Seal.seal lockPath existing loaded.Program loaded.Files file named o.SealRemove
             if not missing.IsEmpty then
                 Console.Error.WriteLine("error: no function named " + String.Join(", ", missing |> List.map (fun m -> "'" + m + "'")) + " in " + file)
                 2
@@ -261,7 +292,7 @@ let private sealCommand (file: string) (o: Options) =
                 let now = entries |> List.filter (fun e -> not (List.contains e existing))
                 let removed = existing |> List.filter (fun (e: Seal.Entry) -> not (List.exists (fun (x: Seal.Entry) -> x.File = e.File && x.Fn = e.Fn) entries))
                 Console.WriteLine(
-                    "sealed " + string now.Length + " function(s) in " + lockPath
+                    (if o.SealAccept then "accepted the proposal(s): " else "") + "sealed " + string now.Length + " function(s) in " + lockPath
                     + (if now.IsEmpty then "" else ": " + String.Join(", ", now |> List.map (fun e -> e.Fn)))
                     + (if removed.IsEmpty then "" else "; removed " + String.Join(", ", removed |> List.map (fun e -> e.Fn)))
                     + " (" + string entries.Length + " in all)")

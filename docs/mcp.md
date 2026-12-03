@@ -105,7 +105,9 @@ When asked to write a function in Quod, or a function that must be proved correc
    the contracts"), and every `loose`: the proofs show that the code agrees with them, not that
    they say what was meant.
 6. If a `contracts.lock` sits next to the code, the contracts it lists are sealed: read them, do
-   not change them (nor a function they call). When `quod_check` says that a sealed contract
-   changed, put it back and make the code meet it; if it cannot, tell me what is in the way and
-   propose a stronger or a different contract in your answer. I update the lock myself.
+   not weaken them, and do not change their signature or a function they call. When
+   `quod_check` refuses a sealed contract, put it back and make the code meet it; if it cannot,
+   tell me what is in the way. You may write a stronger contract in place of a sealed one:
+   `quod_check` proves that it refines the sealed one and says `proposal`; tell me, and I accept
+   it with `quod seal --accept`.
 ```

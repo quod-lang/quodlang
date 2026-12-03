@@ -45,18 +45,27 @@ let check (file: string) (src: string) (s: Settings) : Outcome =
         | Result.Error ds -> Rejected ds
         | Ok loaded ->
         // the sealed contracts first: a contract that was changed is refused before anything is typed or proved
-        let sealedErrors =
-            match Seal.lockPathOf s.LockFile file with
-            | Some lockPath -> Seal.diagnose lockPath (Seal.read lockPath) loaded.Program loaded.Files file
-            | None -> []
+        let lockPath = Seal.lockPathOf s.LockFile file
+        let sealedErrors, proposals =
+            match lockPath with
+            | Some lockPath -> Seal.examine lockPath (Seal.read lockPath) loaded.Program loaded.Files file
+            | None -> [], []
         if not sealedErrors.IsEmpty then Rejected sealedErrors else
-        let inFiles = List.map (Modules.inFile loaded.Files)
+        // a proposal is checked with the program: its refinement lemmas are proved with the rest, then taken out
+        let lemmas = proposals |> List.collect (fun p -> p.Lemmas)
+        let lemmaNames = lemmas |> List.map (fun l -> l.Name) |> Set.ofList
+        let loaded = if lemmas.IsEmpty then loaded else { loaded with Program = { loaded.Program with Fns = loaded.Program.Fns @ lemmas } }
+        let settle (ds: Diagnostic list) = match lockPath with Some l -> Seal.settle l file proposals ds | None -> ds
+        let withoutLemmas (t: Typed.TProgram) = if lemmas.IsEmpty then t else { t with Fns = t.Fns |> List.filter (fun f -> not (lemmaNames.Contains f.Name)) }
+        let inFiles = settle >> List.map (Modules.inFile loaded.Files)
         let typed, typeErrors = Typecheck.check file loaded.Program
         let refused = if typeErrors.IsEmpty then ContractStyle.beforeProofs file typed @ Capabilities.check file typed else []
-        if not typeErrors.IsEmpty then Rejected(inFiles typeErrors)
-        elif not refused.IsEmpty then Rejected(inFiles refused)
+        // nothing was proved: no proposal is said to be
+        let notProved = inFiles >> List.filter (fun d -> d.Status <> "sealed-proposal")
+        if not typeErrors.IsEmpty then Rejected(notProved typeErrors)
+        elif not refused.IsEmpty then Rejected(notProved refused)
         elif s.AlreadyProved then
-            Checked(typed, { Diagnostics = loaded.Warnings; Proved = 0; Determined = 0; WithContract = 0; Lemmas = 0; NotAttempted = 0 })
+            Checked(withoutLemmas typed, { Diagnostics = loaded.Warnings @ inFiles []; Proved = 0; Determined = 0; WithContract = 0; Lemmas = 0; NotAttempted = 0 })
         else
             match Smt.findZ3 s.Z3 with
             | None -> Failure("z3 not found; put it next to quod, set QUOD_Z3, or pass --z3 PATH", 2)
@@ -81,7 +90,10 @@ let check (file: string) (src: string) (s: Settings) : Outcome =
                         { File = file; Span = f.Span; Kind = "contract"; Status = "unused-generic"; Severity = Warning; Fn = Some f.Name
                           Property = None; Counterexample = []; Reason = None; Evidence = None
                           Message = "'" + f.Name + "' is generic and not used: it was neither type-checked nor proved. A generic is checked for the types it is used with" })
-                Checked(typed, { verified with Diagnostics = loaded.Warnings @ inFiles unused @ inFiles (found @ ContractStyle.review file typed) })
+                Checked(withoutLemmas typed,
+                        { verified with
+                            Diagnostics = loaded.Warnings @ List.map (Modules.inFile loaded.Files) unused @ inFiles (found @ ContractStyle.review file typed)
+                            Lemmas = verified.Lemmas - lemmas.Length })
     with
     | QuodError d -> Rejected(Parser.syntaxDiagnostics file src d)
     | Smt.SmtFailure message -> Failure("internal error while talking to z3: " + message, 3)
@@ -101,22 +113,27 @@ let verdictKey (file: string) (src: string) (s: Settings) : string option =
         with :? IOException -> None
     | _ -> None
 
-/// What the summary says of the seal, when a lock applies to the program: how many sealed contracts it holds for the
-/// program and where it is. A seal that passes is said, or an agent cannot tell a sealed program from a lock not found.
-let sealNote (file: string) (src: string) (s: Settings) : string option =
+/// What the summary says of the seal, when a lock applies to the program: how many sealed contracts are unchanged,
+/// the proposals that are proved and wait for a seal, and where the lock is. A seal that holds is said, or an agent
+/// cannot tell a sealed program from a lock that was not found.
+let sealNote (file: string) (src: string) (s: Settings) (ds: Diagnostic list) : string option =
     match Seal.lockPathOf s.LockFile file with
     | None -> None
     | Some lockPath ->
         match (try Modules.load file src with _ -> Result.Error []) with
         | Ok loaded ->
-            match Seal.sealedCount lockPath (Seal.read lockPath) loaded.Program loaded.Files file with
-            | 0 -> Some("no sealed contract for this program in " + lockPath)
-            | n -> Some(string n + " sealed contract(s) unchanged (lock: " + lockPath + ")")
+            let unchanged, total = Seal.sealedState lockPath (Seal.read lockPath) loaded.Program loaded.Files file
+            let proposals = ds |> List.filter (fun d -> d.Status = "sealed-proposal") |> List.choose (fun d -> d.Fn) |> List.distinct
+            if total = 0 then Some("no sealed contract for this program in " + lockPath)
+            else
+                Some(string unchanged + " sealed contract(s) unchanged"
+                     + (if proposals.IsEmpty then "" else ", " + string proposals.Length + " proposal(s) awaiting a seal (" + String.Join(", ", proposals) + ")")
+                     + " (lock: " + lockPath + ")")
         | _ -> None
 
 /// The summary line followed by what it says of the seal, if a lock applies.
-let withSealNote (file: string) (src: string) (s: Settings) (line: string) =
-    match sealNote file src s with
+let withSealNote (file: string) (src: string) (s: Settings) (ds: Diagnostic list) (line: string) =
+    match sealNote file src s ds with
     | Some note -> line + "; " + note
     | None -> line
 

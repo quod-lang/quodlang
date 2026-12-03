@@ -182,9 +182,7 @@ let describe (sealed': string list) (now: string list) : string list =
         for i, x in List.skip paired gone do
             changes.Add(kind + " #" + string (i + 1) + " removed: `" + x + "`")
         for j, y in List.skip paired fresh do
-            if kind = "ensures" then
-                changes.Add("ensures #" + string (j + 1) + " added: `" + y + "` (a stronger contract is proposed to the person who holds the seal, it is not written in place)")
-            else changes.Add(kind + " #" + string (j + 1) + " added: `" + y + "`")
+            changes.Add(kind + " #" + string (j + 1) + " added: `" + y + "`")
         if gone.IsEmpty && fresh.IsEmpty && a <> b then
             changes.Add("the " + kind + " clauses are in another order: put them back as sealed")
     let loose (ls: string list) = ls |> List.filter (fun l -> l.StartsWith "  loose ") |> List.tryHead
@@ -210,34 +208,183 @@ let describe (sealed': string list) (now: string list) : string list =
         | _ -> ()
     List.ofSeq changes
 
-/// The errors of a program against a lock: for each sealed function of a file that the program has, it is there and its
-/// contract is the one that was sealed.
-let diagnose (lockPath: string) (entries: Entry list) (prog: Program) (files: Map<string, string>) (rootFile: string) : Diagnostic list =
+// --- proposals -------------------------------------------------------------------------------------------------
+
+/// A sealed function whose clauses changed, and nothing else: the program proposes another contract. The compiler proves
+/// that it refines the sealed one with the lemmas, which are checked with the program: the sealed requires imply the new
+/// ones (callers are asked nothing more), and under them the new ensures imply the sealed ones (nothing that was
+/// guaranteed is lost). The code itself is proved against the new contract, as any function.
+type Proposal =
+    { Fn: string
+      /// what changed, as `describe` says it
+      Changes: string list
+      /// the lemma that proves the sealed requires imply the new ones, if the new ones say anything
+      RequiresLemma: string option
+      /// the lemma that proves the new ensures imply the sealed ones, if the sealed ones say anything
+      EnsuresLemma: string option
+      /// the sealed clauses, by kind, to name them in a message
+      SealedRequires: string list
+      SealedEnsures: string list
+      Lemmas: FnDecl list }
+
+/// The name of the value that stands for the result in a refinement lemma: two underscores are reserved to the compiler.
+let private resultName = "result__"
+
+let rec private withResult (e: Expr) : Expr =
+    let go = withResult
+    let kind =
+        match e.Kind with
+        | Result -> Var resultName
+        | IntLit _ | BoolLit _ | CharLit _ | StrLit _ | Var _ -> e.Kind
+        | SeqLit xs -> SeqLit(List.map go xs)
+        | TupleLit xs -> TupleLit(List.map go xs)
+        | Index(a, b) -> Index(go a, go b)
+        | Slice(a, b, c) -> Slice(go a, Option.map go b, Option.map go c)
+        | Proj(a, k) -> Proj(go a, k)
+        | Field(a, n) -> Field(go a, n)
+        | Match(a, arms) -> Match(go a, arms |> List.map (fun x -> { x with Body = go x.Body }))
+        | Call(f, args) -> Call(f, List.map go args)
+        | Unary(op, a) -> Unary(op, go a)
+        | Binary(op, a, b) -> Binary(op, go a, go b)
+        | IfExpr(a, b, c) -> IfExpr(go a, go b, go c)
+        | Quant(q, v, a, b, c) -> Quant(q, v, go a, go b, go c)
+        | Member(a, b) -> Member(go a, go b)
+        | QuantIn(q, v, a, b) -> QuantIn(q, v, go a, go b)
+    { e with Kind = kind }
+
+/// The lines of a block that are its contract (signature and clauses), and those that are the definitions it uses.
+let private parts (lines: string list) =
+    lines |> List.partition (fun l -> not (l.StartsWith "  uses ") && not (l.StartsWith "    "))
+
+/// The proposal a changed sealed function makes, or None when the change is not one a proposal can make: the signature,
+/// or a definition that the contract calls, changed (the old and the new contract would not speak of the same things), or
+/// the function is generic, or the sealed clauses cannot be read back.
+let private proposalOf (lockPath: string) (sealedLines: string list) (nowLines: string list) (f: FnDecl) : Proposal option =
+    let sealedContract, sealedUses = parts sealedLines
+    let nowContract, nowUses = parts nowLines
+    if not f.TypeParams.IsEmpty || f.IsLemma || sealedUses <> nowUses || List.tryHead sealedContract <> List.tryHead nowContract then None
+    else
+        try
+            let read (kind: string) = clausesOf kind sealedContract |> List.map (fun text -> text, Parser.parseExpression lockPath text)
+            let oldRequires, oldEnsures = read "requires", read "ensures"
+            let modulePrefix = match Modules.split f.Name with Some m, _ -> m + "." | None, _ -> ""
+            let baseName = snd (Modules.split f.Name)
+            let lemma (kind: string) (pars: Param list) (requires: Expr list) (ensures: Expr list) =
+                { Name = modulePrefix + baseName + "__sealed_" + kind; Params = pars; Ret = TBool; Requires = requires; Ensures = ensures
+                  Loose = None; Decreases = None; Body = StmtBody []; IsLemma = true; RunBy = None; TypeParams = []
+                  IsPrivate = false; Span = f.Span }
+            let requiresLemma =
+                if f.Requires.IsEmpty then None
+                else Some(lemma "requires" f.Params (List.map snd oldRequires) f.Requires)
+            let ensuresLemma =
+                if oldEnsures.IsEmpty then None
+                else
+                    let result = { Name = resultName; Type = f.Ret; Span = f.Span }
+                    Some(lemma "ensures" (f.Params @ [ result ]) (List.map snd oldRequires @ f.Requires @ List.map withResult f.Ensures)
+                             (oldEnsures |> List.map (snd >> withResult)))
+            Some { Fn = f.Name; Changes = describe sealedLines nowLines
+                   RequiresLemma = requiresLemma |> Option.map (fun l -> l.Name)
+                   EnsuresLemma = ensuresLemma |> Option.map (fun l -> l.Name)
+                   SealedRequires = List.map fst oldRequires; SealedEnsures = List.map fst oldEnsures
+                   Lemmas = Option.toList requiresLemma @ Option.toList ensuresLemma }
+        with QuodError _ -> None
+
+/// The errors of a program against a lock, and its proposals: for each sealed function of a file that the program has, it
+/// is there, and its contract is the one that was sealed or a proposal (its clauses changed, nothing else).
+let examine (lockPath: string) (entries: Entry list) (prog: Program) (files: Map<string, string>) (rootFile: string) : Diagnostic list * Proposal list =
     let now = currentBlocks lockPath prog files rootFile
     let filesOfProgram = now |> List.map (fun (e, _) -> e.File) |> Set.ofList |> Set.add (relativeTo lockPath rootFile)
     let fileOf (rel: string) = Path.Combine(Path.GetDirectoryName lockPath, rel)
-    let hint = "a sealed contract is not changed from here: propose a stronger one to the person who holds the seal (`quod seal`), and make the code meet the contract as it is (lock: " + lockPath + ")"
-    [ for e in entries do
-          if filesOfProgram.Contains e.File then
-              match now |> List.tryFind (fun (c, _) -> c.File = e.File && c.Fn = e.Fn) with
-              | None ->
-                  yield { File = fileOf e.File; Span = { Start = { Line = 1; Col = 1 }; End = { Line = 1; Col = 1 } }; Kind = "contract"
-                          Status = "sealed-removed"; Severity = Error; Fn = Some e.Fn; Property = None; Counterexample = []
-                          Reason = None; Evidence = None
-                          Message = "sealed contract: '" + e.Fn + "' was sealed in " + e.File + " and is no longer there: removing a function drops its contract. " + hint }
-              | Some(c, f) when c.Lines <> e.Lines ->
-                  let what = describe e.Lines c.Lines
-                  yield { File = fileOf e.File; Span = f.Span; Kind = "contract"
-                          Status = "sealed-changed"; Severity = Error; Fn = Some e.Fn; Property = None; Counterexample = []
-                          Reason = None; Evidence = None
-                          Message = "sealed contract changed in '" + e.Fn + "': " + String.Join("; ", what) + ". " + hint }
-              | _ -> () ]
+    let hint =
+        "a sealed contract is not weakened from here: write a stronger one in its place, with the same signature and the same definitions "
+        + "under it (it is then checked as a proposal), or make the code meet the contract as it is (lock: " + lockPath + ")"
+    let results =
+        [ for e in entries do
+              if filesOfProgram.Contains e.File then
+                  match now |> List.tryFind (fun (c, _) -> c.File = e.File && c.Fn = e.Fn) with
+                  | None ->
+                      yield Choice1Of2
+                          { File = fileOf e.File; Span = { Start = { Line = 1; Col = 1 }; End = { Line = 1; Col = 1 } }; Kind = "contract"
+                            Status = "sealed-removed"; Severity = Error; Fn = Some e.Fn; Property = None; Counterexample = []
+                            Reason = None; Evidence = None
+                            Message = "sealed contract: '" + e.Fn + "' was sealed in " + e.File + " and is no longer there: removing a function drops its contract. " + hint }
+                  | Some(c, f) when c.Lines <> e.Lines ->
+                      match proposalOf lockPath e.Lines c.Lines f with
+                      | Some p -> yield Choice2Of2 p
+                      | None ->
+                          let what = describe e.Lines c.Lines
+                          yield Choice1Of2
+                              { File = fileOf e.File; Span = f.Span; Kind = "contract"
+                                Status = "sealed-changed"; Severity = Error; Fn = Some e.Fn; Property = None; Counterexample = []
+                                Reason = None; Evidence = None
+                                Message = "sealed contract changed in '" + e.Fn + "': " + String.Join("; ", what) + ". " + hint }
+                  | _ -> () ]
+    (results |> List.choose (function Choice1Of2 d -> Some d | _ -> None)), (results |> List.choose (function Choice2Of2 p -> Some p | _ -> None))
 
-/// How many sealed contracts apply to the program: the entries of the lock for its files.
-let sealedCount (lockPath: string) (entries: Entry list) (prog: Program) (files: Map<string, string>) (rootFile: string) : int =
+/// The errors of a program against a lock, proposals left aside (see `examine`).
+let diagnose (lockPath: string) (entries: Entry list) (prog: Program) (files: Map<string, string>) (rootFile: string) : Diagnostic list =
+    fst (examine lockPath entries prog files rootFile)
+
+/// The diagnostics of a checked program, with its proposals settled: what the refinement lemmas found becomes an error of
+/// the function that proposes, in words about the contracts (their warnings are dropped), and a proposal whose lemmas
+/// are proved gets a warning: proved, not sealed yet.
+let settle (lockPath: string) (rootFile: string) (proposals: Proposal list) (ds: Diagnostic list) : Diagnostic list =
+    if proposals.IsEmpty then ds else
+    let owner (d: Diagnostic) =
+        proposals |> List.tryFind (fun p -> d.Fn.IsSome && (p.RequiresLemma = d.Fn || p.EnsuresLemma = d.Fn))
+    let number (d: Diagnostic) =
+        match d.Property with
+        | Some prop ->
+            let m = Text.RegularExpressions.Regex.Match(prop, @"ensures #(\d+)")
+            if m.Success then Some(int m.Groups.[1].Value) else None
+        | None -> None
+    let rewrite (p: Proposal) (d: Diagnostic) =
+        let isEnsures = p.EnsuresLemma = d.Fn
+        let what =
+            match number d with
+            | Some k when isEnsures && k <= p.SealedEnsures.Length ->
+                "sealed ensures #" + string k + " (`" + p.SealedEnsures.[k - 1] + "`) does not follow from the proposed contract"
+                + (if d.Evidence = Some "run" || d.Evidence = Some "solver" then ": the proposed contract accepts the result below, which the sealed one refuses" else "")
+            | Some k when not isEnsures ->
+                "the proposed requires #" + string k + " does not follow from the sealed requires: a proposal may not ask more of the callers"
+                + (if d.Evidence = Some "run" || d.Evidence = Some "solver" then " (the sealed requires accept the arguments below)" else "")
+            | _ -> d.Message
+        let verdict = if d.Status = "inconclusive" then "is not proved to refine" else "does not refine"
+        { d with
+            Fn = Some p.Fn
+            Property = Some("refinement of the sealed contract")
+            Counterexample = d.Counterexample |> List.map (fun (n, v) -> (if n = resultName then "result" else n), v)
+            Message =
+                "the proposed contract of '" + p.Fn + "' " + verdict + " the sealed one: " + what
+                + ". A sealed contract is only made stronger: keep what it guarantees and add to it, or put it back as sealed (lock: " + lockPath + ")" }
+    let rewritten =
+        ds |> List.choose (fun d ->
+            match owner d with
+            | Some p when d.Severity = Error -> Some(rewrite p d)
+            | Some _ -> None
+            | None -> Some d)
+    let failed = rewritten |> List.choose (fun d -> if d.Property = Some "refinement of the sealed contract" then d.Fn else None) |> Set.ofList
+    let proved =
+        [ for p in proposals do
+              if not (failed.Contains p.Fn) then
+                  let lemma = p.Lemmas |> List.tryHead
+                  yield { File = rootFile; Span = (match lemma with Some l -> l.Span | None -> { Start = { Line = 1; Col = 1 }; End = { Line = 1; Col = 1 } })
+                          Kind = "contract"; Status = "sealed-proposal"; Severity = Warning; Fn = Some p.Fn; Property = None; Counterexample = []
+                          Reason = None; Evidence = None
+                          Message =
+                              "proposal: the contract of '" + p.Fn + "' differs from the sealed one (" + String.Join("; ", p.Changes)
+                              + "), and it is proved to refine it: every caller keeps what the sealed contract guaranteed. It is not sealed yet: "
+                              + "the person who holds the seal reads it, with its completeness verdict, and accepts it with `quod seal --accept` (lock: " + lockPath + ")" } ]
+    rewritten @ proved
+
+/// How many sealed contracts apply to the program (the entries of the lock for its files), and how many of them are
+/// unchanged.
+let sealedState (lockPath: string) (entries: Entry list) (prog: Program) (files: Map<string, string>) (rootFile: string) : int * int =
     let now = currentBlocks lockPath prog files rootFile
     let filesOfProgram = now |> List.map (fun (e, _) -> e.File) |> Set.ofList |> Set.add (relativeTo lockPath rootFile)
-    entries |> List.filter (fun e -> filesOfProgram.Contains e.File) |> List.length
+    let ours = entries |> List.filter (fun e -> filesOfProgram.Contains e.File)
+    let unchanged = ours |> List.filter (fun e -> now |> List.exists (fun (c, _) -> c = e))
+    unchanged.Length, ours.Length
 
 /// What `quod seal` records for a program: the functions with an `ensures` that are not private, or those named. The entries of the
 /// lock that stay are the others (other files, functions not sealed this time).
