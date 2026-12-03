@@ -309,12 +309,19 @@ let private writeDiagnostics (w: Utf8JsonWriter) (ds: Diagnostic list) =
 /// La ligne de résumé, suivie de la version de quod qui l'a produite : un agent voit ainsi quel binaire a répondu.
 let private stamped (line: string) = line + " [quod " + quodVersion + "]"
 
+/// Sealed contracts that differ are told as such, not as syntax or type errors.
+let private sealedOnly (ds: Diagnostic list) = not ds.IsEmpty && ds |> List.forall (fun d -> d.Status.StartsWith "sealed-")
+
+let private rejectedLine (ds: Diagnostic list) =
+    if sealedOnly ds then "rejected: " + string ds.Length + " sealed contract(s) changed; nothing was proved"
+    else "rejected: " + string ds.Length + " syntax or type error(s); nothing was proved"
+
 let private check (base': Pipeline.Settings) (args: JsonElement) : ToolResult =
     let file, src = program args
     match Pipeline.check file src (settings base' args) with
     | Pipeline.Failure(message, _) -> failTool message
     | Pipeline.Rejected ds ->
-        let line = stamped ("rejected: " + string ds.Length + " syntax or type error(s); nothing was proved")
+        let line = stamped (rejectedLine ds)
         { Text = reportText ds + "\n" + line
           Structured = json (fun w -> w.WriteStartObject(); w.WriteBoolean("verified", false); w.WriteString("summary", line); writeDiagnostics w ds; w.WriteEndObject())
           IsError = false }
@@ -340,7 +347,7 @@ let private build (base': Pipeline.Settings) (args: JsonElement) : ToolResult =
           IsError = false }
     match Pipeline.check file src (settings base' args) with
     | Pipeline.Failure(message, _) -> failTool message
-    | Pipeline.Rejected ds -> notBuilt ("not built: " + string ds.Length + " syntax or type error(s)") ds
+    | Pipeline.Rejected ds -> notBuilt ("not built: " + (if sealedOnly ds then string ds.Length + " sealed contract(s) changed" else string ds.Length + " syntax or type error(s)")) ds
     | Pipeline.Checked(typed, r) ->
         match Pipeline.generate target file typed r (bool' args "runtime_checks") with
         | Result.Error why -> notBuilt why r.Diagnostics

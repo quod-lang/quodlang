@@ -190,7 +190,7 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
 5. **Quod 0.5** ([released](https://github.com/quod-lang/quodlang/releases/latest)): `map<K, V>` and `set<T>`, with `sorted` as the one way to walk them, and a `maps` library in Quod.
 6. **Quod 0.6** ([released](https://github.com/quod-lang/quodlang/releases/latest)): capabilities, first the console (no ambient authority: a function writes and reads only through a `Console` it receives, used once), `quod run`, and proofs about long strings that no longer time out.
 7. **Quod 0.7** ([released](https://github.com/quod-lang/quodlang/releases/latest)): files as a capability, and strings or lists of numbers as the values of a map in C#.
-8. **Quod 0.8 to 0.10** (done): the clock and random numbers (0.8), the C# version (0.9), the network (0.10). Next: sealed contracts, general refinement types.
+8. **Quod 0.8 to 0.12** (done): the clock and random numbers (0.8), the C# version (0.9), the network (0.10, with secrets kept by the host in 0.11), sealed contracts (0.12: `quod seal` records a contract, and a program whose contract differs is refused before anything is proved). Next: proposals of stronger contracts, then, if a trial asks for them, general refinement types.
 9. **Later**: a C backend, towards native code and WASM. **Quod 2.0 will be written in Quod.**
 
 Development happens in the open. If you write Dafny, or let agents write code you need to trust,

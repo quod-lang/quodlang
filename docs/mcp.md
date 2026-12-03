@@ -71,6 +71,12 @@ the tool call (the command line has 300 s): obligations left when it is used up 
 written as a function, or a `requires` that fixes a parameter, an error, so an agent cannot stop at a file that verifies because it states nothing. It is set on the server: the agent has no
 argument to turn it off.
 
+`quod mcp --lock path/to/contracts.lock` makes the server read that lock for every program it checks or builds, and refuse one whose
+sealed contract differs: the person who starts the server gives the lock, out of the agent's reach. The lock is written with
+`quod seal`, a command that the server does not offer (see "Sealed contracts" in the reference). Without `--lock`, a
+`contracts.lock` next to the file given as `path` is read. The entries are those of files, by their path from the lock: a program that
+does not hold a sealed file is not concerned, and a `source` sent as a draft is compared by the file name it gives.
+
 Tool calls run one at a time, while the server keeps reading: `ping`, `tools/list` and the
 resources are answered at once, `notifications/cancelled` stops the call it names (z3 is killed,
 and no response is sent), and a call that gives a `progressToken` gets progress notifications:
@@ -97,4 +103,8 @@ When asked to write a function in Quod, or a function that must be proved correc
 5. Tell me which functions the contracts rely on (the summary lists them under "to review with
    the contracts"), and every `loose`: the proofs show that the code agrees with them, not that
    they say what was meant.
+6. If a `contracts.lock` sits next to the code, the contracts it lists are sealed: read them, do
+   not change them (nor a function they call). When `quod_check` says that a sealed contract
+   changed, put it back and make the code meet it; if it cannot, tell me what is in the way and
+   propose a stronger or a different contract in your answer. I update the lock myself.
 ```

@@ -478,6 +478,17 @@ dans le JSON (`"kind": "contract"`) :
 
 Les lemmes ne sont pas classés : leur `ensures` est ce qu'ils prouvent.
 
+## Contrats scellés
+
+Quand un agent écrit une fonction et son contrat, le chemin le plus court vers un « verified » est d'affaiblir le contrat. Un contrat peut être **scellé** : l'agent peut le lire, et un programme dont le contrat diffère est refusé avant que rien ne soit prouvé.
+
+- **`quod seal fichier.quod`** (une personne le lance) écrit `contracts.lock`, à côté du programme, avec le contrat de chaque fonction publique qui a un `ensures`, dans le fichier et dans les modules du programme qu'il importe (pas dans la bibliothèque standard). `--fn NOM` (répétable) scelle ces fonctions à la place, une privée comprise ; `--remove NOM` en retire une ; `--lock FICHIER` nomme un autre fichier de scellé. Le relancer garde les autres entrées.
+- **Ce qui est enregistré est le contrat sous forme de texte**, tel que `quod` l'imprime (les espaces et les commentaires n'y comptent pas) : la signature, chaque `requires`, chaque `ensures` et le `loose`, pas le `decreases`, qui aide la preuve. Un contrat veut dire ce que veulent dire les fonctions qu'il appelle ; donc **la définition de chaque fonction du programme qu'un contrat appelle**, directement ou par une autre, fait partie de l'entrée (pas la bibliothèque standard, qui vient avec le binaire). Le texte est dans le fichier pour qu'une revue et `git diff` le lisent, et pour que l'erreur dise ce qui a changé.
+- **`quod check`, `build`, `run` et `quod mcp` refusent un programme dont un contrat scellé diffère**, avant les types et les preuves, en nommant la fonction et la clause : `ensures #3 removed: ...`, `requires #2 added: ...`, `the signature changed`, `the definition of `f`, which the contract calls, changed`, ou `'f' was sealed in rules.quod and is no longer there` (retirer une fonction abandonne son contrat). Une fonction nouvelle, une fonction sans scellé, une aide privée qu'aucun contrat scellé n'appelle, les commentaires et les espaces n'y comptent pas. `contracts.lock` est cherché à côté du fichier ; `--lock FICHIER` (et `quod mcp --lock FICHIER`, que donne la personne qui démarre le serveur, hors de la portée de l'agent) le nomme.
+- **Le fichier liste des fichiers**, relatifs à son propre dossier, et un programme est comparé aux entrées des fichiers dont il est fait : un scellé ne concerne pas un programme qui ne contient pas le fichier scellé. Un appel MCP qui donne son programme en `source`, pas en `path`, est un brouillon, comparé au nom de fichier qu'il donne.
+- **Renforcer passe par une personne.** Un contrat plus fort est proposé à celui qui tient le scellé, qui relance `quod seal`. Un agent qui trouve un contrat scellé trop dur fait respecter le contrat par le code, ou le dit ; il ne l'affaiblit pas.
+- **Ce qu'un scellé ne fait pas.** Il n'empêche pas celui qui peut écrire `contracts.lock` de le modifier : il rend le changement visible (un fichier de plus dans une revue, une règle CODEOWNERS, un dossier que l'agent ne peut pas écrire). Il ne scelle pas les options d'une construction (le budget de temps, `--require-contracts`), les définitions de types, ni la bibliothèque standard. L'outil qui vérifie le programme doit être celui qui lit le scellé : un agent qui peut lancer n'importe quel autre vérificateur n'est pas tenu par lui.
+
 ## Diagnostics
 
 Lisibles par un humain par défaut, en JSON avec `--json`. Une entrée par constat :
@@ -521,7 +532,8 @@ Lisibles par un humain par défaut, en JSON avec `--json`. Une entrée par const
 quod check fichier.quod [--json] [--z3 CHEMIN] [--timeout SECONDES] [--budget SECONDES] [--require-contracts]
 quod build fichier.quod [--target python|csharp] [--namespace NOM] [--check-requires all] [-o DOSSIER] [--runtime-checks] [--require-contracts] [--json]
 quod run fichier.quod [--function NOM] [--files DOSSIER]   # vérifie, puis exécute main(c: console.Console) et affiche ce qu'il écrit
-quod mcp [--require-contracts]  # vérification, compilation, exécution et référence, servies à un agent IA (MCP, stdio)
+quod seal fichier.quod [--fn NOM]... [--remove NOM]... [--lock FICHIER]   # une personne enregistre les contrats dans contracts.lock (voir Contrats scellés) ; check, build, run et mcp refusent alors un contrat qui diffère ; --lock FICHIER nomme le fichier de scellé
+quod mcp [--require-contracts] [--lock FICHIER]  # vérification, compilation, exécution et référence, servies à un agent IA (MCP, stdio)
 quod reference [SECTION]   # la référence du langage, ou l'une de ses sections
 quod contract fichier.quod cas.json --function NOM   # évalue un contrat sur des arguments et des résultats donnés
 ```

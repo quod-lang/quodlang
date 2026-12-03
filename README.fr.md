@@ -197,7 +197,7 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
 5. **Quod 0.5** ([publié](https://github.com/quod-lang/quodlang/releases/latest)) : `map<K, V>` et `set<T>`, avec `sorted` comme seul moyen de les parcourir, et une bibliothèque `maps` en Quod.
 6. **Quod 0.6** ([publié](https://github.com/quod-lang/quodlang/releases/latest)) : les capacités, d'abord la console (aucune autorité ambiante : une fonction n'écrit et ne lit qu'au travers d'une `Console` qu'elle reçoit, utilisée une fois), `quod run`, et des preuves sur les chaînes longues qui n'expirent plus.
 7. **Quod 0.7** ([publié](https://github.com/quod-lang/quodlang/releases/latest)) : les fichiers comme capacité, et les chaînes ou listes de nombres comme valeurs d'un dictionnaire en C#.
-8. **Quod 0.8 à 0.10** (fait) : l'horloge et le hasard (0.8), la version de C# (0.9), le réseau (0.10). Ensuite : contrats scellés, types raffinés généraux.
+8. **Quod 0.8 à 0.12** (fait) : l'horloge et le hasard (0.8), la version de C# (0.9), le réseau (0.10, avec les secrets gardés par l'hôte en 0.11), les contrats scellés (0.12 : `quod seal` enregistre un contrat, et un programme dont le contrat diffère est refusé avant que rien ne soit prouvé). Ensuite : les propositions de contrats plus forts, puis, si un essai les demande, les types raffinés généraux.
 9. **Plus tard** : une génération C, vers le code natif et WASM. **Quod 2.0 sera écrit en
    Quod.**
 

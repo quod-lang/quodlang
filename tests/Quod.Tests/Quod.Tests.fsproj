@@ -17,6 +17,7 @@
     <Compile Include="McpTests.fs" />
     <Compile Include="ModuleTests.fs" />
     <Compile Include="CapabilityTests.fs" />
+    <Compile Include="SealTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

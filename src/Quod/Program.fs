@@ -39,6 +39,8 @@ let private usage =
     + "  --allow-host HOST   run: a host that the program may send HTTP requests to (repeat for several): none by default\n"
     + "  --header HOST LINE  run: a header added to every request to HOST, which the program never sees: \"Authorization: Bearer ${TOKEN}\"\n"
     + "                      (${NAME} is read from the environment: no secret on the command line; HOST must be allowed; https only, or to a server of this machine)\n"
+    + "  --lock FILE         the lock of the sealed contracts (default: contracts.lock next to the program, if there is one)\n"
+    + "  seal FILE [--fn NAME]... [--remove NAME]...  record the contracts of FILE in the lock (public functions with an ensures, or those named)\n"
     + "  --files DIR        the directory a program run by `quod run` reads and writes (a main that takes a Files)\n"
     + "  --runtime-checks    build even if some proofs fail: their contracts become run-time\n"
     + "                      assertions (an underspecified contract still blocks the build)"
@@ -65,7 +67,11 @@ type private Options =
       /// --allow-host: the hosts a program run by `quod run` may contact (none by default)
       AllowHosts: string list
       /// --header HOST LINE: a header that is added to every request to that host, its ${VARIABLES} read from the environment
-      HostHeaders: (string * string) list }
+      HostHeaders: (string * string) list
+      /// quod seal --fn NAME (repeated): the functions to seal, instead of every public one with an ensures
+      SealFns: string list
+      /// quod seal --remove NAME (repeated): the functions to take out of the lock
+      SealRemove: string list }
 
 let private parseOptions (args: string list) : Options * string list =
     let rec go (o: Options) (rest: string list) (positional: string list) =
@@ -85,6 +91,9 @@ let private parseOptions (args: string list) : Options * string list =
         | "--function" :: f :: tl -> go { o with Function = Some f } tl positional
         | "--reverify" :: tl -> go { o with Reverify = true } tl positional
         | "--csharp-version" :: v :: tl -> go { o with CSharpVersion = Some v } tl positional
+        | "--lock" :: p :: tl -> go { o with Settings = { s with LockFile = Some p } } tl positional
+        | "--fn" :: n :: tl -> go { o with SealFns = o.SealFns @ [ n ] } tl positional
+        | "--remove" :: n :: tl -> go { o with SealRemove = o.SealRemove @ [ n ] } tl positional
         | "--header" :: h :: line :: tl -> go { o with HostHeaders = o.HostHeaders @ [ h.ToLowerInvariant(), line ] } tl positional
         | "--allow-host" :: h :: tl -> go { o with AllowHosts = o.AllowHosts @ [ h.ToLowerInvariant() ] } tl positional
         | "--files" :: d :: tl -> go { o with FilesDir = Some d } tl positional
@@ -92,7 +101,7 @@ let private parseOptions (args: string list) : Options * string list =
         | "--runtime-checks" :: tl -> go { o with RuntimeChecks = true } tl positional
         | x :: tl -> go o tl (positional @ [ x ])
         | [] -> o, positional
-    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None; AllowHosts = []; HostHeaders = [] } args []
+    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None; AllowHosts = []; HostHeaders = []; SealFns = []; SealRemove = [] } args []
 
 let private report (o: Options) (ds: Diagnostic list) =
     let ds = shown ds
@@ -229,6 +238,35 @@ let private loadDisk (dir: string) : Result<(string * string) list, string> =
         | Some e -> Result.Error("cannot start from " + dir + ": " + e + " (put the files the program needs in a directory of their own)")
         | None -> Ok(rows |> List.choose (function Ok x -> Some x | _ -> None))
 
+/// `quod seal FILE`: record the contracts of the program in `contracts.lock` (next to it, or the one of --lock). A person runs it;
+/// the MCP server has no such tool. `--fn NAME` seals those functions instead of every public one with an ensures, `--remove NAME` takes one out.
+let private sealCommand (file: string) (o: Options) =
+    withFile file (fun src ->
+        match Modules.load file src with
+        | Result.Error ds ->
+            report o ds
+            1
+        | Ok loaded ->
+            let lockPath =
+                match Seal.lockPathOf o.Settings.LockFile file with
+                | Some p -> p
+                | None -> Path.Combine(Path.GetDirectoryName(Path.GetFullPath file), Seal.lockName)
+            let existing = Seal.read lockPath
+            let entries, missing = Seal.seal lockPath existing loaded.Program loaded.Files file o.SealFns o.SealRemove
+            if not missing.IsEmpty then
+                Console.Error.WriteLine("error: no function named " + String.Join(", ", missing |> List.map (fun m -> "'" + m + "'")) + " in " + file)
+                2
+            else
+                Seal.write lockPath entries
+                let now = entries |> List.filter (fun e -> not (List.contains e existing))
+                let removed = existing |> List.filter (fun (e: Seal.Entry) -> not (List.exists (fun (x: Seal.Entry) -> x.File = e.File && x.Fn = e.Fn) entries))
+                Console.WriteLine(
+                    "sealed " + string now.Length + " function(s) in " + lockPath
+                    + (if now.IsEmpty then "" else ": " + String.Join(", ", now |> List.map (fun e -> e.Fn)))
+                    + (if removed.IsEmpty then "" else "; removed " + String.Join(", ", removed |> List.map (fun e -> e.Fn)))
+                    + " (" + string entries.Length + " in all)")
+                0)
+
 /// `quod run FILE`: check the program, then run `main` (capabilities in, capabilities out) with the evaluator.
 /// The console is the standard input and output (the lines written are printed when the run ends); the files
 /// are those under `--files DIR`, and what the program leaves is written back there when it ends.
@@ -351,6 +389,7 @@ let main argv =
     | [ "parse"; file ] -> parseCommand file o
     | [ "check"; file ] -> checkCommand file o
     | [ "build"; file ] -> buildCommand file o
+    | [ "seal"; file ] -> sealCommand file o
     | [ "run"; file ] ->
         // a header is for a host that is allowed, and it is a header
         let wrong =

@@ -36,6 +36,7 @@
     <Compile Include="Parser.fs" />
     <Compile Include="Modules.fs" />
     <Compile Include="Printer.fs" />
+    <Compile Include="Seal.fs" />
     <Compile Include="Typed.fs" />
     <Compile Include="Typecheck.fs" />
     <Compile Include="Eval.fs" />

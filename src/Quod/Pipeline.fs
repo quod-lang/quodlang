@@ -21,11 +21,13 @@ type Settings =
       Progress: float -> int -> string -> unit
       /// The proofs were made on this very text by an earlier check (`quod run`, from its cache): parse and
       /// type-check again, but send nothing to z3 (it need not even be there).
-      AlreadyProved: bool }
+      AlreadyProved: bool
+      /// The lock of the sealed contracts (--lock); by default `contracts.lock` next to the program, if there is one
+      LockFile: string option }
 
 let defaultSettings =
     { Z3 = None; Timeout = 10; Budget = 300; RequireContracts = false; SmtLog = None; Cancel = Threading.CancellationToken.None; Progress = fun _ _ _ -> ()
-      AlreadyProved = false }
+      AlreadyProved = false; LockFile = None }
 
 /// What checking a file gives.
 type Outcome =
@@ -42,6 +44,12 @@ let check (file: string) (src: string) (s: Settings) : Outcome =
         match Modules.load file src with
         | Result.Error ds -> Rejected ds
         | Ok loaded ->
+        // the sealed contracts first: a contract that was changed is refused before anything is typed or proved
+        let sealedErrors =
+            match Seal.lockPathOf s.LockFile file with
+            | Some lockPath -> Seal.diagnose lockPath (Seal.read lockPath) loaded.Program loaded.Files file
+            | None -> []
+        if not sealedErrors.IsEmpty then Rejected sealedErrors else
         let inFiles = List.map (Modules.inFile loaded.Files)
         let typed, typeErrors = Typecheck.check file loaded.Program
         let refused = if typeErrors.IsEmpty then ContractStyle.beforeProofs file typed @ Capabilities.check file typed else []
