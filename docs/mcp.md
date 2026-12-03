@@ -58,9 +58,9 @@ args = ["mcp"]
 ```
 
 The server speaks MCP over stdio (one JSON-RPC message per line). It needs no environment
-variable: z3 is found next to `quod` (or in `QUOD_Z3`, then on the `PATH`). `path` arguments are
-relative to the server's working directory: the one the client starts it in, usually the
-project.
+variable: z3 is found next to `quod` (or in `QUOD_Z3`, then on the `PATH`). A `path` argument is
+absolute, or relative to the server's working directory: the one the client starts it in, usually the
+project (a file that is not found is reported with that directory).
 
 A check through the server has a **time budget of 60 s** by default, since an agent waits for
 the tool call (the command line has 300 s): obligations left when it is used up are reported as
@@ -75,7 +75,8 @@ argument to turn it off.
 sealed contract differs: the person who starts the server gives the lock, out of the agent's reach. The lock is written with
 `quod seal`, a command that the server does not offer (see "Sealed contracts" in the reference). Without `--lock`, a
 `contracts.lock` next to the file given as `path` is read. The entries are those of files, by their path from the lock: a program that
-does not hold a sealed file is not concerned, and a `source` sent as a draft is compared by the file name it gives.
+does not hold a sealed file is not concerned, and a `source` sent as a draft is compared by the file name it gives. When a lock
+applies, the summary line says so: `2 sealed contract(s) unchanged (lock: PATH)`; a refusal names the lock too.
 
 Tool calls run one at a time, while the server keeps reading: `ping`, `tools/list` and the
 resources are answered at once, `notifications/cancelled` stops the call it names (z3 is killed,

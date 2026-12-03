@@ -144,3 +144,34 @@ let ``the MCP server refuses a program whose sealed contract changed, and has no
         // no tool changes the lock: the four tools are the ones that read
         let tools = Quod.Mcp.handle settings "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"tools/list\"}"
         Assert.DoesNotContain("seal", tools.Value.Replace("sealed contract", ""), StringComparison.OrdinalIgnoreCase))
+
+[<Fact>]
+let ``clauses are matched by their text: removing one in the middle is one removal, and the lock is named`` () =
+    sealed' [ "rules.quod", rules ] "rules.quod" (fun dir ->
+        match checkIn dir "rules.quod" (rules.Replace("  ensures x > hi ==> result == hi\n", "")) with
+        | Rejected [ d ] ->
+            Assert.Contains("ensures #2 removed: `x > hi ==> result == hi`", d.Message)
+            Assert.DoesNotContain("#3", d.Message)
+            Assert.DoesNotContain("changed:", d.Message.Substring(d.Message.IndexOf ':' + 1))
+            Assert.Contains("(lock: " + Path.Combine(dir, "contracts.lock") + ")", d.Message)
+        | other -> failwithf "%A" other
+        // the same clauses in another order are said to be so
+        let swapped =
+            rules.Replace("  ensures x < lo ==> result == lo\n  ensures x > hi ==> result == hi\n", "  ensures x > hi ==> result == hi\n  ensures x < lo ==> result == lo\n")
+        refused "the ensures clauses are in another order" (checkIn dir "rules.quod" swapped))
+
+[<Fact>]
+let ``a seal that holds is said in the summary, with the lock`` () =
+    sealed' [ "rules.quod", rules ] "rules.quod" (fun dir ->
+        let path = Path.Combine(dir, "rules.quod")
+        File.WriteAllText(path, rules)
+        Assert.Equal(Some("2 sealed contract(s) unchanged (lock: " + Path.Combine(dir, "contracts.lock") + ")"), sealNote path rules settings)
+        let line =
+            "{\"jsonrpc\": \"2.0\", \"id\": 9, \"method\": \"tools/call\", \"params\": {\"name\": \"quod_check\", \"arguments\": {\"path\": "
+            + System.Text.Json.JsonSerializer.Serialize path + "}}}"
+        let result = System.Text.Json.JsonDocument.Parse((Quod.Mcp.handle settings line).Value).RootElement.GetProperty("result").GetProperty("structuredContent")
+        Assert.True(result.GetProperty("verified").GetBoolean())
+        Assert.Contains("; 2 sealed contract(s) unchanged (lock: ", result.GetProperty("summary").GetString())
+        // a program next to no lock says nothing of a seal
+        let alone = Path.Combine(Path.GetTempPath(), "quod-noseal-" + Guid.NewGuid().ToString "N" + ".quod")
+        Assert.Equal(None, sealNote alone rules settings))

@@ -327,7 +327,7 @@ let private check (base': Pipeline.Settings) (args: JsonElement) : ToolResult =
           IsError = false }
     | Pipeline.Checked(typed, r) ->
         let ok = (Pipeline.errorsOf r).IsEmpty
-        let line = stamped ((if ok then "verified: " else "rejected: ") + Pipeline.summary r)
+        let line = stamped (Pipeline.withSealNote file src (settings base' args) ((if ok then "verified: " else "rejected: ") + Pipeline.summary r))
         let report = reportText r.Diagnostics
         let modules = modulesOf file typed
         { Text = (if report = "" then line else report + "\n" + line) + modulesLine modules
@@ -356,6 +356,7 @@ let private build (base': Pipeline.Settings) (args: JsonElement) : ToolResult =
             let line =
                 "built (" + Pipeline.summary r + ")"
                 + (if unproved.IsEmpty then "" else "; not fully proved, contracts checked at run time in: " + String.Join(", ", unproved))
+                |> Pipeline.withSealNote file src (settings base' args)
                 |> stamped
             let others = generated.Imported |> List.map (fun (m, text) -> "--- module " + m + " ---\n\n" + text)
             { Text = String.Join("\n\n", line :: code :: others)
@@ -472,7 +473,7 @@ let private referenceTool (args: JsonElement) : ToolResult =
 
 let private programProperties =
     "\"source\": {\"type\": \"string\", \"description\": \"The Quod program, as text\"},"
-    + "\"path\": {\"type\": \"string\", \"description\": \"Or a .quod file, relative to the server's working directory\"},"
+    + "\"path\": {\"type\": \"string\", \"description\": \"Or a .quod file: an absolute path, or one relative to the server's working directory (the folder the client started it in; a file not found names it)\"},"
     + "\"file_name\": {\"type\": \"string\", \"description\": \"The name shown in diagnostics when 'source' is given\"}"
 
 let private budgetProperties =

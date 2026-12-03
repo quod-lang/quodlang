@@ -168,13 +168,25 @@ let describe (sealed': string list) (now: string list) : string list =
     if sig' sealed' <> sig' now then changes.Add("the signature changed: `" + sig' sealed' + "` became `" + sig' now + "`")
     for kind in [ "requires"; "ensures" ] do
         let a, b = clausesOf kind sealed', clausesOf kind now
-        for i in 0 .. max a.Length b.Length - 1 do
-            match List.tryItem i a, List.tryItem i b with
-            | Some x, Some y when x <> y -> changes.Add(kind + " #" + string (i + 1) + " changed: `" + x + "` became `" + y + "`")
-            | Some x, None -> changes.Add(kind + " #" + string (i + 1) + " removed: `" + x + "`")
-            | None, Some y when kind = "ensures" -> changes.Add("ensures #" + string (i + 1) + " added: `" + y + "` (a stronger contract is proposed to the person who holds the seal, it is not written in place)")
-            | None, Some y -> changes.Add(kind + " #" + string (i + 1) + " added: `" + y + "`")
-            | _ -> ()
+        // clauses are matched by their text first: removing #2 of three is "#2 removed", not "#2 changed, #3 removed".
+        // What is left on each side, in order, is paired as changed; the rest is removed or added.
+        let unmatched (xs: string list) (ys: string list) =
+            let pool = ResizeArray ys
+            [ for i, x in List.indexed xs do
+                  let k = pool.IndexOf x
+                  if k >= 0 then pool.RemoveAt k else yield i, x ]
+        let gone, fresh = unmatched a b, unmatched b a
+        let paired = min gone.Length fresh.Length
+        for (i, x), (_, y) in List.zip (List.take paired gone) (List.take paired fresh) do
+            changes.Add(kind + " #" + string (i + 1) + " changed: `" + x + "` became `" + y + "`")
+        for i, x in List.skip paired gone do
+            changes.Add(kind + " #" + string (i + 1) + " removed: `" + x + "`")
+        for j, y in List.skip paired fresh do
+            if kind = "ensures" then
+                changes.Add("ensures #" + string (j + 1) + " added: `" + y + "` (a stronger contract is proposed to the person who holds the seal, it is not written in place)")
+            else changes.Add(kind + " #" + string (j + 1) + " added: `" + y + "`")
+        if gone.IsEmpty && fresh.IsEmpty && a <> b then
+            changes.Add("the " + kind + " clauses are in another order: put them back as sealed")
     let loose (ls: string list) = ls |> List.filter (fun l -> l.StartsWith "  loose ") |> List.tryHead
     if loose sealed' <> loose now then
         changes.Add("the `loose` changed: " + (match loose sealed' with Some l -> "`" + l.Trim() + "`" | None -> "none") + " became " + (match loose now with Some l -> "`" + l.Trim() + "`" | None -> "none"))
@@ -204,7 +216,7 @@ let diagnose (lockPath: string) (entries: Entry list) (prog: Program) (files: Ma
     let now = currentBlocks lockPath prog files rootFile
     let filesOfProgram = now |> List.map (fun (e, _) -> e.File) |> Set.ofList |> Set.add (relativeTo lockPath rootFile)
     let fileOf (rel: string) = Path.Combine(Path.GetDirectoryName lockPath, rel)
-    let hint = "a sealed contract is not changed from here: propose a stronger one to the person who holds the seal (`quod seal`), and make the code meet the contract as it is"
+    let hint = "a sealed contract is not changed from here: propose a stronger one to the person who holds the seal (`quod seal`), and make the code meet the contract as it is (lock: " + lockPath + ")"
     [ for e in entries do
           if filesOfProgram.Contains e.File then
               match now |> List.tryFind (fun (c, _) -> c.File = e.File && c.Fn = e.Fn) with
@@ -220,6 +232,12 @@ let diagnose (lockPath: string) (entries: Entry list) (prog: Program) (files: Ma
                           Reason = None; Evidence = None
                           Message = "sealed contract changed in '" + e.Fn + "': " + String.Join("; ", what) + ". " + hint }
               | _ -> () ]
+
+/// How many sealed contracts apply to the program: the entries of the lock for its files.
+let sealedCount (lockPath: string) (entries: Entry list) (prog: Program) (files: Map<string, string>) (rootFile: string) : int =
+    let now = currentBlocks lockPath prog files rootFile
+    let filesOfProgram = now |> List.map (fun (e, _) -> e.File) |> Set.ofList |> Set.add (relativeTo lockPath rootFile)
+    entries |> List.filter (fun e -> filesOfProgram.Contains e.File) |> List.length
 
 /// What `quod seal` records for a program: the functions with an `ensures` that are not private, or those named. The entries of the
 /// lock that stay are the others (other files, functions not sealed this time).

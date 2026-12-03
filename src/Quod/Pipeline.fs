@@ -101,6 +101,25 @@ let verdictKey (file: string) (src: string) (s: Settings) : string option =
         with :? IOException -> None
     | _ -> None
 
+/// What the summary says of the seal, when a lock applies to the program: how many sealed contracts it holds for the
+/// program and where it is. A seal that passes is said, or an agent cannot tell a sealed program from a lock not found.
+let sealNote (file: string) (src: string) (s: Settings) : string option =
+    match Seal.lockPathOf s.LockFile file with
+    | None -> None
+    | Some lockPath ->
+        match (try Modules.load file src with _ -> Result.Error []) with
+        | Ok loaded ->
+            match Seal.sealedCount lockPath (Seal.read lockPath) loaded.Program loaded.Files file with
+            | 0 -> Some("no sealed contract for this program in " + lockPath)
+            | n -> Some(string n + " sealed contract(s) unchanged (lock: " + lockPath + ")")
+        | _ -> None
+
+/// The summary line followed by what it says of the seal, if a lock applies.
+let withSealNote (file: string) (src: string) (s: Settings) (line: string) =
+    match sealNote file src s with
+    | Some note -> line + "; " + note
+    | None -> line
+
 let errorsOf (r: Vcgen.VerifyResult) = r.Diagnostics |> List.filter (fun d -> d.Severity = Error)
 
 let rec summary (r: Vcgen.VerifyResult) =

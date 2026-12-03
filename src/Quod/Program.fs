@@ -10,8 +10,9 @@ let private usage =
     + "  parse   read FILE, report the first syntax error, or print the program back\n"
     + "  check   type-check FILE, prove its contracts, check that they are complete\n"
     + "  build   check FILE, then generate code (only for a verified program)\n"
-    + "  run     check FILE, then run its main(c: console.Console) and print what it writes (--function NAME for another)
-"
+    + "  seal    record the contracts of FILE in contracts.lock (a person runs it): check, build, run and mcp then refuse\n"
+    + "          a program whose sealed contract changed (--fn NAME to seal those only, --remove NAME, --lock FILE)\n"
+    + "  run     check FILE, then run its main(c: console.Console) and print what it writes (--function NAME for another)\n"
     + "  mcp     serve check, build, run and the language reference to an AI agent (MCP, stdio)\n"
     + "  contract FILE CASES --function NAME   evaluate a contract on the arguments and results of a JSON file\n"
     + "  reference [SECTION]   print the language reference (all there is to know to write Quod),\n"
@@ -40,7 +41,6 @@ let private usage =
     + "  --header HOST LINE  run: a header added to every request to HOST, which the program never sees: \"Authorization: Bearer ${TOKEN}\"\n"
     + "                      (${NAME} is read from the environment: no secret on the command line; HOST must be allowed; https only, or to a server of this machine)\n"
     + "  --lock FILE         the lock of the sealed contracts (default: contracts.lock next to the program, if there is one)\n"
-    + "  seal FILE [--fn NAME]... [--remove NAME]...  record the contracts of FILE in the lock (public functions with an ensures, or those named)\n"
     + "  --files DIR        the directory a program run by `quod run` reads and writes (a main that takes a Files)\n"
     + "  --runtime-checks    build even if some proofs fail: their contracts become run-time\n"
     + "                      assertions (an underspecified contract still blocks the build)"
@@ -169,7 +169,7 @@ let private checkCommand (file: string) (o: Options) =
         | Ok(_, result) ->
             let errors = Pipeline.errorsOf result
             if not o.Json then
-                let line = (if errors.IsEmpty then "verified: " else "rejected: ") + Pipeline.summary result
+                let line = Pipeline.withSealNote file src o.Settings ((if errors.IsEmpty then "verified: " else "rejected: ") + Pipeline.summary result)
                 if errors.IsEmpty then Console.WriteLine line else Console.Error.WriteLine line
             if errors.IsEmpty then 0 else 1) // an inconclusive completeness verdict is a warning only
 
