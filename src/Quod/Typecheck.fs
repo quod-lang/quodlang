@@ -112,6 +112,32 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
     /// The structs and enums, each after those it holds.
     member _.DataTypes = List.ofSeq order
 
+    /// Every type has a value that ends: a case whose fields are all of types that have one (a sequence, a set and a
+    /// map have one, empty). `enum E { A(E) }` or `struct S { next: S }` would be values without end.
+    member c.CheckFinite() =
+        let finite = HashSet<string>()
+        let rec has (t: Ty) =
+            match t with
+            | TyData d -> finite.Contains d.DataName
+            | TyTuple ts -> List.forall has ts
+            | _ -> true
+        let mutable changed = true
+        while changed do
+            changed <- false
+            for d in order do
+                if not (finite.Contains d.DataName) && d.DataCases |> List.exists (fun k -> k.Fields |> List.forall (snd >> has)) then
+                    finite.Add d.DataName |> ignore
+                    changed <- true
+        let reported = HashSet<string>()
+        for d in order do
+            if not (finite.Contains d.DataName) && reported.Add d.Origin then
+                let span = match declared.TryFind d.DataName with Some x -> x.TypeSpan | None -> { Start = { Line = 1; Col = 1 }; End = { Line = 1; Col = 1 } }
+                let what = if d.IsStruct then "struct" else "enum"
+                let shown = if d.Origin <> d.DataName then d.Origin else d.DataName
+                c.Error(span, "", "the " + what + " '" + shown + "' has no value that ends: "
+                                  + (if d.IsStruct then "it holds itself in a field" else "each of its cases holds itself")
+                                  + ". A type that holds itself needs a way out: a case without it (as 'Leaf' in 'enum Tree { Leaf, Node(Tree, int, Tree) }'), or a sequence of it, which can be empty")
+
     member _.NextCopy() = if pending.Count > 0 then Some(pending.Dequeue()) else None
 
     /// Which types the parameters stand for, from a type and what is there instead. A conflict
@@ -204,7 +230,7 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
                         | TyData d -> Some d
                         | _ -> None
 
-    /// A type of the syntax. A struct or an enum is resolved once. It cannot hold itself.
+    /// A type of the syntax. A struct or an enum is resolved once; it may hold itself (see CheckFinite).
     member c.Ty(t: TypeExpr) : Ty = c.TyWithin(t, [])
 
     /// Where the types written next are reported if their keys are not ordered.
@@ -234,11 +260,17 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
         | TTuple ts -> TyTuple(ts |> List.map (fun x -> c.TyWithin(x, within)))
         | TNamed(n, args) when (match declared.TryFind n with Some d -> not d.Generics.IsEmpty | None -> false) ->
             let d = declared.[n]
-            if args.Length <> d.Generics.Length then
+            // a generic type that holds itself with other types (`Deep<seq<T>>` in `Deep<T>`) would need copies without end
+            let copies = within |> List.filter (fun w -> w = "generic " + n) |> List.length
+            if copies > 8 then
+                c.Error(d.TypeSpan, "", "the type '" + n + "' holds itself with other type arguments at each level, so it would need copies without end: a generic type holds itself with the same type arguments ('" + n + "<" + String.Join(", ", d.Generics) + ">')")
+                TyError
+            elif args.Length <> d.Generics.Length then
                 c.Error(d.TypeSpan, "", "'" + n + "' takes " + string d.Generics.Length + " type(s), " + string args.Length + " given")
                 TyError
             else
                 let tys = args |> List.map (fun a -> c.TyWithin(a, within))
+                let within = ("generic " + n) :: within
                 let name = n + "__" + (tys |> List.map tySuffix |> String.concat "__")
                 if not (declared.ContainsKey name) then
                     let env = List.zip d.Generics (tys |> List.map typeExprOf) |> Map.ofList
@@ -263,17 +295,15 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
                     // where the type is written: the parameter, the `let` or the function that is being read
                     c.Error(keySpan, "", "unknown type '" + n + "'" + hint)
                     TyError
-                | Some d when List.contains n within ->
-                    c.Error(d.TypeSpan, "", "the type '" + n + "' holds itself: recursive types are not in Quod 0.3, since a value must be copied as it is")
-                    TyError
                 | Some d ->
                     keySpan <- d.TypeSpan
-                    let cases =
+                    let origin, tys = match origins.TryGetValue n with | true, x -> x | _ -> n, []
+                    // known by name first: a field that names the type again finds it
+                    let data = { DataName = n; Origin = origin; TypeArgs = tys; IsStruct = d.IsStruct; DataCases = [] }
+                    resolved.[n] <- data
+                    data.DataCases <-
                         d.TypeCases |> List.map (fun (name, fields) ->
                             { CaseName = name; Fields = fields |> List.map (fun (f, ft) -> f, c.TyWithin(ft, n :: within)) })
-                    let origin, tys = match origins.TryGetValue n with | true, x -> x | _ -> n, []
-                    let data = { DataName = n; Origin = origin; TypeArgs = tys; IsStruct = d.IsStruct; DataCases = cases }
-                    resolved.[n] <- data
                     order.Add data
                     TyData data
         | other -> ofSyntax other
@@ -857,11 +887,25 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
         c.ExpectBool(t, { InSpec = true; ResultTy = resultTy; FnName = fn }, what)
         t
 
-    member c.Measure(e: Expr, fn: string) : TExpr =
+    member c.Measure(e: Expr, fn: string, inLoop: bool) : TExpr =
         let ctx = { InSpec = true; ResultTy = None; FnName = fn }
-        let t = c.Expr(e, ctx, None)
-        c.ExpectInt(t, ctx, "a 'decreases' measure")
-        t
+        let one (e: Expr) =
+            let t = c.Expr(e, ctx, None)
+            match t.Ty with
+            // a struct or an enum: its size, which is smaller in each value it holds
+            | TyData _ -> { Kind = ECol(Size, [ t ]); Ty = TyNat; Span = t.Span }
+            | _ ->
+                c.ExpectInt(t, ctx, "a 'decreases' measure")
+                t
+        match e.Kind with
+        // `decreases a, b` (or `(a, b)`): compared in order, as words in a dictionary
+        | TupleLit parts when inLoop ->
+            c.Error(e.Span, fn, "a loop's 'decreases' is one measure: an int, or a struct or an enum that gets smaller")
+            one parts.Head
+        | TupleLit parts ->
+            let ts = parts |> List.map one
+            { Kind = ETuple ts; Ty = TyTuple(ts |> List.map (fun t -> t.Ty)); Span = e.Span }
+        | _ -> one e
 
     // --- statements ---------------------------------------------------------------
 
@@ -914,7 +958,7 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
                 let tinvs = invs |> List.map (fun i -> c.Spec(i, f.Name, None, "an invariant"))
                 let tdec =
                     match dec with
-                    | Some d -> c.Measure(d, f.Name)
+                    | Some d -> c.Measure(d, f.Name, true)
                     | None ->
                         c.Error(s.Span, f.Name, "a loop needs a 'decreases' clause: an int that gets smaller at each iteration and stays >= 0 (for example 'decreases hi - lo')")
                         { Kind = EInt 0I; Ty = TyInt; Span = s.Span }
@@ -972,7 +1016,7 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
                 { Left = l.Left; Right = l.Right; Relation = rel })
         if f.Loose.IsSome && f.Ensures.IsEmpty then
             c.Error(f.Span, f.Name, "'loose' declares which results may differ, but there is no 'ensures' clause to relax")
-        let dec = f.Decreases |> Option.map (fun d -> c.Measure(d, f.Name))
+        let dec = f.Decreases |> Option.map (fun d -> c.Measure(d, f.Name, false))
         if recursive && dec.IsNone then
             c.Error(f.Span, f.Name, "'" + f.Name + "' is recursive, so it needs a 'decreases' clause: an int that gets smaller at each recursive call and stays >= 0")
         let body, isExpr =
@@ -1121,6 +1165,7 @@ let check (file: string) (program: Program) : TProgram * Diagnostic list =
             drain ()
         | None -> ()
     drain ()
+    checker.CheckFinite()
     let all = typed @ List.ofSeq copies
     // `run_by`: the same parameters, and a contract that says it is the same function
     for f in all do

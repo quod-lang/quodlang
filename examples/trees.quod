@@ -1,0 +1,80 @@
+// Recursive types (0.14): a binary tree, a tree whose children are a sequence, and a proof by induction.
+// A recursion on a tree decreases the tree (`decreases t`); a walk over the children by index
+// decreases the tree, then the index (`decreases r, len(r.kids) - i`).
+
+enum Tree {
+  Leaf,
+  Node(Tree, int, Tree),
+}
+
+fn sum(t: Tree) -> int
+  decreases t
+{
+  match t {
+    Leaf => 0,
+    Node(l, v, r) => sum(l) + v + sum(r),
+  }
+}
+
+fn count(t: Tree) -> nat
+  decreases t
+{
+  match t {
+    Leaf => 0,
+    Node(l, _, r) => count(l) + 1 + count(r),
+  }
+}
+
+fn mirror(t: Tree) -> Tree
+  decreases t
+{
+  match t {
+    Leaf => Leaf,
+    Node(l, v, r) => Node(mirror(r), v, mirror(l)),
+  }
+}
+
+fn left(t: Tree) -> Tree { match t { Leaf => Leaf, Node(l, _, _) => l } }
+fn right(t: Tree) -> Tree { match t { Leaf => Leaf, Node(_, _, r) => r } }
+
+lemma mirror_sum(t: Tree)
+  decreases t
+  ensures sum(mirror(t)) == sum(t)
+{
+  if t != Leaf {
+    mirror_sum(left(t));
+    mirror_sum(right(t));
+  }
+}
+
+fn total(t: Tree) -> int
+  ensures result == sum(t)
+{
+  mirror_sum(t);
+  sum(mirror(t))
+}
+
+struct Rose {
+  value: int,
+  kids: seq<Rose>,
+}
+
+// the sum of the values of a tree, and of the kids of r from i on
+fn weight(r: Rose) -> int
+  decreases r
+{
+  r.value + forest(r, 0)
+}
+
+fn forest(r: Rose, i: nat) -> int
+  requires i <= len(r.kids)
+  decreases r, len(r.kids) - i
+{
+  if i == len(r.kids) { 0 } else { weight(r.kids[i]) + forest(r, i + 1) }
+}
+
+fn sample() -> int
+  ensures result == 10
+{
+  weight(Rose(1, [Rose(2, []), Rose(3, [Rose(4, [])])]))
+}

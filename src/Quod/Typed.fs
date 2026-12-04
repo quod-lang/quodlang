@@ -22,7 +22,8 @@ type Ty =
     | TyI32
     | TyI64
     | TyTuple of Ty list
-    /// A struct or an enum, with its declaration: never recursive, so a value can be copied, and is finite.
+    /// A struct or an enum, with its declaration. It may hold itself (a tree): its fields then name it
+    /// again, the same declaration, so a walk over the types of its fields keeps the names it has seen.
     | TyData of DataDecl
     /// The type of an expression that already produced an error: absorbs further checks,
     /// so that one mistake does not cascade into many messages.
@@ -57,8 +58,9 @@ and DataDecl =
       Origin: string
       TypeArgs: Ty list
       IsStruct: bool
-      /// Each case with its fields; a struct has one case, named like it.
-      DataCases: DataCase list }
+      /// Each case with its fields; a struct has one case, named like it. Set once, when the type is
+      /// resolved: a recursive type is known by name before its fields are, which name it.
+      mutable DataCases: DataCase list }
 
 and DataCase = { CaseName: string; Fields: (string * Ty) list }
 
@@ -77,6 +79,9 @@ type LogicOp =
 /// Union, Inter, Diff, Subset: two sets.
 type ColOp =
     | MapOf | SetOf | Put | MapRemove | SetAdd | SetRemove | Keys | Has | Get | Union | Inter | Diff | Subset | Sorted
+    /// The size of a value of a data type (its number of cases, its own and those it holds, in its fields, sequences,
+    /// tuples, sets and maps): the measure of `decreases t` when t is a struct or an enum. Never written as such.
+    | Size
 
 type TExpr = { Kind: TExprKind; Ty: Ty; Span: Span }
 
@@ -172,23 +177,44 @@ let shortName (n: string) =
 /// The keys of a map and the elements of a set are of an ordered type: the integers, `char`, `bool`
 /// and `string`. An order gives a canonical value, a traversal that does not depend on the backend, and a
 /// translation to C without a collector (design note maps-ensembles).
-let rec isKeyType (t: Ty) =
-    match t with
-    | TyInt | TyNat | TyI32 | TyI64 | TyChar | TyBool | TyError -> true
-    | TySeq TyChar -> true
-    | TyTuple ts -> List.forall isKeyType ts
-    | TyData d -> d.DataCases |> List.forall (fun c -> c.Fields |> List.forall (fun (_, ft) -> isKeyType ft))
-    | _ -> false
+let isKeyType (t: Ty) =
+    let rec go (seen: Set<string>) (t: Ty) =
+        match t with
+        | TyInt | TyNat | TyI32 | TyI64 | TyChar | TyBool | TyError -> true
+        | TySeq TyChar -> true
+        | TyTuple ts -> List.forall (go seen) ts
+        // a type that holds itself is ordered if the rest of it is: its order is the order of its values
+        | TyData d when seen.Contains d.DataName -> true
+        | TyData d -> d.DataCases |> List.forall (fun c -> c.Fields |> List.forall (fun (_, ft) -> go (seen.Add d.DataName) ft))
+        | _ -> false
+    go Set.empty t
 
 /// What `sorted` can put in order: numbers, chars, booleans, strings, and the tuples and structs of those.
 /// An enum is a key, and is not sorted: which case comes first would be a choice nobody asked for.
-let rec isSortable (t: Ty) =
-    match t with
-    | TyInt | TyNat | TyI32 | TyI64 | TyChar | TyBool | TyError -> true
-    | TySeq TyChar -> true
-    | TyTuple ts -> List.forall isSortable ts
-    | TyData d -> d.IsStruct && d.DataCases |> List.forall (fun c -> c.Fields |> List.forall (fun (_, ft) -> isSortable ft))
-    | _ -> false
+let isSortable (t: Ty) =
+    let rec go (seen: Set<string>) (t: Ty) =
+        match t with
+        | TyInt | TyNat | TyI32 | TyI64 | TyChar | TyBool | TyError -> true
+        | TySeq TyChar -> true
+        | TyTuple ts -> List.forall (go seen) ts
+        | TyData d when seen.Contains d.DataName -> false
+        | TyData d -> d.IsStruct && d.DataCases |> List.forall (fun c -> c.Fields |> List.forall (fun (_, ft) -> go (seen.Add d.DataName) ft))
+        | _ -> false
+    go Set.empty t
+
+/// Does a type hold, anywhere in it (its fields, elements, keys and values, once for each data type), a type for
+/// which `found` is true? A recursive type is walked once.
+let holdsType (found: Ty -> bool) (t: Ty) =
+    let rec go (seen: Set<string>) (t: Ty) =
+        found t
+        || (match t with
+            | TySeq e | TySet e -> go seen e
+            | TyMap(k, v) -> go seen k || go seen v
+            | TyTuple ts -> List.exists (go seen) ts
+            | TyData d when seen.Contains d.DataName -> false
+            | TyData d -> d.DataCases |> List.exists (fun c -> c.Fields |> List.exists (fun (_, ft) -> go (seen.Add d.DataName) ft))
+            | _ -> false)
+    go Set.empty t
 
 let boundsOf (t: Ty) : (bigint * bigint) option =
     match t with
@@ -267,12 +293,14 @@ let rec toSyntax (e: TExpr) : Syntax.Expr =
             ({ Case = Some cases.[k].CaseName; Binders = names; Body = u body; ArmSpan = e.Span }: Syntax.MatchArm))))
     | ELen s -> mk (Syntax.Call("len", [ u s ]))
     | ECol(Has, [ c; k ]) -> mk (Syntax.Member(u k, u c))
+    // `decreases t`: the size is how a data value is read as a measure, written as the value
+    | ECol(Size, [ x ]) -> u x
     | ECol(Get, [ m; k ]) -> mk (Syntax.Index(u m, u k))
     | ECol(op, args) ->
         let name =
             match op with
             | MapOf -> "map_of" | SetOf -> "set_of" | Put -> "put" | MapRemove | SetRemove -> "remove" | SetAdd -> "add"
-            | Keys -> "keys" | Sorted -> "sorted" | Union -> "union" | Inter -> "inter" | Diff -> "diff" | Subset -> "subset" | Has -> "has" | Get -> "get"
+            | Keys -> "keys" | Sorted -> "sorted" | Union -> "union" | Inter -> "inter" | Diff -> "diff" | Subset -> "subset" | Has -> "has" | Get -> "get" | Size -> "size"
         mk (Syntax.Call(name, List.map u args))
     | EQuantIn(q, v, c, body) -> mk (Syntax.QuantIn(q, v, u c, u body))
     | ECall(f, args) -> mk (Syntax.Call(f, List.map u args))

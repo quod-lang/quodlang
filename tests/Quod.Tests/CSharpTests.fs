@@ -530,3 +530,26 @@ let ``the nullable annotations come with C# 8, the namespace of the file with C#
     Assert.Contains("\npublic static class P\n{\n", ten)
     // the default is the newest
     Assert.Equal(text latestLangVersion, (match generate "p.quod" (typedOf "fn f(x: int) -> int ensures result == x + 1 { x + 1 }") Set.empty { defaultOptions with Namespace = "N" } with Ok c -> c | Result.Error w -> failwith w))
+
+// --- recursive types (0.14) --------------------------------------------------------------------
+
+[<Fact>]
+let ``a type that holds itself is a C# class that holds itself, equal by value`` () =
+    let src =
+        "enum Tree { Leaf, Node(Tree, int, Tree) }\n"
+        + "struct Rose { value: int, kids: seq<Rose> }\n"
+        + "fn sum(t: Tree) -> int decreases t { match t { Leaf => 0, Node(l, v, r) => sum(l) + v + sum(r) } }\n"
+        + "fn build(n: nat) -> Tree decreases n { if n == 0 { Leaf } else { Node(build(n - 1), n, Leaf) } }\n"
+        + "fn total(r: Rose) -> int decreases r { r.value + forest(r, 0) }\n"
+        + "fn forest(r: Rose, i: nat) -> int requires i <= len(r.kids) decreases r, len(r.kids) - i { if i == len(r.kids) { 0 } else { total(r.kids[i]) + forest(r, i + 1) } }\n"
+        + "fn demo() -> int { sum(build(100)) }\n"
+        + "fn rose_demo() -> int { total(Rose(1, [Rose(2, []), Rose(3, [Rose(4, [])])])) }\n"
+        + "fn same() -> bool { build(3) == build(3) && build(3) != build(4) }\n"
+    let got =
+        buildAndRun "net10.0" [ generated 0 src Set.empty false ]
+            [ "        Case(\"demo\", () => T0.P.Demo());"
+              "        Case(\"rose\", () => T0.P.RoseDemo());"
+              "        Case(\"same\", () => T0.P.Same());" ]
+    Assert.Equal("5050", got.["demo"])
+    Assert.Equal("10", got.["rose"])
+    Assert.Equal("true", got.["same"])

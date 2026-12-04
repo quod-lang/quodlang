@@ -531,19 +531,14 @@ and generateWith (sourceFile: string) (prog: TProgram) (checks: Set<string>) (al
     if not (Codegen.calledModules prog).IsEmpty then sb.Append("\n") |> ignore
     sb.Append(prelude) |> ignore
     if not checks.IsEmpty then sb.Append(fitPrelude) |> ignore
-    let rec hasChar (t: Ty) =
-        match t with
-        | TyChar -> true
-        | TySeq x -> hasChar x
-        | TyTuple ts -> List.exists hasChar ts
-        | TyData d -> d.DataCases |> List.exists (fun c -> c.Fields |> List.exists (fun (_, ft) -> hasChar ft))
-        | _ -> false
+    let hasChar (t: Ty) = holdsType (fun x -> x = TyChar) t
     if prog.Fns |> List.exists (fun f -> not f.IsLemma && f.Params |> List.exists (fun p -> hasChar p.Ty))
        || prog.Types |> List.exists (fun d -> hasChar (TyData d)) then
         sb.Append(textPrelude) |> ignore
     if not prog.Types.IsEmpty then
         sb.Append(dataPrelude) |> ignore
         let dataGen = Gen(checks, local)
+        let defined = HashSet<string>()
         for d in prog.Types do
             if not d.IsStruct then
                 sb.Append("\n\nclass ").Append(pyName (shortName d.DataName)).Append(":\n    pass\n") |> ignore
@@ -552,7 +547,10 @@ and generateWith (sourceFile: string) (prog: TProgram) (checks: Set<string>) (al
                   .Append(if d.IsStruct then "" else "(" + pyName (shortName d.DataName) + ")").Append(":\n") |> ignore
                 if c.Fields.IsEmpty then sb.Append("    pass\n") |> ignore
                 for name, t in c.Fields do
-                    sb.Append("    ").Append(pyName name).Append(": ").Append(pyType t).Append("\n") |> ignore
+                    // a type not defined yet (the type itself, or one that holds it back) is annotated by its text
+                    let later = t |> holdsType (fun x -> match x with TyData e -> not (defined.Contains e.DataName) | _ -> false)
+                    let annotation = if later then "\"" + pyType t + "\"" else pyType t
+                    sb.Append("    ").Append(pyName name).Append(": ").Append(annotation).Append("\n") |> ignore
                 // a Python caller proves nothing: what a field's type promises is checked when it is built
                 let checks' =
                     [ for name, t in c.Fields do
@@ -571,6 +569,7 @@ and generateWith (sourceFile: string) (prog: TProgram) (checks: Set<string>) (al
                     sb.Append("\n    def __post_init__(self):\n") |> ignore
                     for line in checks' do sb.Append(line) |> ignore
                 sb.Append("\n\n_quod_c_").Append(caseClass d k).Append(" = ").Append(caseClass d k).Append("\n") |> ignore
+            defined.Add d.DataName |> ignore
     let fns = prog.Fns |> List.filter (fun f -> not f.IsLemma)
     let dataNames = prog.Types |> List.collect (fun d -> (if d.IsStruct then [] else [ pyName (shortName d.DataName) ]) @ (d.DataCases |> List.mapi (fun k _ -> caseClass d k)))
     sb.Append("\n\n__all__ = [").Append((fns |> List.filter (fun f -> not f.IsPrivate) |> List.map (fun f -> "\"" + pyName f.Name + "\"")) @ (dataNames |> List.map (fun n -> "\"" + n + "\"")) |> String.concat ", ").Append("]\n") |> ignore

@@ -196,12 +196,8 @@ let rec private holdsList (t: Ty) =
     | _ -> false
 
 /// Does a value of this type keep a list inside a class, which outlives the call?
-let rec private dataHoldsList (t: Ty) =
-    match t with
-    | TyData d -> d.DataCases |> List.exists (fun c -> c.Fields |> List.exists (fun (_, ft) -> holdsList ft || dataHoldsList ft))
-    | TySeq e -> dataHoldsList e
-    | TyTuple ts -> List.exists dataHoldsList ts
-    | _ -> false
+let private dataHoldsList (t: Ty) =
+    t |> holdsType (fun x -> match x with TyData d -> d.DataCases |> List.exists (fun c -> c.Fields |> List.exists (fun (_, ft) -> holdsList ft)) | _ -> false)
 
 /// A list of the caller's that a value will keep, copied: the caller's `list[0] = 9` must not change
 /// what was proved, and a class promises to be immutable. A string is converted already.

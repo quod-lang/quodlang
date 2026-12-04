@@ -289,9 +289,9 @@ let ``a match covers every case`` () =
     typeError "fn f(x: int) -> int {\n  match x { _ => 3 }\n}\n" "needs an enum"
 
 [<Fact>]
-let ``a type cannot hold itself`` () =
-    typeError "enum L { Nil, Cons(int, L) }\n\nfn f() -> int {\n  1\n}\n" "holds itself"
-    typeError "enum L<T> { Nil, Cons(T, L<T>) }\n\nfn f(x: L<int>) -> int {\n  1\n}\n" "holds itself"
+let ``a type holds itself only with a value that ends (0.14)`` () =
+    typeError "enum L { Cons(int, L) }\n\nfn f() -> int {\n  1\n}\n" "has no value that ends"
+    typeError "struct L<T> { head: T, tail: L<T> }\n\nfn f(x: L<int>) -> int {\n  1\n}\n" "has no value that ends"
 
 [<Fact>]
 let ``fields and names are checked`` () =

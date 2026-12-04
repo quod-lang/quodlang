@@ -1,0 +1,95 @@
+refuted      0.1s  binary_search: line 12: while lo < hi  ->  while lo <= hi
+refuted      0.1s  binary_search: line 10: let mut lo = 0;  ->  let mut lo = 1;
+refuted      0.1s  binary_search: line 19: if xs[mid] < target { lo = mid + 1; }  ->  if xs[mid] < target { lo = mid + 2; }
+refuted      0.1s  binary_search: line 20: else if xs[mid] > target { hi = mid; }  ->  else if xs[mid] >= target { hi = mid; }
+refuted      0.1s  binary_search: line 19: if xs[mid] < target { lo = mid + 1; }  ->  if xs[mid] < target { lo = mid - 1; }
+refuted      0.1s  binary_search: line 19: if xs[mid] < target { lo = mid + 1; }  ->  if xs[mid] < target { lo = mid + 0; }
+refuted      0.1s  binary_search: line 19: if xs[mid] < target { lo = mid + 1; }  ->  if xs[mid] <= target { lo = mid + 1; }
+refuted      0.1s  binary_search: line 23: return -1;  ->  return -0;
+refuted      9.0s  bounded_queue: line 28: else { output_after(cap, ops[..len(ops) - 1]) + [queue_after(cap, ops[..len(ops) - 1])[0]] }  ->  else { output_after(cap, ops[..len(ops) - 0]) + [queue_after(cap, ops[..len(ops) - 1])[0]] }
+refuted      0.2s  bounded_queue: line 17: else if cap > 0 && len(queue_after(cap, ops[..len(ops) - 1])) == cap { queue_after(cap, ops[..len(ops) - 1])[1..] + [ops[len(ops) - 1]] }  ->  else if cap > 0 && len(queue_after(cap, ops[..len(ops) - 1])) == cap { queue_after(cap, ops[..len(ops) - 1])[1..] + [ops[len(ops) - 2]] }
+refuted     85.8s  bounded_queue: line 17: else if cap > 0 && len(queue_after(cap, ops[..len(ops) - 1])) == cap { queue_after(cap, ops[..len(ops) - 1])[1..] + [ops[len(ops) - 1]] }  ->  else if cap > 0 && len(queue_after(cap, ops[..len(ops) - 0])) == cap { queue_after(cap, ops[..len(ops) - 1])[1..] + [ops[len(ops) - 1]] }
+refuted      0.2s  bounded_queue: line 52: assert h < len(buf) ==> buf[h..][1..] == buf[h + 1..];  ->  assert h <= len(buf) ==> buf[h..][1..] == buf[h + 1..];
+refuted      0.2s  bounded_queue: line 56: if len(buf) - h == capacity { h = h + 1; }  ->  if len(buf) - h == capacity { h = h + 0; }
+refuted      0.2s  bounded_queue: line 53: if ops[k] == 0 {  ->  if ops[k] == 1 {
+refuted     27.6s  bounded_queue: line 15: if len(queue_after(cap, ops[..len(ops) - 1])) == 0 { [] } else { queue_after(cap, ops[..len(ops) - 1])[1..] }  ->  if len(queue_after(cap, ops[..len(ops) - 1])) == 0 { [] } else { queue_after(cap, ops[..len(ops) - 0])[1..] }
+refuted      0.2s  bounded_queue: line 17: else if cap > 0 && len(queue_after(cap, ops[..len(ops) - 1])) == cap { queue_after(cap, ops[..len(ops) - 1])[1..] + [ops[len(ops) - 1]] }  ->  else if cap > 1 && len(queue_after(cap, ops[..len(ops) - 1])) == cap { queue_after(cap, ops[..len(ops) - 1])[1..] + [ops[len(ops) - 1]] }
+refuted     77.1s  bounded_queue: line 13: if len(ops) == 0 { [] }  ->  if len(ops) != 0 { [] }
+refuted      7.7s  bounded_queue: line 30: else { output_after(cap, ops[..len(ops) - 1]) }  ->  else { output_after(cap, ops[..len(ops) - 0]) }
+refuted      3.5s  bounded_queue: line 14: else if ops[len(ops) - 1] == 0 {  ->  else if ops[len(ops) - 2] == 0 {
+refuted      3.3s  bounded_queue: line 56: if len(buf) - h == capacity { h = h + 1; }  ->  if len(buf) - h == capacity { h = h - 1; }
+invalid      0.0s  bounded_queue: line 40: let mut out: seq<int> = [];  ->  let mut out: seq<=int> = [];
+refuted      6.4s  bounded_queue: line 15: if len(queue_after(cap, ops[..len(ops) - 1])) == 0 { [] } else { queue_after(cap, ops[..len(ops) - 1])[1..] }  ->  if len(queue_after(cap, ops[..len(ops) - 1])) != 0 { [] } else { queue_after(cap, ops[..len(ops) - 1])[1..] }
+refuted      2.8s  bounded_queue: line 26: else if ops[len(ops) - 1] == 0 {  ->  else if ops[len(ops) - 0] == 0 {
+refuted      0.1s  max_subarray: line 9: if i == j { 0 } else { sum(xs, i, j - 1) + xs[j - 1] }  ->  if i != j { 0 } else { sum(xs, i, j - 1) + xs[j - 1] }
+refuted      0.3s  max_subarray: line 9: if i == j { 0 } else { sum(xs, i, j - 1) + xs[j - 1] }  ->  if i == j { 0 } else { sum(xs, i, j - 1) + xs[j - 0] }
+refuted      2.3s  max_subarray: line 9: if i == j { 0 } else { sum(xs, i, j - 1) + xs[j - 1] }  ->  if i == j { 1 } else { sum(xs, i, j - 1) + xs[j - 1] }
+refuted      0.2s  max_subarray: line 23: let mut bj = 1;  ->  let mut bj = 0;
+refuted      0.2s  max_subarray: line 20: let mut h = 0;  ->  let mut h = 1;
+refuted      7.5s  max_subarray: line 35: k = k + 1;  ->  k = k - 1;
+refuted      0.4s  max_subarray: line 22: let mut bi = 0;  ->  let mut bi = 1;
+refuted      0.2s  max_subarray: line 34: if here > best { best = here; bi = h; bj = k + 1; }  ->  if here > best { best = here; bi = h; bj = k + 2; }
+refuted      0.3s  max_subarray: line 25: while k < len(xs)  ->  while k <= len(xs)
+refuted      0.2s  max_subarray: line 35: k = k + 1;  ->  k = k + 0;
+refuted      8.8s  max_subarray: line 9: if i == j { 0 } else { sum(xs, i, j - 1) + xs[j - 1] }  ->  if i == j { 0 } else { sum(xs, i, j - 1) + xs[j - 2] }
+refuted      0.5s  max_subarray: line 35: k = k + 1;  ->  k = k + 2;
+refuted      0.3s  max_subarray: line 19: let mut here = xs[0];  ->  let mut here = xs[1];
+refuted     18.1s  max_subarray: line 9: if i == j { 0 } else { sum(xs, i, j - 1) + xs[j - 1] }  ->  if i == j { 0 } else { sum(xs, i, j - 0) + xs[j - 1] }
+refuted      0.7s  max_subarray: line 33: if here > 0 { here = here + xs[k]; } else { here = xs[k]; h = k; }  ->  if here > 1 { here = here + xs[k]; } else { here = xs[k]; h = k; }
+survived    13.1s  merge_intervals: line 29: if len(s) == 0 { 0 } else if len(s) == 1 || s[0].1 >= hi_of(s[1..]) { s[0].1 } else { hi_of(s[1..]) }  ->  if len(s) == 0 { 1 } else if len(s) == 1 || s[0].1 >= hi_of(s[1..]) { s[0].1 } else { hi_of(s[1..]) }
+refuted      9.1s  merge_intervals: line 69: if r[0].1 < x.0 {  ->  if r[0].1 <= x.0 {
+refuted     10.0s  merge_intervals: line 50: assert (s + [x])[1..] == s[1..] + [x];  ->  assert (s + [x])[1..] != s[1..] + [x];
+no hint     14.6s  merge_intervals: line 76: if x.1 < r[0].0 {  ->  if x.1 <= r[0].0 {
+survived     8.0s  merge_intervals: line 23: if len(s) == 0 { 0 } else if len(s) == 1 || s[0].0 <= lo_of(s[1..]) { s[0].0 } else { lo_of(s[1..]) }  ->  if len(s) == 0 { 0 } else if len(s) == 1 || s[0].0 < lo_of(s[1..]) { s[0].0 } else { lo_of(s[1..]) }
+refuted     18.5s  merge_intervals: line 83: let m = (if x.0 < r[0].0 { x.0 } else { r[0].0 }, if x.1 > r[0].1 { x.1 } else { r[0].1 });  ->  let m = (if x.0 < r[1].0 { x.0 } else { r[0].0 }, if x.1 > r[0].1 { x.1 } else { r[0].1 });
+refuted      9.3s  merge_intervals: line 107: assert iv[..k + 1] == iv[..k] + [iv[k]];  ->  assert iv[..k + 0] == iv[..k] + [iv[k]];
+refuted      8.3s  merge_intervals: line 68: if len(r) == 0 { return [x]; }  ->  if len(r) == 1 { return [x]; }
+refuted     10.2s  merge_intervals: line 107: assert iv[..k + 1] == iv[..k] + [iv[k]];  ->  assert iv[..k + 1] != iv[..k] + [iv[k]];
+survived     8.0s  merge_intervals: line 23: if len(s) == 0 { 0 } else if len(s) == 1 || s[0].0 <= lo_of(s[1..]) { s[0].0 } else { lo_of(s[1..]) }  ->  if len(s) == 0 { 0 } else if len(s) == 0 || s[0].0 <= lo_of(s[1..]) { s[0].0 } else { lo_of(s[1..]) }
+refuted      8.5s  merge_intervals: line 39: assert forall i in 1..len(s): s[i] == s[1..][i - 1];  ->  assert forall i in 1..len(s): s[i] != s[1..][i - 1];
+refuted     11.4s  merge_intervals: line 83: let m = (if x.0 < r[0].0 { x.0 } else { r[0].0 }, if x.1 > r[0].1 { x.1 } else { r[0].1 });  ->  let m = (if x.0 < r[0].0 { x.0 } else { r[0].0 }, if x.1 > r[0].1 { x.1 } else { r[1].1 });
+refuted     21.2s  merge_intervals: line 72: let res = [r[0]] + rest;  ->  let res = [r[1]] + rest;
+survived     8.4s  merge_intervals: line 29: if len(s) == 0 { 0 } else if len(s) == 1 || s[0].1 >= hi_of(s[1..]) { s[0].1 } else { hi_of(s[1..]) }  ->  if len(s) == 0 { 0 } else if len(s) == 1 || s[0].1 > hi_of(s[1..]) { s[0].1 } else { hi_of(s[1..]) }
+no hint     12.3s  merge_intervals: line 95: let hi = 2 * hi_of(iv) + 1;  ->  let hi = 2 * hi_of(iv) + 0;
+refuted      4.9s  rle_encode: line 41: r = r + [(xs[k], 1)];  ->  r = r + [(xs[k], 0)];
+refuted     18.7s  rle_encode: line 17: if len(r) == 0 { [] } else { decode(r[..len(r) - 1]) + repeat(r[len(r) - 1].0, r[len(r) - 1].1) }  ->  if len(r) == 0 { [] } else { decode(r[..len(r) - 1]) + repeat(r[len(r) - 2].0, r[len(r) - 1].1) }
+invalid      0.0s  rle_encode: line 25: let mut r: seq<(int, nat)> = [];  ->  let mut r: seq<=(int, nat)> = [];
+refuted      8.0s  rle_encode: line 39: r = p + [(xs[k], c + 1)];  ->  r = p + [(xs[k], c - 1)];
+refuted     54.7s  rle_encode: line 17: if len(r) == 0 { [] } else { decode(r[..len(r) - 1]) + repeat(r[len(r) - 1].0, r[len(r) - 1].1) }  ->  if len(r) != 0 { [] } else { decode(r[..len(r) - 1]) + repeat(r[len(r) - 1].0, r[len(r) - 1].1) }
+refuted     21.2s  rle_encode: line 36: if len(r) > 0 && r[len(r) - 1].0 == xs[k] {  ->  if len(r) > 0 || r[len(r) - 1].0 == xs[k] {
+refuted      5.2s  rle_encode: line 36: if len(r) > 0 && r[len(r) - 1].0 == xs[k] {  ->  if len(r) > 0 && r[len(r) - 1].0 != xs[k] {
+refuted     21.0s  rle_encode: line 38: let p = r[..len(r) - 1];  ->  let p = r[..len(r) - 0];
+refuted      3.8s  rle_encode: line 27: while k < len(xs)  ->  while k <= len(xs)
+refuted     47.8s  rle_encode: line 38: let p = r[..len(r) - 1];  ->  let p = r[..len(r) - 2];
+refuted     21.6s  rle_encode: line 36: if len(r) > 0 && r[len(r) - 1].0 == xs[k] {  ->  if len(r) > 0 && r[len(r) - 2].0 == xs[k] {
+refuted      5.6s  rle_encode: line 36: if len(r) > 0 && r[len(r) - 1].0 == xs[k] {  ->  if len(r) > 0 && r[len(r) - 0].0 == xs[k] {
+refuted     23.1s  rle_encode: line 10: if c == 0 { [] } else { repeat(v, c - 1) + [v] }  ->  if c != 0 { [] } else { repeat(v, c - 1) + [v] }
+refuted     19.4s  rle_encode: line 10: if c == 0 { [] } else { repeat(v, c - 1) + [v] }  ->  if c == 0 { [] } else { repeat(v, c - 0) + [v] }
+refuted      4.8s  rle_encode: line 39: r = p + [(xs[k], c + 1)];  ->  r = p + [(xs[k], c + 0)];
+refuted      0.1s  rotate: line 13: if len(xs) == 0 { xs } else { xs[len(xs) - k % len(xs)..] + xs[..len(xs) - k % len(xs)] }  ->  if len(xs) != 0 { xs } else { xs[len(xs) - k % len(xs)..] + xs[..len(xs) - k % len(xs)] }
+refuted      0.1s  rotate: line 13: if len(xs) == 0 { xs } else { xs[len(xs) - k % len(xs)..] + xs[..len(xs) - k % len(xs)] }  ->  if len(xs) == 1 { xs } else { xs[len(xs) - k % len(xs)..] + xs[..len(xs) - k % len(xs)] }
+survived     0.2s  isqrt: line 8: let mut hi = n + 1;  ->  let mut hi = n + 2;
+refuted      0.2s  isqrt: line 8: let mut hi = n + 1;  ->  let mut hi = n + 0;
+refuted      0.2s  isqrt: line 9: while hi - lo > 1  ->  while hi - lo > 0
+refuted      0.2s  isqrt: line 16: if mid * mid <= n { lo = mid; } else { hi = mid; }  ->  if mid * mid < n { lo = mid; } else { hi = mid; }
+refuted      0.2s  isqrt: line 7: let mut lo = 0;  ->  let mut lo = 1;
+refuted      0.2s  isqrt: line 8: let mut hi = n + 1;  ->  let mut hi = n - 1;
+refuted      0.2s  isqrt: line 9: while hi - lo > 1  ->  while hi - lo >= 1
+invalid      0.0s  prefix_sums: line 25: let mut ps: seq<int> = [0];  ->  let mut ps: seq<=int> = [0];
+refuted      0.1s  prefix_sums: line 26: let mut acc = 0;  ->  let mut acc = 1;
+refuted      0.1s  prefix_sums: line 27: let mut k = 0;  ->  let mut k = 1;
+refuted      0.1s  prefix_sums: line 25: let mut ps: seq<int> = [0];  ->  let mut ps: seq<int> = [1];
+refuted     12.6s  prefix_sums: line 37: k = k + 1;  ->  k = k - 1;
+invalid      0.0s  prefix_sums: line 25: let mut ps: seq<int> = [0];  ->  let mut ps: seq<int>= = [0];
+refuted      0.2s  prefix_sums: line 7: if i == j { 0 } else { sum(xs, i, j - 1) + xs[j - 1] }  ->  if i == j { 0 } else { sum(xs, i, j - 1) + xs[j - 0] }
+refuted     69.6s  prefix_sums: line 7: if i == j { 0 } else { sum(xs, i, j - 1) + xs[j - 1] }  ->  if i != j { 0 } else { sum(xs, i, j - 1) + xs[j - 1] }
+refuted     31.6s  prefix_sums: line 7: if i == j { 0 } else { sum(xs, i, j - 1) + xs[j - 1] }  ->  if i == j { 0 } else { sum(xs, i, j - 2) + xs[j - 1] }
+refuted     13.2s  prefix_sums: line 7: if i == j { 0 } else { sum(xs, i, j - 1) + xs[j - 1] }  ->  if i == j { 0 } else { sum(xs, i, j - 1) + xs[j - 2] }
+refuted     77.7s  prefix_sums: line 7: if i == j { 0 } else { sum(xs, i, j - 1) + xs[j - 1] }  ->  if i == j { 0 } else { sum(xs, i, j - 0) + xs[j - 1] }
+refuted      0.2s  prefix_sums: line 17: let ih = sum_split(xs, i, j - 1);  ->  let ih = sum_split(xs, i, j - 0);
+refuted      0.1s  prefix_sums: line 28: while k < len(xs)  ->  while k <= len(xs)
+refuted      0.8s  prefix_sums: line 16: if i == j { return true; }  ->  if i != j { return true; }
+refuted      0.1s  prefix_sums: line 37: k = k + 1;  ->  k = k + 2;
+
+88 mutants (4 invalid ones left out): 81 refuted with a counterexample, 0 with an unconfirmed counterexample, 2 rejected without a hint, 5 survived, 0 hung
+time to reject: median 2.8s, max 85.8s

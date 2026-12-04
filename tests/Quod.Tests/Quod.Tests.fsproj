@@ -18,6 +18,7 @@
     <Compile Include="ModuleTests.fs" />
     <Compile Include="CapabilityTests.fs" />
     <Compile Include="SealTests.fs" />
+    <Compile Include="RecursiveTypeTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -296,7 +296,12 @@ let private boundFact (t: Ty) (term: string) =
     "(and (<= " + intLit lo + " " + term + ") (<= " + term + " " + intLit hi + "))"
 
 /// Facts that a value of type t carries: a nat is >= 0, and so are the elements of a seq<nat>.
-let rec private typeFacts (fresh: unit -> string) (t: Ty) (term: string) : string list =
+let rec private typeFacts (fresh: unit -> string) (t: Ty) (term: string) : string list = typeFactsWithin Set.empty fresh t term
+
+/// The same, for a value inside the data types `seen`: a type that holds itself is unfolded once (the facts of a
+/// value further down come back when a `match` reaches it, as those of a field).
+and private typeFactsWithin (seen: Set<string>) (fresh: unit -> string) (t: Ty) (term: string) : string list =
+    let typeFacts = typeFactsWithin seen
     match t with
     | TyNat -> [ "(>= " + term + " 0)" ]
     | TyChar -> [ scalarFact term ]
@@ -318,14 +323,128 @@ let rec private typeFacts (fresh: unit -> string) (t: Ty) (term: string) : strin
         | fs -> [ "(forall ((" + q + " " + sortOf k + ")) (=> (" + colOp "has" t + " " + term + " " + q + ") " + conj fs + "))" ]
     | TyTuple ts ->
         ts |> List.mapi (fun k ct -> typeFacts fresh ct ("(" + tupleName ts + "_" + string k + " " + term + ")")) |> List.concat
+    | TyData d when seen.Contains d.DataName -> []
     | TyData d ->
         d.DataCases
         |> List.indexed
         |> List.collect (fun (k, c) ->
-            match c.Fields |> List.mapi (fun i (_, ft) -> typeFacts fresh ft ("(" + selName d k i + " " + term + ")")) |> List.concat with
+            match c.Fields |> List.mapi (fun i (_, ft) -> typeFactsWithin (seen.Add d.DataName) fresh ft ("(" + selName d k i + " " + term + ")")) |> List.concat with
             | [] -> []
             | fs -> [ "(=> " + isCase d k term + " " + conj fs + ")" ])
     | _ -> []
+
+// --- recursive types --------------------------------------------------------------------
+
+/// The tuples and data types of a program, in groups that the solver declares at once: a group holds the types
+/// that hold each other (a tree, or an expression and a statement), and comes after the groups it holds.
+/// A sequence, a set or a map is a sort of its own, declared before: holding one is no link.
+let private datatypeGroups (items: Choice<Ty list, DataDecl> list) : Choice<Ty list, DataDecl> list list =
+    let key item = match item with Choice1Of2 ts -> tupleName ts | Choice2Of2 d -> sortOf (TyData d)
+    let byKey = items |> List.map (fun i -> key i, i) |> Map.ofList
+    let rec refs (t: Ty) =
+        match t with
+        | TyData d -> [ sortOf t ]
+        | TyTuple ts -> [ tupleName ts ]
+        | _ -> []
+    let next item =
+        let fields = match item with Choice1Of2 ts -> ts | Choice2Of2 d -> d.DataCases |> List.collect (fun c -> c.Fields |> List.map snd)
+        fields |> List.collect refs |> List.filter byKey.ContainsKey |> List.distinct
+    // Tarjan: each group comes out after the groups it reaches
+    let index = Dictionary<string, int>()
+    let low = Dictionary<string, int>()
+    let stack = Stack<string>()
+    let onStack = HashSet<string>()
+    let groups = ResizeArray<Choice<Ty list, DataDecl> list>()
+    let mutable counter = 0
+    let rec connect (v: string) =
+        index.[v] <- counter
+        low.[v] <- counter
+        counter <- counter + 1
+        stack.Push v
+        onStack.Add v |> ignore
+        for w in next byKey.[v] do
+            if not (index.ContainsKey w) then
+                connect w
+                low.[v] <- min low.[v] low.[w]
+            elif onStack.Contains w then
+                low.[v] <- min low.[v] index.[w]
+        if low.[v] = index.[v] then
+            let mutable members = []
+            let mutable fin = false
+            while not fin do
+                let w = stack.Pop()
+                onStack.Remove w |> ignore
+                members <- byKey.[w] :: members
+                fin <- (w = v)
+            groups.Add members
+    for i in items do
+        if not (index.ContainsKey(key i)) then connect (key i)
+    List.ofSeq groups
+
+/// The size of a value of a data type, for the solver: at least 1, and larger than each data value it holds (in a
+/// field, a tuple of a field, or an element of a sequence of a field). Real sizes (the number of cases in a value)
+/// are a model, so the facts are sound; they are what `decreases t` needs, and are triggered by the field that a
+/// `match` reaches. Declared for the measured types and those they hold.
+let private sizeName (t: Ty) = "size." + sortOf t
+
+let private sizeAxioms (measured: Ty list) : string list =
+    let all = Dictionary<string, DataDecl>()
+    let rec reach (t: Ty) =
+        match t with
+        | TyData d when not (all.ContainsKey d.DataName) ->
+            all.[d.DataName] <- d
+            for c in d.DataCases do
+                for _, ft in c.Fields do reach ft
+        | TySeq e | TySet e -> reach e
+        | TyMap(k, v) -> reach k; reach v
+        | TyTuple ts -> List.iter reach ts
+        | _ -> ()
+    List.iter reach measured
+    let mutable q = 0
+    let fresh () =
+        q <- q + 1
+        "z" + string q
+    // the data values inside a value of type t, as (their type, term, bound variables, guards)
+    let rec inside (t: Ty) (term: string) : (Ty * string * (string * string) list * string list) list =
+        match t with
+        | TyData d when all.ContainsKey d.DataName -> [ t, term, [], [] ]
+        | TyTuple ts -> ts |> List.mapi (fun k ct -> inside ct ("(" + tupleName ts + "_" + string k + " " + term + ")")) |> List.concat
+        | TySeq e ->
+            let i = fresh ()
+            inside e ("(" + seqOp "nth" t + " " + term + " " + i + ")")
+            |> List.map (fun (ct, ctm, vars, guards) -> ct, ctm, (i, "Int") :: vars, ("(<= 0 " + i + ")") :: ("(< " + i + " (" + seqOp "len" t + " " + term + "))") :: guards)
+        | _ -> []
+    [ for KeyValue(_, d) in all -> "(declare-fun " + sizeName (TyData d) + " (" + sortOf (TyData d) + ") Int)"
+      for KeyValue(_, d) in all do
+          let t = TyData d
+          yield "(assert (forall ((v " + sortOf t + ")) (! (>= (" + sizeName t + " v) 1) :pattern ((" + sizeName t + " v)))))"
+          for k, c in List.indexed d.DataCases do
+              for i, (_, ft) in List.indexed c.Fields do
+                  for ct, ctm, vars, guards in inside ft ("(" + selName d k i + " v)") do
+                      let binders = ("v", sortOf t) :: vars |> List.map (fun (n, srt) -> "(" + n + " " + srt + ")") |> String.concat " "
+                      yield "(assert (forall (" + binders + ") (! (=> " + conj (isCase d k "v" :: guards) + " (> (" + sizeName t + " v) (" + sizeName ct + " " + ctm + "))) :pattern (" + ctm + "))))" ]
+
+// --- measures -----------------------------------------------------------------------------
+
+/// The parts of a measure: one, or those of `decreases a, b`.
+let private measureParts (t: Ty, term: string) =
+    match t with
+    | TyTuple ts -> ts |> List.mapi (fun k _ -> "(" + tupleName ts + "_" + string k + " " + term + ")")
+    | _ -> [ term ]
+
+/// The callee's measure is below the caller's, which is >= 0 where it decreases: the parts are compared in order,
+/// and when those they have in common are equal, a caller with fewer parts is the larger (as if completed by
+/// values above all others: `f(r)` decreases r, and calls `g(r, 0)` which decreases r, n).
+let private measureLess (caller: Ty * string) (callee: Ty * string) =
+    let c0, c1 = measureParts caller, measureParts callee
+    let n = min c0.Length c1.Length
+    let equalUpTo k = [ for j in 0 .. k - 1 -> "(= " + c1.[j] + " " + c0.[j] + ")" ]
+    let cases =
+        [ for k in 0 .. n - 1 -> conj (equalUpTo k @ [ "(<= 0 " + c0.[k] + ")"; "(< " + c1.[k] + " " + c0.[k] + ")" ])
+          if c0.Length < c1.Length then yield conj (equalUpTo n) ]
+    match cases with
+    | [ one ] -> one
+    | many -> "(or " + String.Join(" ", many) + ")"
 
 // --- obligations ----------------------------------------------------------------------
 
@@ -434,9 +553,36 @@ let reasonText (answer: string) =
 
 // --- concrete witness search ------------------------------------------------------------
 
+/// Deeper than this, a value of a data type is its simplest one: a tree stays small.
+let private maxValueDepth = 3
+
 /// Small values of a type, for candidate results: [], singletons, pairs of small elements.
-let rec private smallValues (t: Ty) : Eval.Value list =
+let rec private smallValues (t: Ty) : Eval.Value list = smallValuesAt 0 t
+
+/// The simplest value of a type, built without going through the data types `seen` (a type that holds itself
+/// has a case that does not: Typecheck makes sure). None when every way goes through them.
+and private simplest (seen: Set<string>) (t: Ty) : Eval.Value option =
     match t with
+    | TyInt | TyNat | TyI32 | TyI64 | TyError -> Some(Eval.VInt(bigint 0))
+    | TyBool -> Some(Eval.VBool false)
+    | TyChar -> Some(Eval.VChar(int 'a'))
+    | TySeq _ -> Some(Eval.VSeq [])
+    | TyMap _ -> Some(Eval.VMap [])
+    | TySet _ -> Some(Eval.VSet [])
+    | TyTuple ts ->
+        let parts = ts |> List.map (simplest seen)
+        if List.forall Option.isSome parts then Some(Eval.VTuple(List.map Option.get parts)) else None
+    | TyData d when seen.Contains d.DataName -> None
+    | TyData d ->
+        d.DataCases
+        |> List.tryPick (fun c ->
+            let parts = c.Fields |> List.map (fun (_, ft) -> simplest (seen.Add d.DataName) ft)
+            if List.forall Option.isSome parts then Some(Eval.VData(c.CaseName, List.map Option.get parts)) else None)
+
+and private smallValuesAt (depth: int) (t: Ty) : Eval.Value list =
+    let smallValues = smallValuesAt (depth + 1)
+    match t with
+    | TyData _ when depth >= maxValueDepth -> Option.toList (simplest Set.empty t)
     | TyInt | TyI32 | TyI64 | TyError -> [ 0; 1; -1; 2; 3 ] |> List.map (fun n -> Eval.VInt(bigint (n: int)))
     | TyNat -> [ 0; 1; 2; 3 ] |> List.map (fun n -> Eval.VInt(bigint (n: int)))
     | TyBool -> [ Eval.VBool false; Eval.VBool true ]
@@ -465,20 +611,18 @@ let rec private smallValues (t: Ty) : Eval.Value list =
         [ Eval.VMap [] ] @ [ for x in ks do for y in vs -> Eval.VMap [ x, y ] ] |> List.truncate 12
 
 /// The simplest value of a type: 0, false, [], a tuple of those (an edge case worth running).
-let rec private zeroValue (t: Ty) : Eval.Value =
-    match t with
-    | TyInt | TyNat | TyI32 | TyI64 | TyError -> Eval.VInt(bigint 0)
-    | TyBool -> Eval.VBool false
-    | TyChar -> Eval.VChar(int 'a')
-    | TyData d -> Eval.VData(d.DataCases.[0].CaseName, d.DataCases.[0].Fields |> List.map (fun (_, t) -> zeroValue t))
-    | TySeq _ -> Eval.VSeq []
-    | TyMap _ -> Eval.VMap []
-    | TySet _ -> Eval.VSet []
-    | TyTuple ts -> Eval.VTuple(ts |> List.map zeroValue)
+let private zeroValue (t: Ty) : Eval.Value =
+    match simplest Set.empty t with
+    | Some v -> v
+    | None -> Eval.VInt(bigint 0) // a type without a value that ends: Typecheck refused it
 
 /// A random small value of a type, for inputs (ints in -6..6, sequences of length 0..5).
-let rec private randomValue (rnd: Random) (t: Ty) : Eval.Value =
+let rec private randomValue (rnd: Random) (t: Ty) : Eval.Value = randomValueAt 0 rnd t
+
+and private randomValueAt (depth: int) (rnd: Random) (t: Ty) : Eval.Value =
+    let randomValue = randomValueAt (depth + 1)
     match t with
+    | TyData _ when depth >= maxValueDepth -> zeroValue t
     | TyInt | TyError -> Eval.VInt(bigint (rnd.Next(-6, 7)))
     | TyNat -> Eval.VInt(bigint (rnd.Next(0, 7)))
     // small, and one time in six the extreme values: where an overflow shows
@@ -536,13 +680,18 @@ let private programConstants (prog: TProgram) : bigint list =
 
 /// A random input: like randomValue, but an int is one of the program's constants one time
 /// in three (when there are any).
-let rec private inputValue (rnd: Random) (pool: bigint list) (t: Ty) : Eval.Value =
+let rec private inputValue (rnd: Random) (pool: bigint list) (t: Ty) : Eval.Value = inputValueAt 0 rnd pool t
+
+and private inputValueAt (depth: int) (rnd: Random) (pool: bigint list) (t: Ty) : Eval.Value =
+    let inputValue = inputValueAt (depth + 1)
+    let randomValue (rnd: Random) (t: Ty) = randomValueAt depth rnd t
     let fromPool (ok: bigint -> bool) =
         match pool |> List.filter ok with
         | [] -> None
         | cs when rnd.Next 3 = 0 -> Some(Eval.VInt cs.[rnd.Next cs.Length])
         | _ -> None
     match t with
+    | TyData _ when depth >= maxValueDepth -> zeroValue t
     | TyInt | TyError -> fromPool (fun _ -> true) |> Option.defaultWith (fun () -> randomValue rnd t)
     | TyNat -> fromPool (fun c -> c.Sign >= 0) |> Option.defaultWith (fun () -> randomValue rnd t)
     | TySeq e ->
@@ -1098,6 +1247,7 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
         | SetRemove, [ s; x ] -> "(" + colOp "remove" t + " " + go s + " " + go x + ")"
         | Keys, [ m ] -> "(" + colOp "keys" m.Ty + " " + go m + ")"
         | Sorted, [ s ] -> "(" + colOp "sorted" s.Ty + " " + go s + ")"
+        | Size, [ x ] -> "(" + sizeName x.Ty + " " + go x + ")"
         | Has, [ c; k ] -> "(" + colOp "has" c.Ty + " " + go c + " " + go k + ")"
         | Get, [ m; k ] ->
             let tm, tk = go m, go k
@@ -1136,7 +1286,7 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
             | Some m0, Some d ->
                 let m1 = v.Expr(d, calleeEnv, [], silent)
                 out.Obs.Add
-                    { Goal = implies guards ("(and (<= 0 " + m0 + ") (< " + m1 + " " + m0 + "))")
+                    { Goal = implies guards (measureLess (info.Fn.Decreases.Value.Ty, m0) (d.Ty, m1))
                       Label = "recursive call decreases the measure (and it stays >= 0)"
                       Span = e.Span }
             | _ -> () // missing decreases: already a type error
@@ -1685,12 +1835,15 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
                     tuples.Add ts
                     ordered.Add(Choice1Of2 ts)
             | TyData d ->
-                for c in d.DataCases do
-                    for _, ft in c.Fields do visit ft
+                // known before its fields are visited: a type that holds itself is visited once
                 if not (datas |> Seq.exists (fun x -> x.DataName = d.DataName)) then
                     datas.Add d
+                    for c in d.DataCases do
+                        for _, ft in c.Fields do visit ft
                     ordered.Add(Choice2Of2 d)
             | _ -> ()
+        // the data types whose size is a measure (`decreases t`)
+        let sized = ResizeArray<Ty>()
         let rec visitE (e: TExpr) =
             visit e.Ty
             match e.Kind with
@@ -1699,6 +1852,9 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
                 match s.Ty with
                 | TySet el -> if not (sorteds |> Seq.exists (fun x -> tySig x = tySig el)) then sorteds.Add el
                 | _ -> ()
+            | ECol(Size, [ x ]) ->
+                visitE x
+                if not (sized |> Seq.exists (fun t -> tySig t = tySig x.Ty)) then sized.Add x.Ty
             | EConcat _ when (literalChars e).IsSome -> visitE { e with Kind = ESeq (literalChars e).Value }
             | ESeq _ when (longLiteral e).IsSome ->
                 let key, chars = (longLiteral e).Value
@@ -1732,20 +1888,25 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
             z3.Send("(declare-sort " + sortOf (TySet e) + " 0)")
         for (k, x) in maps do
             z3.Send("(declare-sort " + sortOf (TyMap(k, x)) + " 0)")
-        for item in ordered do
-            match item with
-            | Choice1Of2 ts ->
-                let n = tupleName ts
-                let fields = ts |> List.mapi (fun k t -> "(" + n + "_" + string k + " " + sortOf t + ")") |> String.concat " "
-                z3.Send("(declare-datatypes ((" + n + " 0)) (((mk_" + n + " " + fields + "))))")
-            | Choice2Of2 d ->
-                let cases =
-                    d.DataCases
-                    |> List.indexed
-                    |> List.map (fun (k, c) ->
-                        let fields = c.Fields |> List.mapi (fun i (_, ft) -> "(" + selName d k i + " " + sortOf ft + ")") |> String.concat " "
-                        "(" + consName d k + (if fields = "" then "" else " " + fields) + ")")
-                z3.Send("(declare-datatypes ((" + sortOf (TyData d) + " 0)) ((" + String.Join(" ", cases) + ")))")
+        // a group of datatypes that hold each other (a tree and the tuples in its cases) is declared at once
+        for group in datatypeGroups (List.ofSeq ordered) do
+            let name item = match item with Choice1Of2 ts -> tupleName ts | Choice2Of2 d -> sortOf (TyData d)
+            let constructors item =
+                match item with
+                | Choice1Of2 ts ->
+                    let n = tupleName ts
+                    let fields = ts |> List.mapi (fun k t -> "(" + n + "_" + string k + " " + sortOf t + ")") |> String.concat " "
+                    "((mk_" + n + " " + fields + "))"
+                | Choice2Of2 d ->
+                    let cases =
+                        d.DataCases
+                        |> List.indexed
+                        |> List.map (fun (k, c) ->
+                            let fields = c.Fields |> List.mapi (fun i (_, ft) -> "(" + selName d k i + " " + sortOf ft + ")") |> String.concat " "
+                            "(" + consName d k + (if fields = "" then "" else " " + fields) + ")")
+                    "(" + String.Join(" ", cases) + ")"
+            z3.Send("(declare-datatypes (" + String.Join(" ", group |> List.map (fun i -> "(" + name i + " 0)")) + ") ("
+                    + String.Join(" ", group |> List.map constructors) + "))")
         for e in elems do
             for line in seqAxioms e do z3.Send line
         for KeyValue(_, (name, chars)) in literals do
@@ -1759,6 +1920,7 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
             for line in mapAxioms k x do z3.Send line
         for el in sorteds do
             for line in sortedAxioms el do z3.Send line
+        for line in sizeAxioms (List.ofSeq sized) do z3.Send line
         // Every function is an SMT function symbol. A pure function returns the same result for
         // the same arguments, so this is sound even for statement functions, which callers know
         // through their contract only.

@@ -20,6 +20,26 @@ type Value =
     | VMap of (Value * Value) list
     | VSet of Value list
 
+/// The size of a value: the number of struct and enum values in it, itself included. A value it holds is smaller,
+/// which is what `decreases t` asks of a recursive call on a part of t.
+let rec sizeOf (v: Value) : int =
+    match v with
+    | VData(_, xs) -> 1 + List.sumBy sizeOf xs
+    | VSeq xs | VTuple xs | VSet xs -> List.sumBy sizeOf xs
+    | VMap kvs -> kvs |> List.sumBy (fun (k, x) -> sizeOf k + sizeOf x)
+    | VInt _ | VBool _ | VChar _ -> 0
+
+/// A measure below another, as the verifier compares them (Vcgen.measureLess): parts in order, the caller's >= 0
+/// where it decreases, and a caller with fewer parts larger when those in common are equal.
+let measureBelow (callee: Value) (caller: Value) =
+    let parts v = match v with VTuple xs -> xs | x -> [ x ]
+    let rec go (c1: Value list) (c0: Value list) =
+        match c1, c0 with
+        | VInt a :: r1, VInt b :: r0 -> if a = b then go r1 r0 else b.Sign >= 0 && a < b
+        | _ :: _, [] -> true
+        | _ -> false
+    go (parts callee) (parts caller)
+
 /// Raised when a value cannot be computed: an index out of bounds, a division by zero, a call
 /// to a statement function, a quantifier over a huge range. The caller then confirms nothing.
 exception CannotEvaluate of string
@@ -263,7 +283,7 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
     /// The most statements (and, for a map or a set, the work of its operations) one run may take.
     let mutable stepLimit = 1000000
     /// The functions being run (checking mode), innermost first, with their measure on entry.
-    let mutable running: (TFn * BigInteger option) list = []
+    let mutable running: (TFn * Value option) list = []
     /// The branches taken: (span of the `if`, value of its condition). Reported when no run
     /// broke an obligation: a branch no run took is where a bug may hide (first-user test).
     let taken = System.Collections.Generic.HashSet<Quod.Syntax.Span * bool>()
@@ -401,10 +421,8 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
                 // call that does not (f(j - 0)) would run forever, where the solver only times out
                 match running, f.Decreases with
                 | (caller, Some m0) :: _, Some d when caller.IsRecursive && caller.Cycle = f.Cycle ->
-                    match ev.Expr(d, callEnv) with
-                    | VInt m1 when m0.Sign < 0 || m1 >= m0 ->
+                    if not (measureBelow (ev.Expr(d, callEnv)) m0) then
                         raise (Violation("recursive call decreases the measure (and it stays >= 0)", e.Span))
-                    | _ -> ()
                 | _ -> ()
                 // the callee's own obligations are its own: a failure inside it is not the caller's
                 try ev.Run(f, values) with Violation _ -> raise (CannotEvaluate("'" + name + "' fails"))
@@ -519,6 +537,7 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
         | SetRemove, [ s; x ] -> (let key = go x in VSet(items s |> List.filter (fun y -> compareValue y key <> 0)))
         | Keys, [ m ] -> VSet(entries m |> List.map fst)
         | Sorted, [ s ] -> VSeq(items s)
+        | Size, [ x ] -> VInt(BigInteger(sizeOf (go x)))
         | Has, [ c; k ] ->
             let key = go k
             match go c with
@@ -622,7 +641,7 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
             if checking then
                 let measure =
                     match f.Decreases with
-                    | Some d -> (match ev.Expr(d, env) with VInt m -> Some m | _ -> None)
+                    | Some d -> (match ev.Expr(d, env) with VInt _ | VTuple _ as m -> Some m | _ -> None)
                     | None -> None
                 running <- (f, measure) :: running
                 pushed <- true

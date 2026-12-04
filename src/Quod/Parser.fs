@@ -74,6 +74,16 @@ type private Parser(file: string, toks: Token[]) =
         if p.IsSym ":" && (p.PeekAt 1).Kind = TkSymbol "=" then
             p.Fail(p.Peek.Span, "Quod uses '=' for assignment and 'let' for declarations, not ':=': 'let x = e;', 'let mut x = e;' for a local that changes, 'x = e;' to change it")
 
+    /// A `decreases` measure: `a`, or `a, b` read in order (the second when the first stays the same).
+    member p.Measure() : Expr =
+        let first = p.Expr()
+        let parts = ResizeArray [ first ]
+        while p.IsSym "," do
+            p.Next() |> ignore
+            parts.Add(p.Expr())
+        if parts.Count = 1 then first
+        else { Kind = TupleLit(List.ofSeq parts); Span = { Start = first.Span.Start; End = parts.[parts.Count - 1].Span.End } }
+
     member p.IsSym(s: string) = (match p.Peek.Kind with TkSymbol x when x = s -> true | _ -> false)
     member p.IsKw(k: string) = (match p.Peek.Kind with TkKeyword x when x = k -> true | _ -> false)
 
@@ -497,7 +507,7 @@ type private Parser(file: string, toks: Token[]) =
                 elif p.IsKw "decreases" then
                     let s = p.Next().Span
                     if dec.IsSome then p.Fail(s, "a loop has at most one 'decreases' clause")
-                    dec <- Some(p.Expr())
+                    dec <- Some(p.Measure())
                 else
                     go <- false
             let body = p.Block()
@@ -630,7 +640,7 @@ type private Parser(file: string, toks: Token[]) =
             | TkKeyword "decreases" ->
                 let s = p.Next().Span
                 if dec.IsSome then p.Fail(s, "a function has at most one 'decreases' clause")
-                dec <- Some(p.Expr())
+                dec <- Some(p.Measure())
             | _ -> go <- false
         if p.IsSym ";" then
             p.Fail(p.Peek.Span, "no ';' after a contract clause: write the next clause, or the body '{', directly")
