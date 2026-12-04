@@ -111,6 +111,9 @@ type FnDecl =
       Ret: TypeExpr
       Requires: Expr list
       Ensures: Expr list
+      /// `property P`, on an expression function: a fact about its definition, proved, that callers
+      /// know. Unlike an `ensures`, it does not have to determine the result: the definition does.
+      Properties: Expr list
       Loose: Loose option
       Decreases: Expr option
       Body: Body

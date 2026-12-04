@@ -251,6 +251,7 @@ let moduleView (name: string option) (prog: TProgram) : TProgram =
                 RunBy = Option.map short f.RunBy
                 Requires = List.map e f.Requires
                 Ensures = List.map e f.Ensures
+                Properties = List.map e f.Properties
                 Loose = f.Loose |> Option.map (fun l -> { l with Relation = e l.Relation })
                 Decreases = Option.map e f.Decreases
                 Body =
@@ -300,6 +301,7 @@ let private moduleViewCalls (visit: string -> string) (view: TProgram) =
     for f in view.Fns do
         List.iter e f.Requires
         List.iter e f.Ensures
+        List.iter e f.Properties
         f.Loose |> Option.iter (fun l -> e l.Relation)
         Option.iter e f.Decreases
         match f.Body with

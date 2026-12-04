@@ -148,6 +148,8 @@ type TFn =
       Ret: Ty
       Requires: TExpr list
       Ensures: TExpr list
+      /// `property` clauses: proved like ensures and known to callers, outside the completeness check.
+      Properties: TExpr list
       Loose: TLoose option
       Decreases: TExpr option
       Body: TBody

@@ -657,6 +657,8 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
                 checkedResult <- Some result
                 for (ens, k) in List.zip f.Ensures [ 1 .. f.Ensures.Length ] do
                     ev.Require(ens, env.Add("result", result), "postcondition (ensures #" + string k + ")", span)
+                for (p, k) in List.zip f.Properties [ 1 .. f.Properties.Length ] do
+                    ev.Require(p, env.Add("result", result), "property #" + string k, span)
             result
         finally
             if pushed then running <- running.Tail

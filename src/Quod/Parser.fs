@@ -675,6 +675,7 @@ type private Parser(file: string, toks: Token[]) =
                 p.Type()
         let req = ResizeArray<Expr>()
         let ens = ResizeArray<Expr>()
+        let props = ResizeArray<Expr>()
         let mutable loose = None
         let mutable dec = None
         let mutable runBy = None
@@ -683,6 +684,8 @@ type private Parser(file: string, toks: Token[]) =
             match p.Peek.Kind with
             | TkKeyword "requires" -> p.Next() |> ignore; req.Add(p.Expr())
             | TkKeyword "ensures" -> p.Next() |> ignore; ens.Add(p.Expr())
+            // a word, not a keyword: a program may name a variable `property`
+            | TkIdent "property" -> p.Next() |> ignore; props.Add(p.Expr())
             | TkKeyword "loose" ->
                 let s = p.Next().Span
                 if isLemma then p.Fail(s, "a lemma has no result, so no 'loose' clause")
@@ -706,13 +709,14 @@ type private Parser(file: string, toks: Token[]) =
         if p.IsSym ";" then
             p.Fail(p.Peek.Span, "no ';' after a contract clause: write the next clause, or the body '{', directly")
         if not (p.IsSym "{") then
-            p.FailHere "a contract clause ('requires', 'ensures', 'loose', 'decreases') or the body '{'"
+            p.FailHere "a contract clause ('requires', 'ensures', 'property', 'loose', 'decreases') or the body '{'"
         let items = p.Block()
         { Name = name
           Params = List.ofSeq ps
           Ret = ret
           Requires = List.ofSeq req
           Ensures = List.ofSeq ens
+          Properties = List.ofSeq props
           Loose = loose
           Decreases = dec
           Body = (if isLemma then StmtBody items else classify items)

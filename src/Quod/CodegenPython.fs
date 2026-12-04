@@ -185,11 +185,14 @@ let private pyString (scalars: int list) =
 
 /// The implementation of a Quod function: what Quod code calls. The public `def` only
 /// normalizes its arguments, once, then calls it.
-/// A call in Quod code: the implementation in this module, the public function of another one,
-/// through a name no parameter or local can shadow.
+/// A call in Quod code: the implementation, in this module or in another one, through a name no
+/// parameter or local can shadow. The caller is proved, so the arguments need no check: the public
+/// function would check them again at each call (a scan of each string for lone surrogates, which
+/// made a lexer quadratic). The capabilities are written in Python by hand, and called by their name.
 let private implName (f: string) =
     match Quod.Modules.split f with
-    | Some m, g -> "_quod_m_" + m + "." + pyName g
+    | Some m, g when Set.contains m (set [ "console"; "files"; "clock"; "rand"; "net" ]) -> "_quod_m_" + m + "." + pyName g
+    | Some m, g -> "_quod_m_" + m + "._quod_f_" + g
     | None, _ -> "_quod_f_" + f
 
 /// The Python class of a case: a copy of a generic has a name of its own for each case.
@@ -476,6 +479,7 @@ type private Gen(checks: Set<string>, local: Set<string>) =
             for p in f.Params |> List.filter (fun p -> Codegen.natInList p.Ty) do
                 doc.Add("NOT CHECKED, the caller's duty: every integer of " + p.Name + " is >= 0")
         for e in f.Ensures do doc.Add("ensures " + Printer.exprText (toSyntax e))
+        for e in f.Properties do doc.Add("property " + Printer.exprText (toSyntax e))
         if not (checks.Contains f.Name) && doc.Count > 0 then doc.Add("(proved by quod)")
         elif checks.Contains f.Name then doc.Add("(NOT fully proved: contracts are checked at run time)")
         if doc.Count > 0 then

@@ -1,0 +1,325 @@
+// The lexer of Quod, written in Quod: the first piece of a compiler of Quod in Quod.
+// It turns a text into tokens, each with the positions where it starts and stops, as the
+// lexer of the compiler (src/Quod/Lexer.fs) does. On an error it stops with a `Bad` token
+// that says why, where the compiler raises an error.
+//
+// Each step is computed by `step`, a function that does not call itself; `lex_from` calls
+// itself last in every case, so it runs as a loop whatever the length of the text.
+// Friction found while writing it: see selfhost/NOTES.md.
+
+import strings
+
+enum Kind {
+  Ident(string),
+  Keyword(string),
+  Number(nat),
+  CharLit(char),
+  StringLit(string),
+  Symbol(string),
+  Bad(string),
+}
+
+struct Token {
+  kind: Kind,
+  start: nat,
+  stop: nat,
+}
+
+// --- characters ------------------------------------------------------------------------------
+
+fn is_ident_start(c: char) -> bool {
+  strings.is_letter(c) || c == '_'
+}
+
+fn is_ident_char(c: char) -> bool {
+  strings.is_letter(c) || strings.is_digit(c) || c == '_'
+}
+
+fn is_hex(c: char) -> bool {
+  strings.is_digit(c) || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F')
+}
+
+fn hex_digit(c: char) -> nat
+  requires is_hex(c)
+{
+  if strings.is_digit(c) { code(c) - code('0') }
+  else if 'a' <= c && c <= 'f' { code(c) - code('a') + 10 }
+  else { code(c) - code('A') + 10 }
+}
+
+fn keywords() -> seq<string> {
+  ["fn", "lemma", "requires", "ensures", "loose", "decreases", "invariant",
+   "let", "mut", "if", "else", "while", "assert", "return",
+   "forall", "exists", "in", "true", "false", "result",
+   "int", "nat", "bool", "seq"]
+}
+
+// Longest first: `<==>` before `<=`, `==>` before `==`, `->` before `-`, `..` before `.`.
+fn symbols() -> seq<string> {
+  ["<==>", "==>", "==", "!=", "<=", ">=", "&&", "||", "->", "=>", "..",
+   "(", ")", "{", "}", "[", "]", "<", ">", ",", ":", ";", "=",
+   "+", "-", "*", "/", "%", "!", "."]
+}
+
+fn keyword_from(w: string, k: nat) -> bool
+  requires k <= len(keywords())
+  decreases len(keywords()) - k
+{
+  if k == len(keywords()) { false } else if keywords()[k] == w { true } else { keyword_from(w, k + 1) }
+}
+
+fn is_keyword(w: string) -> bool {
+  keyword_from(w, 0)
+}
+
+// --- runs of characters ----------------------------------------------------------------------
+
+// The end of the run of identifier characters that starts at i.
+fn ident_end(s: string, i: nat) -> nat
+  requires i <= len(s)
+  ensures i <= result && result <= len(s)
+  ensures forall k in i..result: is_ident_char(s[k])
+  ensures result == len(s) || !is_ident_char(s[result])
+  decreases len(s) - i
+{
+  if i < len(s) && is_ident_char(s[i]) { ident_end(s, i + 1) } else { i }
+}
+
+fn digits_end(s: string, i: nat) -> nat
+  requires i <= len(s)
+  ensures i <= result && result <= len(s)
+  ensures forall k in i..result: strings.is_digit(s[k])
+  ensures result == len(s) || !strings.is_digit(s[result])
+  decreases len(s) - i
+{
+  if i < len(s) && strings.is_digit(s[i]) { digits_end(s, i + 1) } else { i }
+}
+
+fn hex_end(s: string, i: nat) -> nat
+  requires i <= len(s)
+  ensures i <= result && result <= len(s)
+  ensures forall k in i..result: is_hex(s[k])
+  ensures result == len(s) || !is_hex(s[result])
+  decreases len(s) - i
+{
+  if i < len(s) && is_hex(s[i]) { hex_end(s, i + 1) } else { i }
+}
+
+// The end of a comment: the next newline, or the end of the text.
+fn line_end(s: string, i: nat) -> nat
+  requires i <= len(s)
+  ensures i <= result && result <= len(s)
+  ensures forall k in i..result: s[k] != '\n'
+  ensures result == len(s) || s[result] == '\n'
+  decreases len(s) - i
+{
+  if i < len(s) && s[i] != '\n' { line_end(s, i + 1) } else { i }
+}
+
+// The value of the digits s[i..j].
+fn decimal(s: string, i: nat, j: nat) -> nat
+  requires i <= j && j <= len(s)
+  requires forall k in i..j: strings.is_digit(s[k])
+  decreases j - i
+{
+  if j == i { 0 } else { decimal(s, i, j - 1) * 10 + (code(s[j - 1]) - code('0')) }
+}
+
+fn hexadecimal(s: string, i: nat, j: nat) -> nat
+  requires i <= j && j <= len(s)
+  requires forall k in i..j: is_hex(s[k])
+  decreases j - i
+{
+  if j == i { 0 } else { hexadecimal(s, i, j - 1) * 16 + hex_digit(s[j - 1]) }
+}
+
+fn double_underscore_from(w: string, k: nat) -> bool
+  requires 1 <= k && k <= len(w)
+  decreases len(w) - k
+{
+  if k == len(w) { false } else if w[k - 1] == '_' && w[k] == '_' { true } else { double_underscore_from(w, k + 1) }
+}
+
+fn has_double_underscore(w: string) -> bool {
+  len(w) > 0 && double_underscore_from(w, 1)
+}
+
+// The index of the first symbol of the list, from k on, that occurs at i; len(symbols()) if none.
+fn symbol_from(s: string, i: nat, k: nat) -> nat
+  requires k <= len(symbols())
+  ensures k <= result && result <= len(symbols())
+  ensures forall m in k..result: !strings.occurs_at(s, symbols()[m], i)
+  ensures result == len(symbols()) || strings.occurs_at(s, symbols()[result], i)
+  decreases len(symbols()) - k
+{
+  if k == len(symbols()) { k }
+  else if strings.occurs_at(s, symbols()[k], i) { k }
+  else { symbol_from(s, i, k + 1) }
+}
+
+// --- strings and characters ------------------------------------------------------------------
+
+// One character of a literal, at i: where the next one starts and the character, or what is wrong.
+enum Piece {
+  One(nat, char),
+  Wrong(string),
+}
+
+fn simple_escape(e: char) -> bool {
+  e == 'n' || e == 't' || e == 'r' || e == '0' || e == '\\' || e == '\'' || e == '"'
+}
+
+fn escaped(e: char) -> char
+  requires simple_escape(e)
+{
+  if e == 'n' { '\n' } else if e == 't' { '\t' } else if e == 'r' { '\r' } else if e == '0' { '\0' } else { e }
+}
+
+fn is_scalar(v: nat) -> bool {
+  v <= 1114111 && !(55296 <= v && v <= 57343)
+}
+
+// `\u{1F600}`: the escape starts at i (the backslash), its digits at i + 3 and stop at j.
+fn unicode_piece(s: string, i: nat, j: nat) -> Piece
+  requires i + 3 <= j && j <= len(s)
+  requires forall k in i + 3..j: is_hex(s[k])
+  property match result { One(n, _) => i < n && n <= len(s), Wrong(_) => true }
+{
+  if j == len(s) || s[j] != '}' || j == i + 3 || j - (i + 3) > 6 {
+    Wrong("write a Unicode escape as \\u{1F600}, with 1 to 6 hexadecimal digits")
+  } else if !is_scalar(hexadecimal(s, i + 3, j)) {
+    Wrong("this escape is not a Unicode scalar value (0 to 10FFFF, without D800 to DFFF)")
+  } else {
+    One(j + 1, char_of(hexadecimal(s, i + 3, j)))
+  }
+}
+
+fn piece(s: string, i: nat) -> Piece
+  requires i < len(s)
+  property match result { One(n, _) => i < n && n <= len(s), Wrong(_) => true }
+{
+  if s[i] != '\\' { One(i + 1, s[i]) }
+  else if i + 1 == len(s) { Wrong("a '\\' at the end of the file") }
+  else if simple_escape(s[i + 1]) { One(i + 2, escaped(s[i + 1])) }
+  else if s[i + 1] == 'u' {
+    if i + 2 == len(s) || s[i + 2] != '{' { Wrong("write a Unicode escape as \\u{1F600}") }
+    else { unicode_piece(s, i, hex_end(s, i + 3)) }
+  }
+  else { Wrong("unknown escape '\\" + [s[i + 1]] + "': the escapes are \\n \\t \\r \\0 \\\\ \\' \\\" \\u{...}") }
+}
+
+// A literal read up to its closing quote: where it stops and what it holds, or what is wrong.
+enum Scan {
+  Closed(nat, string),
+  Failed(nat, string),
+}
+
+fn scan_quoted(s: string, i: nat, quote: char, acc: string) -> Scan
+  requires i <= len(s)
+  property match result { Closed(n, _) => i < n && n <= len(s), Failed(n, _) => n <= len(s) }
+  decreases len(s) - i
+{
+  if i == len(s) || s[i] == '\n' {
+    Failed(i, if quote == '"' { "this string is not closed on its line" } else { "this character is not closed on its line" })
+  } else if s[i] == quote {
+    Closed(i + 1, acc)
+  } else {
+    match piece(s, i) {
+      One(n, c) => scan_quoted(s, n, quote, acc + [c]),
+      Wrong(why) => Failed(i, why),
+    }
+  }
+}
+
+// --- one step --------------------------------------------------------------------------------
+
+// What the lexer does at a position: skips to a later one, gives a token, or stops on an error.
+enum Step {
+  Skip(nat),
+  Emit(Token),
+  Stop(Token),
+}
+
+fn word_token(s: string, i: nat, j: nat) -> Step
+  requires i < j && j <= len(s)
+  property match result { Skip(n) => i < n && n <= len(s), Emit(t) => i < t.stop && t.stop <= len(s), Stop(_) => true }
+{
+  if has_double_underscore(s[i..j]) {
+    Stop(Token(Bad("'" + s[i..j] + "': two underscores in a row are reserved for the compiler"), i, j))
+  } else if is_keyword(s[i..j]) {
+    Emit(Token(Keyword(s[i..j]), i, j))
+  } else {
+    Emit(Token(Ident(s[i..j]), i, j))
+  }
+}
+
+fn number_token(s: string, i: nat, j: nat) -> Step
+  requires i < j && j <= len(s)
+  requires forall k in i..j: strings.is_digit(s[k])
+  property match result { Skip(n) => i < n && n <= len(s), Emit(t) => i < t.stop && t.stop <= len(s), Stop(_) => true }
+{
+  if j < len(s) && is_ident_start(s[j]) {
+    Stop(Token(Bad("a number cannot be followed by a letter"), i, j))
+  } else {
+    Emit(Token(Number(decimal(s, i, j)), i, j))
+  }
+}
+
+fn literal_token(s: string, i: nat, scan: Scan) -> Step
+  requires i < len(s)
+  requires match scan { Closed(n, _) => i < n && n <= len(s), Failed(n, _) => n <= len(s) }
+  property match result { Skip(n) => i < n && n <= len(s), Emit(t) => i < t.stop && t.stop <= len(s), Stop(_) => true }
+{
+  match scan {
+    Failed(n, why) => Stop(Token(Bad(why), i, n)),
+    Closed(n, text) =>
+      if s[i] == '"' { Emit(Token(StringLit(text), i, n)) }
+      else if len(text) != 1 { Stop(Token(Bad("a character literal holds one character: use \" for a string"), i, n)) }
+      else { Emit(Token(CharLit(text[0]), i, n)) },
+  }
+}
+
+fn symbol_token(s: string, i: nat, k: nat) -> Step
+  requires i < len(s)
+  requires k <= len(symbols())
+  requires k == len(symbols()) || strings.occurs_at(s, symbols()[k], i)
+  property match result { Skip(n) => i < n && n <= len(s), Emit(t) => i < t.stop && t.stop <= len(s), Stop(_) => true }
+{
+  // no symbol is empty, but the prover does not see it in a list of 30 strings (see NOTES.md)
+  if k < len(symbols()) && len(symbols()[k]) > 0 { Emit(Token(Symbol(symbols()[k]), i, i + len(symbols()[k]))) }
+  else if s[i] == '|' { Stop(Token(Bad("unexpected character '|' (the length of a sequence is written len(s), not |s|)"), i, i + 1)) }
+  else { Stop(Token(Bad("unexpected character '" + [s[i]] + "'"), i, i + 1)) }
+}
+
+fn step(s: string, i: nat) -> Step
+  requires i < len(s)
+  // each step moves forward: what makes `lex_from` end
+  property match result { Skip(n) => i < n && n <= len(s), Emit(t) => i < t.stop && t.stop <= len(s), Stop(_) => true }
+{
+  if strings.is_space(s[i]) { Skip(i + 1) }
+  else if s[i] == '/' && i + 1 < len(s) && s[i + 1] == '/' { Skip(if line_end(s, i) > i { line_end(s, i) } else { i + 1 }) }
+  else if strings.is_digit(s[i]) { number_token(s, i, digits_end(s, i)) }
+  else if s[i] == '\'' || s[i] == '"' { literal_token(s, i, scan_quoted(s, i + 1, s[i], "")) }
+  else if is_ident_start(s[i]) { word_token(s, i, ident_end(s, i)) }
+  else { symbol_token(s, i, symbol_from(s, i, 0)) }
+}
+
+// --- the lexer -------------------------------------------------------------------------------
+
+fn lex_from(s: string, i: nat, acc: seq<Token>) -> seq<Token>
+  requires i <= len(s)
+  decreases len(s) - i
+{
+  if i == len(s) { acc }
+  else {
+    match step(s, i) {
+      Skip(n) => lex_from(s, n, acc),
+      Emit(t) => lex_from(s, t.stop, acc + [t]),
+      Stop(t) => acc + [t],
+    }
+  }
+}
+
+fn lex(s: string) -> seq<Token> {
+  lex_from(s, 0, [])
+}

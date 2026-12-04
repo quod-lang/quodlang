@@ -181,3 +181,33 @@ let ``a map contract that fixes the result is determined`` () =
     let ds = (Quod.Vcgen.verify "test.quod" typed z3 0).Diagnostics
     Assert.True(ds |> List.forall (fun d -> d.Severity <> Quod.Diagnostics.Severity.Error), String.concat " | " (ds |> List.map Quod.Diagnostics.toText))
     Assert.True(ds |> List.forall (fun d -> d.Kind <> "completeness"))
+
+// --- property (0.15.1): a fact about the definition of an expression function -------------------
+
+let private skip =
+    "fn skip(s: seq<int>, i: nat) -> nat\n  requires i <= len(s)\n  property i <= result && result <= len(s)\n  decreases len(s) - i\n{\n  if i < len(s) && s[i] == 0 { skip(s, i + 1) } else { i }\n}\n\n"
+
+[<Fact>]
+let ``a property is proved, callers know it, and the completeness check leaves it alone`` () =
+    // `count` terminates only because callers know where `skip` stops: an ensures saying so would be underspecified
+    let src =
+        skip
+        + "fn count(s: seq<int>, i: nat) -> nat\n  requires i <= len(s)\n  decreases len(s) - i\n{\n"
+        + "  if i == len(s) { 0 } else if skip(s, i) > i { 1 + count(s, skip(s, i)) } else { count(s, i + 1) }\n}\n"
+    assertProved src
+    Assert.True(verifyAll src |> List.forall (fun d -> d.Kind <> "completeness"))
+    // the same fact as an ensures is a contract, and one that does not determine the result
+    assertUnderspecified (skip.Replace("property", "ensures")) |> ignore
+
+[<Fact>]
+let ``a false property is refuted, and only an expression function has properties`` () =
+    assertRefuted "property #1" "fn f(x: int) -> int\n  property result > x\n{\n  x\n}\n" |> ignore
+    let typeErrors (src: string) =
+        let _, errs = Quod.Typecheck.check "test.quod" (Quod.Parser.parseProgram "test.quod" src)
+        errs |> List.map (fun d -> d.Message) |> String.concat " | "
+    Assert.Contains("a function with statements is known by its contract only", typeErrors "fn g(x: int) -> int\n  property result > x\n{\n  return x + 1;\n}\n")
+    Assert.Contains("a lemma states what it proves with 'ensures'", typeErrors "lemma l(x: int)\n  property x == x\n{\n}\n")
+    // a word, not a keyword: a variable may still be called `property`
+    assertProved "fn h(property: int) -> int\n  ensures result == property + 1\n{\n  property + 1\n}\n"
+    let printed = Quod.Printer.programText (Quod.Parser.parseProgram "test.quod" skip)
+    Assert.Contains("  property i <= result && result <= len(s)\n", printed)

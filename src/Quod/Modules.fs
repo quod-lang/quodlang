@@ -195,6 +195,7 @@ let load (file: string) (src: string) : Result<Loaded, Diagnostic list> =
                         Ret = ty f.Ret
                         Requires = List.map e f.Requires
                         Ensures = List.map e f.Ensures
+                        Properties = List.map e f.Properties
                         Loose = f.Loose |> Option.map (fun l -> { l with Relation = e l.Relation })
                         Decreases = Option.map e f.Decreases
                         Body =

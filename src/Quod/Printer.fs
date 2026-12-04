@@ -156,6 +156,8 @@ let fnText (f: FnDecl) =
         sb.Append("  requires ").Append(exprText r).Append("\n") |> ignore
     for e in f.Ensures do
         sb.Append("  ensures ").Append(exprText e).Append("\n") |> ignore
+    for e in f.Properties do
+        sb.Append("  property ").Append(exprText e).Append("\n") |> ignore
     match f.Loose with
     | Some l -> sb.Append("  loose (").Append(l.Left).Append(", ").Append(l.Right).Append(") => ").Append(exprText l.Relation).Append("\n") |> ignore
     | None -> ()

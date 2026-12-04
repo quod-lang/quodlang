@@ -1085,6 +1085,16 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
                 { Name = p.Name; Ty = t; Span = p.Span })
         let req = f.Requires |> List.map (fun r -> c.Spec(r, f.Name, None, "a 'requires' clause"))
         let ens = f.Ensures |> List.map (fun e -> c.Spec(e, f.Name, (if f.IsLemma then None else Some ret), "an 'ensures' clause"))
+        let props = f.Properties |> List.map (fun e -> c.Spec(e, f.Name, (if f.IsLemma then None else Some ret), "a 'property' clause"))
+        // a property is a fact about a definition: a function with statements, or a lemma, has none,
+        // and is known by its contract only
+        match f.Body, f.Properties with
+        | _, [] -> ()
+        | ExprBody _, _ when not f.IsLemma -> ()
+        | _ ->
+            c.Error(f.Span, f.Name,
+                    "'property' states a fact about the definition of an expression function, which callers know with it; "
+                    + (if f.IsLemma then "a lemma states what it proves with 'ensures'" else "a function with statements is known by its contract only: write it as an 'ensures'"))
         let loose =
             f.Loose |> Option.map (fun l ->
                 c.Push()
@@ -1113,7 +1123,7 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
                     c.Error(f.Span, f.Name, "not every path returns a value: end the body with 'return' (a loop alone does not count, it may run zero times)")
                 TStmtBody ts, false
         c.Pop()
-        { Name = f.Name; Params = ps; Ret = ret; Requires = req; Ensures = ens; Loose = loose
+        { Name = f.Name; Params = ps; Ret = ret; Requires = req; Ensures = ens; Properties = props; Loose = loose
           Decreases = dec; Body = body; IsExprFn = isExpr; IsRecursive = recursive
           Cycle = defaultArg cycle -1; IsLemma = f.IsLemma; RunBy = f.RunBy; IsPrivate = f.IsPrivate; Span = f.Span }
 

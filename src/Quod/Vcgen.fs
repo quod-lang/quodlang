@@ -666,7 +666,7 @@ let private programConstants (prog: TProgram) : bigint list =
         | SIf(c, a, b) -> expr c; List.iter stmt a; List.iter stmt b
         | SWhile(c, invs, d, b) -> expr c; List.iter expr invs; expr d; List.iter stmt b
     for f in prog.Fns do
-        f.Requires @ f.Ensures |> List.iter expr
+        f.Requires @ f.Ensures @ f.Properties |> List.iter expr
         match f.Body with
         | TExprBody e -> expr e
         | TStmtBody ss -> List.iter stmt ss
@@ -1272,7 +1272,7 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
                 { Goal = implies guards r
                   Label = "precondition of '" + name + "'" + (if reqs.Length > 1 then " (requires #" + string k + ")" else "")
                   Span = e.Span }
-        let ens = callee.Ensures |> List.map (fun x -> v.Expr(x, calleeEnv.Add("result", term), [], silent))
+        let ens = callee.Ensures @ callee.Properties |> List.map (fun x -> v.Expr(x, calleeEnv.Add("result", term), [], silent))
         let retFacts = typeFacts v.FreshQ callee.Ret term
         // The contract holds only when the arguments fit the parameter types (a nat argument
         // is >= 0) as well as the requires: f(n - 1) says nothing when n - 1 is negative.
@@ -1658,6 +1658,8 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
         let mutable s = { st with Env = st.Env.Add("result", resultTerm) }
         for (ens, k) in List.zip f.Ensures [ 1 .. f.Ensures.Length ] do
             s <- v.Prove(s, ens, "postcondition (ensures #" + string k + ")", span)
+        for (p, k) in List.zip f.Properties [ 1 .. f.Properties.Length ] do
+            s <- v.Prove(s, p, "property #" + string k, span)
 
     // --- statements ---------------------------------------------------------------------
 
@@ -1877,7 +1879,7 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
         for f in prog.Fns do
             visit f.Ret
             for p in f.Params do visit p.Ty
-            f.Requires @ f.Ensures @ Option.toList f.Decreases |> List.iter visitE
+            f.Requires @ f.Ensures @ f.Properties @ Option.toList f.Decreases |> List.iter visitE
             match f.Body with
             | TExprBody e -> visitE e
             | TStmtBody ss -> List.iter visitS ss

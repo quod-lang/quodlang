@@ -1082,6 +1082,7 @@ and private generateInner (sourceFile: string) (prog: TProgram) (whole: TProgram
             let notes =
                 [ for r in enforced -> "requires " + text r + " (checked)"
                   for e in f.Ensures -> "ensures " + text e
+                  for e in f.Properties -> "property " + text e
                   for l in Option.toList f.Loose -> "loose (" + l.Left + ", " + l.Right + ") => " + text l.Relation
                   for r in left -> "NOT CHECKED, the caller's duty, unless QUOD_CHECK_REQUIRES is defined: requires " + text r
                   if not options.CheckAllRequires then

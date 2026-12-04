@@ -129,7 +129,8 @@ let private generated (target: Target) =
 let ``python: a module per file, a private function has no public name`` () =
     let g = generated (Python false)
     Assert.Contains("import lib as _quod_m_lib", g.Code)
-    Assert.Contains("_quod_m_lib.quad(", g.Code)
+    // a proved caller calls the implementation, without checking the arguments again (0.15.1)
+    Assert.Contains("_quod_m_lib._quod_f_quad(", g.Code)
     let text = g.Imported |> List.find (fun (m, _) -> m = "lib") |> snd
     Assert.Contains("def quad(", text)
     Assert.Contains("_quod_f_twice(", text)

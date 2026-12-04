@@ -48,6 +48,7 @@ Assigning an `int` expression to a `nat` creates a proof obligation.
 fn name(p1: T1, p2: T2) -> T
   requires P          // zero or more
   ensures Q           // zero or more; `result` is the returned value
+  property F          // zero or more, expression functions only: a fact about the definition
   loose (r1, r2) => L // optional: declared freedom (pillar 5)
   decreases D         // required for recursive functions: an int, a tree (its size), or `a, b` in order
 { body }
@@ -62,6 +63,26 @@ There are two kinds of bodies, told apart by their content:
   They can be used inside contracts, and the verifier knows their definition.
 - **Statement functions**: the body contains statements. They can only be called from code, and
   callers know them through their contract only (modular verification).
+
+**`property`** (since 0.15.1), on an expression function only, states a fact about its definition:
+it is proved like an `ensures`, and callers know it, but it does not have to determine the result,
+since the definition does. This is where a fact goes that a caller needs and the solver cannot see
+by itself, typically about a recursive function: where a scan stops, or that a step of a loop
+written as a recursion moves forward.
+
+```rust
+fn skip(s: seq<int>, i: nat) -> nat
+  requires i <= len(s)
+  property i <= result && result <= len(s)
+  decreases len(s) - i
+{
+  if i < len(s) && s[i] == 0 { skip(s, i + 1) } else { i }
+}
+```
+
+The same clause written `ensures` is a contract, which must determine the result: there it would
+be refused as underspecified. A function with statements, or a lemma, has no `property`: it is
+known by its contract only. `property` is a word, not a keyword: a variable may be named so.
 
 A **lemma** is a proof, not a function: it has no result, its `ensures` is what it proves, and
 its body is the proof steps. It is checked like a statement function, and **erased** from the
@@ -482,6 +503,8 @@ What a proof needs beyond the contracts is written in the code, and checked like
   and the two results), with no need to run the function. `unknown`: ⚠️ inconclusive (a warning,
   not an error).
 - An underspecified function does not compile, unless its freedom is declared with `loose`.
+- `property` clauses are not part of the contract that the check looks at: they state facts about a
+  definition, which determines the result.
 - A `loose` that declares every result acceptable is a **warning** (`loose-accepts-all`): a
   relation that holds for any two results (`loose (a, b) => true`), or one whose parts each
   concern one result only (`a < len(xs) && b < len(xs)`, which the ensures already give). Either

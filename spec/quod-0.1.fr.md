@@ -49,6 +49,7 @@ Affecter une expression `int` à un `nat` crée une obligation de preuve.
 fn nom(p1: T1, p2: T2) -> T
   requires P          // zéro ou plus
   ensures Q           // zéro ou plus ; `result` désigne la valeur renvoyée
+  property F          // zéro ou plus, fonctions-expressions seulement : un fait sur la définition
   loose (r1, r2) => L // facultatif : liberté déclarée (pilier 5)
   decreases D         // obligatoire pour les fonctions récursives : un int, un arbre (sa taille), ou `a, b` dans l'ordre
 { corps }
@@ -65,6 +66,27 @@ Deux sortes de corps, distinguées par leur contenu :
 - **Fonctions à instructions** : le corps contient des instructions. Elles ne sont appelables que
   depuis le code, et leurs appelants ne les connaissent que par leur contrat (vérification
   modulaire).
+
+**`property`** (depuis 0.15.1), sur une fonction-expression seulement, énonce un fait sur sa
+définition : il est prouvé comme un `ensures`, et les appelants le connaissent, mais il n'a pas à
+déterminer le résultat, puisque la définition le fait. C'est la place d'un fait dont un appelant a
+besoin et que le solveur ne voit pas seul, typiquement sur une fonction récursive : où s'arrête un
+parcours, ou qu'un pas d'une boucle écrite en récursion avance.
+
+```rust
+fn skip(s: seq<int>, i: nat) -> nat
+  requires i <= len(s)
+  property i <= result && result <= len(s)
+  decreases len(s) - i
+{
+  if i < len(s) && s[i] == 0 { skip(s, i + 1) } else { i }
+}
+```
+
+La même clause écrite `ensures` est un contrat, qui doit déterminer le résultat : elle serait
+refusée comme sous-spécifiée. Une fonction à instructions, ou un lemme, n'a pas de `property` : on
+ne la connaît que par son contrat. `property` est un mot, pas un mot-clé : une variable peut
+s'appeler ainsi.
 
 Un **lemme** est une preuve, pas une fonction : il n'a pas de résultat, son `ensures` est ce qu'il
 prouve, et son corps, les étapes de la preuve. Il se vérifie comme une fonction à instructions, et
@@ -455,6 +477,8 @@ Ce dont une preuve a besoin au-delà des contrats s'écrit dans le code, et se v
   les deux résultats), sans avoir à exécuter la fonction. `unknown` : ⚠️ non conclu (un
   avertissement, pas une erreur).
 - Une fonction sous-spécifiée ne compile pas, sauf liberté déclarée avec `loose`.
+- Les clauses `property` ne font pas partie du contrat que ce contrôle examine : elles énoncent des
+  faits sur une définition, qui détermine le résultat.
 - Un `loose` qui déclare tout résultat acceptable est un **avertissement** (`loose-accepts-all`) :
   une relation vraie pour deux résultats quelconques (`loose (a, b) => true`), ou dont chaque
   partie ne concerne qu'un résultat (`a < len(xs) && b < len(xs)`, que l'ensures garantit déjà).

@@ -51,7 +51,7 @@ let private callsOfFn (f: FnDecl) : string list =
         match f.Body with
         | ExprBody e -> callsIn e
         | StmtBody items -> List.collect callsInStmt items
-    List.collect callsIn f.Requires @ List.collect callsIn f.Ensures
+    List.collect callsIn f.Requires @ List.collect callsIn f.Ensures @ List.collect callsIn f.Properties
     @ (f.Loose |> Option.map (fun l -> callsIn l.Relation) |> Option.defaultValue [])
     @ List.collect callsIn (Option.toList f.Decreases) @ body
 
@@ -131,6 +131,7 @@ let private localize (m: string option) (f: FnDecl) : FnDecl =
             Ret = renameType r f.Ret
             Requires = List.map e f.Requires
             Ensures = List.map e f.Ensures
+            Properties = List.map e f.Properties
             Loose = f.Loose |> Option.map (fun l -> { l with Relation = e l.Relation })
             Decreases = Option.map e f.Decreases
             Body = (match f.Body with ExprBody x -> ExprBody(e x) | StmtBody items -> StmtBody(List.map (renameStmt r) items)) }
@@ -142,7 +143,7 @@ let private moduleOf (name: string) = fst (Modules.split name)
 /// says which are the program's: the standard library is not). Names are written as the function's own file writes them.
 let block (fns: Map<string, FnDecl>) (user: string -> bool) (f: FnDecl) : string list =
     let own = localize (moduleOf f.Name)
-    let clauses = List.collect callsIn f.Requires @ List.collect callsIn f.Ensures @ (f.Loose |> Option.map (fun l -> callsIn l.Relation) |> Option.defaultValue [])
+    let clauses = List.collect callsIn f.Requires @ List.collect callsIn f.Ensures @ List.collect callsIn f.Properties @ (f.Loose |> Option.map (fun l -> callsIn l.Relation) |> Option.defaultValue [])
     let rec close (seen: Set<string>) (todo: string list) =
         match todo with
         | [] -> seen
@@ -353,7 +354,7 @@ let private proposalOf (lockPath: string) (names: Set<string>) (sealedLines: str
             let baseName = snd (Modules.split f.Name)
             let lemma (kind: string) (pars: Param list) (requires: Expr list) (ensures: Expr list) =
                 { Name = modulePrefix + baseName + "__sealed_" + kind; Params = pars; Ret = TBool; Requires = requires; Ensures = ensures
-                  Loose = None; Decreases = None; Body = StmtBody []; IsLemma = true; RunBy = None; TypeParams = []
+                  Properties = []; Loose = None; Decreases = None; Body = StmtBody []; IsLemma = true; RunBy = None; TypeParams = []
                   IsPrivate = false; Span = f.Span }
             let requiresLemma =
                 if f.Requires.IsEmpty then None

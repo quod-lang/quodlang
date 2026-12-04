@@ -199,7 +199,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
 7. **Quod 0.7** ([publié](https://github.com/quod-lang/quodlang/releases/latest)) : les fichiers comme capacité, et les chaînes ou listes de nombres comme valeurs d'un dictionnaire en C#.
 8. **Quod 0.8 à 0.13** (fait) : l'horloge et le hasard (0.8), la version de C# (0.9), le réseau (0.10, avec les secrets gardés par l'hôte en 0.11), les contrats scellés (0.12 : `quod seal` enregistre un contrat, et un programme dont le contrat diffère est refusé avant que rien ne soit prouvé), les propositions (0.13 : un agent écrit un contrat plus fort à la place d'un contrat scellé, `quod check` prouve qu'il le raffine, une personne l'accepte avec `quod seal --accept`).
 9. **Quod 0.14** (fait) : les types récursifs (arbres, listes, une expression et une instruction qui se contiennent l'une l'autre), avec `decreases t` sur un arbre et les mesures en plusieurs parties, `decreases a, b` : ce dont un compilateur écrit en Quod a besoin d'abord.
-   **Quod 0.15** (fait) : `match` en instruction, dont les cas sont des blocs : une preuve par induction sur un arbre s'appelle sur les parties que chaque cas nomme. Ensuite, vers ce compilateur : un lexer de Quod écrit en Quod.
+   **Quod 0.15** (fait) : `match` en instruction, dont les cas sont des blocs : une preuve par induction sur un arbre s'appelle sur les parties que chaque cas nomme.
+   **Quod 0.15.1** : le lexer de Quod, écrit en Quod et vérifié ([selfhost/lexer.quod](selfhost/lexer.quod)), donne les mêmes tokens que celui du compilateur sur tous les fichiers `.quod` du dépôt ; `property` énonce un fait sur la définition d'une fonction-expression. Ensuite : le parser de Quod en Quod.
 10. **Plus tard** : une génération C, vers le code natif et WASM. **Quod 2.0 sera écrit en
    Quod.**
 
