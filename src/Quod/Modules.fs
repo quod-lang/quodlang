@@ -77,6 +77,7 @@ let rec private stmt (rename: Span -> string -> string) (ty: TypeExpr -> TypeExp
         | Return x -> Return(e x)
         | FinalExpr x -> FinalExpr(e x)
         | Use(f, args) -> Use(rename s.Span f, List.map e args)
+        | MatchStmt(x, arms) -> MatchStmt(e x, arms |> List.map (fun a -> { a with ArmBody = block a.ArmBody }))
     { s with Kind = kind }
 
 /// Read the file and everything it imports, and flatten them. A syntax error anywhere, an import

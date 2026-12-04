@@ -33,6 +33,8 @@ let rec private alwaysReturns (stmts: TStmt list) : bool =
     stmts |> List.exists (fun s ->
         match s.Kind with
         | SReturn _ -> true
+        // a `match` statement of a single case is `if true { ... }`
+        | SIf({ Kind = EBool true }, t, _) -> alwaysReturns t
         | SIf(_, t, e) -> alwaysReturns t && alwaysReturns e
         | _ -> false)
 
@@ -80,6 +82,7 @@ let rec private substStmt (env: Map<string, TypeExpr>) (s: Stmt) : Stmt =
         | Let(m, n, t, v) -> Let(m, n, Option.map (substType env) t, v)
         | IfStmt(c, a, b) -> IfStmt(c, block a, Option.map block b)
         | While(c, i, d, b) -> While(c, i, d, block b)
+        | MatchStmt(x, arms) -> MatchStmt(x, arms |> List.map (fun a -> { a with ArmBody = block a.ArmBody }))
         | other -> other
     { s with Kind = kind }
 
@@ -106,6 +109,8 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
     let scopes = Stack<Dictionary<string, Binding>>()
     /// Lemma calls seen so far in the current function (to name their bindings).
     let mutable lemmaCalls = 0
+    /// The values matched by `match` statements, each in a local of its own (`match__1`).
+    let mutable matchTemps = 0
 
     member _.Errors = List.ofSeq errors
 
@@ -916,7 +921,8 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
         items
         |> List.mapi (fun idx (s: Stmt) ->
             let last = tail && idx = n - 1
-            let mk k : TStmt = { Kind = k; Span = s.Span }
+            // a statement of the syntax is one typed statement, or a few (a `match` statement)
+            let mk k : TStmt list = [ { Kind = k; Span = s.Span } ]
             match s.Kind with
             | Let(isMut, name, ty, value) ->
                 let declared = ty |> Option.map (fun t -> c.KeyAt s.Span; c.Ty t)
@@ -990,7 +996,80 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
             | FinalExpr e ->
                 if not last then
                     c.Error(s.Span, f.Name, "a value can only end the function body (or the branches of its last 'if'); use 'return' here")
-                mk (SReturn(c.Coerce(c.Expr(e, code, Some ret), ret, f.Name, "the returned value"))))
+                mk (SReturn(c.Coerce(c.Expr(e, code, Some ret), ret, f.Name, "the returned value")))
+            | MatchStmt(scrutinee, arms) -> c.MatchStatement(s, scrutinee, arms, f, ret, last))
+        |> List.concat
+
+    /// A `match` statement is a chain of `if`s that test the case, each case starting with a `let` for each field it
+    /// names: the prover, the evaluator and the generated code see nothing new. The value matched is computed once.
+    member c.MatchStatement(s: Stmt, scrutinee: Expr, arms: StmtArm list, f: FnDecl, ret: Ty, last: bool) : TStmt list =
+        let code = { InSpec = false; ResultTy = None; FnName = f.Name }
+        let at (k: TStmtKind) : TStmt = { Kind = k; Span = s.Span }
+        let ts = c.Expr(scrutinee, code, None)
+        match ts.Ty with
+        | TyData d ->
+            let subject, prefix =
+                match ts.Kind with
+                | EVar _ -> ts, []
+                | _ ->
+                    matchTemps <- matchTemps + 1
+                    let name = "match__" + string matchTemps
+                    { Kind = EVar name; Ty = ts.Ty; Span = ts.Span }, [ at (SLet(false, name, ts.Ty, ts)) ]
+            let typedArm (k: int) (binders: string list) (body: Stmt list) =
+                let case = d.DataCases.[k]
+                c.Push()
+                let lets =
+                    [ for i, (n: string) in List.indexed binders do
+                          if n <> "_" then
+                              let ft = snd case.Fields.[i]
+                              c.Declare(n, { Ty = ft; IsMutable = false; What = "pattern variable" }, s.Span, f.Name)
+                              yield at (SLet(false, n, ft, { Kind = EField(subject, k, i); Ty = ft; Span = s.Span })) ]
+                let tb = c.Stmts(body, f, ret, last)
+                c.Pop()
+                lets @ tb
+            let isCase (k: int) : TExpr =
+                let tests = [ for j, case in List.indexed d.DataCases -> j, case.Fields |> List.map (fun _ -> "_"), { Kind = EBool(j = k); Ty = TyBool; Span = s.Span } ]
+                { Kind = EMatch(subject, tests); Ty = TyBool; Span = s.Span }
+            let seen = HashSet<int>()
+            let mutable others = false
+            // (the case tested, or None for `_`; the typed block)
+            let typed =
+                [ for arm in arms do
+                      match arm.ArmCase with
+                      | None ->
+                          if others then c.Error(arm.ArmAt, f.Name, "'_' can appear once in a 'match'")
+                          others <- true
+                          yield None, (c.Push(); let b = c.Stmts(arm.ArmBody, f, ret, last) in c.Pop(); b)
+                      | Some name ->
+                          if others then c.Error(arm.ArmAt, f.Name, "'_' comes last: it covers every case not named before it")
+                          match d.DataCases |> List.tryFindIndex (fun x -> x.CaseName = name || shortName x.CaseName = name) with
+                          | None -> c.Error(arm.ArmAt, f.Name, "'" + d.DataName + "' has no case '" + name + "'")
+                          | Some k when seen.Contains k -> c.Error(arm.ArmAt, f.Name, "the case '" + name + "' appears twice in this 'match'")
+                          | Some k ->
+                              seen.Add k |> ignore
+                              let case = d.DataCases.[k]
+                              if arm.ArmBinders.Length <> case.Fields.Length then
+                                  c.Error(arm.ArmAt, f.Name, "the case '" + name + "' has " + string case.Fields.Length + " field(s), " + string arm.ArmBinders.Length + " named")
+                              else
+                                  yield Some k, typedArm k arm.ArmBinders arm.ArmBody ]
+            let missing = d.DataCases |> List.indexed |> List.filter (fun (k, _) -> not (seen.Contains k))
+            if not others && not missing.IsEmpty then
+                c.Error(s.Span, f.Name, "this 'match' forgets the case(s) " + String.Join(", ", missing |> List.map (fun (_, x) -> "'" + x.CaseName + "'")))
+            // the last case needs no test: every other one was tested before it
+            let rec chain (items: (int option * TStmt list) list) : TStmt list =
+                match items with
+                | [] -> []
+                | [ (_, body) ] -> body
+                | (None, body) :: _ -> body
+                | (Some k, body) :: rest -> [ at (SIf(isCase k, body, chain rest)) ]
+            match typed with
+            // one case (a struct, or an enum of one case): its block, in a scope of its own
+            | [ (_, body) ] -> prefix @ [ at (SIf({ Kind = EBool true; Ty = TyBool; Span = s.Span }, body, [])) ]
+            | _ -> prefix @ chain typed
+        | TyError -> []
+        | t ->
+            c.Error(scrutinee.Span, f.Name, "'match' needs an enum, this is " + tyText t)
+            []
 
     member c.Function(f: FnDecl, cycle: int option) : TFn =
         let recursive = cycle.IsSome
@@ -1074,6 +1153,9 @@ let rec private callsStmts (acc: HashSet<string>) (ss: Stmt list) =
             List.iter (callsExpr acc) invs
             Option.iter (callsExpr acc) d
             callsStmts acc b
+        | MatchStmt(x, arms) ->
+            callsExpr acc x
+            for a in arms do callsStmts acc a.ArmBody
 
 /// Functions that belong to a call cycle (direct or mutual recursion), by Tarjan's algorithm.
 let private recursiveFns (fns: FnDecl list) : Map<string, int> =

@@ -138,7 +138,18 @@ fn decide(f: Field, threshold: i32) -> Decision
 ```
 
 - A case's fields may be named, `Accepted(value: int)`, for who reads them outside Quod; in a `match`, they are given in order. A value is built like a call, in the order of its fields: `Field("total", 80)`, `Accepted(3)`. A case without fields is its name: `ToReview`. A struct's fields are read with `f.name`; an enum's with `match`.
-- **`match` is an expression, and covers every case:** a case forgotten is a compile error that names it. `_` covers those not named before it, and comes last. A new case then falls into it silently, so prefer naming them in a contract.
+- **`match` covers every case:** a case forgotten is a compile error that names it. `_` covers those not named before it, and comes last. A new case then falls into it silently, so prefer naming them in a contract.
+- **`match` is an expression, or a statement** (since 0.15): when the cases are blocks, `match` is a statement, in a statement function or a lemma. A block may hold `let`s, assignments, calls of lemmas and `return`s, and end with the function's value when the `match` ends the body. Once the first case is a block, every case is one; a block may be empty, `Leaf => {}`. The value matched is computed once.
+
+  ```rust
+  match t {
+    Leaf => {}
+    Node(l, _, r) => {
+      mirror_sum(l);
+      mirror_sum(r);
+    }
+  }
+  ```
 - `==` compares by value.
 - **Recursive types** (since 0.14): a type may hold itself, or hold another that holds it back: `enum Tree { Leaf, Node(Tree, int, Tree) }`, `struct Rose { value: int, kids: seq<Rose> }`, an `Expr` and a `Stmt` that hold each other, a generic `enum List<T> { Nil, Cons(T, List<T>) }`. A type needs a value that ends: a case without itself, or a sequence of itself, which can be empty (`enum E { A(E) }` is refused, and says so). A generic type holds itself with the same type arguments (`Deep<seq<T>>` inside `Deep<T>` would need copies without end, and is refused).
 - **A recursion on a tree decreases the tree:** `decreases t`, where `t` is a struct or an enum, measures its size; a value that `t` holds (a field reached by `match`, an element of a sequence it holds) is smaller. A value built again (`f(Node(l, v, r))` inside `f(Node(l, v, r))`) is not.
@@ -155,7 +166,7 @@ fn decide(f: Field, threshold: i32) -> Decision
   ```
 
 - **A measure in parts**, `decreases a, b`, is compared in order, as words in a dictionary: a call decreases it if it makes `a` smaller, or keeps `a` and makes `b` smaller. A function with fewer parts counts as larger when the parts they share are equal. This walks a tree whose children are a sequence: `total(r)` decreases `r` and calls `forest(r, 0)`, which decreases `r, len(r.kids) - i` and calls `total(r.kids[i])` and `forest(r, i + 1)`. A loop has one measure.
-- **A lemma by induction on a tree** splits the cases with an `if`, and reaches the parts through expression functions (`match` is an expression, and a lemma call a statement): `if t != Leaf { mirror_sum(left(t)); mirror_sum(right(t)); }`, where `left(t)` is `match t { Leaf => Leaf, Node(l, _, _) => l }`. The facts that a type promises (a `nat` field is `>= 0`) are known one level down, and again at each level a `match` reaches.
+- **A lemma by induction on a tree** splits the cases with a `match` statement, and calls itself on the parts each case names: `match t { Leaf => {} Node(l, _, r) => { mirror_sum(l); mirror_sum(r); } }` (see `examples/trees.quod`). The facts that a type promises (a `nat` field is `>= 0`) are known one level down, and again at each level a `match` reaches.
 - **Generics:** `enum Option<T>`, `fn first<T>(xs: seq<T>) -> option.Option<T>`. Each use makes a copy for its types, which is checked and proved like any function: **a generic function is proved only for the types it is used with.** Types come from the arguments or from what is expected; if neither says, give a variable its type. There are no constraints on `T`.
 - `import option` gives `Option<T>` (`None`, `Some`) and `Result<T, E>` (`Ok`, `Err`), `is_some`, `value_or`, `is_ok`.
 - **Across modules:** `fields.Candidate`, `fields.Candidate("a", 1)`, `option.None`. In a `match`, the type is known, so a case is written by its short name: `Some(x)`.

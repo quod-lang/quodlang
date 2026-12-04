@@ -31,10 +31,17 @@ let private forMessage =
 type private Parser(file: string, toks: Token[]) =
     let mutable i = 0
     let mutable lastEnd = { Line = 1; Col = 1 }
+    let mutable lastStatement: Stmt option = None
 
     member _.Peek = toks.[i]
     member _.PeekAt(k: int) = toks.[min (i + k) (toks.Length - 1)]
     member _.LastEnd = lastEnd
+
+    /// Where the parser is, to come back to it: `match` is read as a statement only if its first case is a block.
+    member _.Mark = (i, lastEnd)
+    member _.Restore((at: int, last: Pos)) =
+        i <- at
+        lastEnd <- last
 
     member _.Next() =
         let t = toks.[i]
@@ -532,6 +539,9 @@ type private Parser(file: string, toks: Token[]) =
             p.Next() |> ignore
             p.RejectColonEquals()
             p.FailHere "'='"
+        | TkIdent "match" when (match (p.PeekAt 1).Kind with TkIdent _ | TkKeyword "result" -> true | _ -> false)
+                               && (p.MatchStatement start).IsSome ->
+            p.LastStatement
         | TkIdent name when (p.PeekAt 1).Kind = TkSymbol "=" ->
             p.Next() |> ignore
             p.Next() |> ignore
@@ -549,6 +559,57 @@ type private Parser(file: string, toks: Token[]) =
                 | _ -> p.Fail(e.Span, "this expression has no effect (Quod functions are pure); 'return' it or bind it with 'let'")
             else
                 p.MkS(FinalExpr e, start)
+
+    /// `match e { Case(a) => { ... }, _ => { ... } }`, as a statement: its cases are blocks. Read only when the first
+    /// case is one (otherwise the parser comes back, and reads a `match` expression). The statement is kept in
+    /// LastStatement.
+    member p.MatchStatement(start: Pos) : Stmt option =
+        let mark = p.Mark
+        p.Next() |> ignore
+        let scrutinee = p.Expr()
+        let head () =
+            let at = p.Peek.Span
+            let name = p.Ident "a case of the enum, or '_' for the others"
+            let binders =
+                if p.IsSym "(" then
+                    p.Next() |> ignore
+                    let names = ResizeArray<string>()
+                    while not (p.IsSym ")") do
+                        names.Add(p.Ident "a name for this field of the case, or '_'")
+                        if p.IsSym "," then p.Next() |> ignore
+                    p.Sym ")"
+                    List.ofSeq names
+                else []
+            p.Sym "=>"
+            (if name = "_" then None else Some name), binders, at
+        if not (p.IsSym "{") then
+            p.Restore mark
+            None
+        else
+            p.Next() |> ignore
+            let isBlock =
+                if p.IsSym "}" then false
+                else
+                    let _ = head ()
+                    p.IsSym "{"
+            p.Restore mark
+            if not isBlock then None
+            else
+                p.Next() |> ignore
+                let scrutinee = p.Expr()
+                p.Sym "{"
+                let arms = ResizeArray<StmtArm>()
+                while not (p.IsSym "}") do
+                    let case, binders, at = head ()
+                    if not (p.IsSym "{") then p.FailHere "a block '{ ... }': the cases of a 'match' statement are blocks"
+                    let body = p.Block()
+                    arms.Add { ArmCase = case; ArmBinders = binders; ArmBody = body; ArmAt = at }
+                    if p.IsSym "," then p.Next() |> ignore
+                p.Sym "}"
+                lastStatement <- Some(p.MkS(MatchStmt(scrutinee, List.ofSeq arms), start))
+                lastStatement
+
+    member _.LastStatement : Stmt = lastStatement.Value
 
     member p.IfStatement() : Stmt =
         let start = p.Peek.Span.Start

@@ -191,7 +191,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
 6. **Quod 0.6** ([released](https://github.com/quod-lang/quodlang/releases/latest)): capabilities, first the console (no ambient authority: a function writes and reads only through a `Console` it receives, used once), `quod run`, and proofs about long strings that no longer time out.
 7. **Quod 0.7** ([released](https://github.com/quod-lang/quodlang/releases/latest)): files as a capability, and strings or lists of numbers as the values of a map in C#.
 8. **Quod 0.8 to 0.13** (done): the clock and random numbers (0.8), the C# version (0.9), the network (0.10, with secrets kept by the host in 0.11), sealed contracts (0.12: `quod seal` records a contract, and a program whose contract differs is refused before anything is proved), proposals (0.13: an agent writes a stronger contract in place of a sealed one, `quod check` proves that it refines it, a person accepts it with `quod seal --accept`).
-9. **Quod 0.14** (done): recursive types (trees, lists, an expression and a statement that hold each other), with `decreases t` on a tree and measures in parts, `decreases a, b`: what a compiler written in Quod needs first. Next, towards that compiler: `match` as a statement, then a lexer of Quod written in Quod.
+9. **Quod 0.14** (done): recursive types (trees, lists, an expression and a statement that hold each other), with `decreases t` on a tree and measures in parts, `decreases a, b`: what a compiler written in Quod needs first.
+   **Quod 0.15** (done): `match` as a statement, whose cases are blocks: a proof by induction on a tree calls itself on the parts each case names. Next, towards that compiler: a lexer of Quod written in Quod.
 10. **Later**: a C backend, towards native code and WASM. **Quod 2.0 will be written in Quod.**
 
 Development happens in the open. If you write Dafny, or let agents write code you need to trust,

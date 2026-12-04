@@ -89,6 +89,11 @@ and StmtKind =
     | FinalExpr of Expr
     /// `name(args);`: a lemma call, a proof step with no value (erased from the generated code)
     | Use of name: string * args: Expr list
+    /// `match e { Case(a, _) => { ... } _ => { ... } }`: a `match` whose cases are blocks (since 0.15)
+    | MatchStmt of scrutinee: Expr * arms: StmtArm list
+
+/// A case of a `match` statement: like a `MatchArm`, with a block.
+and StmtArm = { ArmCase: string option; ArmBinders: string list; ArmBody: Stmt list; ArmAt: Span }
 
 /// A body that is a single expression makes an *expression function*, usable in contracts.
 /// Anything else is a *statement function*, known to its callers by its contract only.

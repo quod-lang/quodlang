@@ -553,3 +553,22 @@ let ``a type that holds itself is a C# class that holds itself, equal by value``
     Assert.Equal("5050", got.["demo"])
     Assert.Equal("10", got.["rose"])
     Assert.Equal("true", got.["same"])
+
+// --- the match statement (0.15) ----------------------------------------------------------------
+
+[<Fact>]
+let ``a match statement is a chain of ifs in C#, and runs`` () =
+    let src =
+        "enum Tree { Leaf, Node(Tree, int, Tree) }\n"
+        + "fn build(n: nat) -> Tree decreases n { if n == 0 { Leaf } else { Node(build(n - 1), n, Leaf) } }\n"
+        + "fn largest(t: Tree) -> int decreases t {\n  match t {\n    Leaf => {\n      0\n    }\n    Node(l, v, r) => {\n      let a = largest(l);\n      let b = largest(r);\n      let m = if a > b { a } else { b };\n      if v > m { v } else { m }\n    }\n  }\n}\n"
+        + "fn root_or(t: Tree, d: int) -> int ensures result == (match t { Leaf => d, Node(_, v, _) => v }) {\n  match t {\n    Node(_, v, _) => {\n      return v;\n    }\n    _ => {\n      return d;\n    }\n  }\n}\n"
+        + "fn demo() -> int { largest(build(20)) * 100 + root_or(build(3), 7) * 10 + root_or(Leaf, 7) }\n"
+    let got = buildAndRun "net10.0" [ generated 0 src Set.empty false ] [ "        Case(\"demo\", () => T0.P.Demo());" ]
+    Assert.Equal("2037", got.["demo"])
+
+[<Fact>]
+let ``a match statement of a single case returns from its block in C#`` () =
+    let src = "enum Box { B(int) }\nfn get(b: Box) -> int ensures result == (match b { B(x) => x }) {\n  match b {\n    B(x) => {\n      return x;\n    }\n  }\n}\nfn demo() -> int { get(B(42)) }\n"
+    let got = buildAndRun "net10.0" [ generated 0 src Set.empty false ] [ "        Case(\"demo\", () => T0.P.Demo());" ]
+    Assert.Equal("42", got.["demo"])

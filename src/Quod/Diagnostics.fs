@@ -8,7 +8,7 @@ open System.Text.Json
 open Quod.Syntax
 
 /// The version of quod, in --version and in the header of generated code.
-let quodVersion = "0.14.0"
+let quodVersion = "0.15.0"
 
 type Severity =
     | Error

@@ -44,6 +44,7 @@ let rec private callsInStmt (s: Stmt) : string list =
     | IfStmt(c, a, b) -> callsIn c @ List.collect callsInStmt a @ List.collect callsInStmt (defaultArg b [])
     | While(c, invs, d, body) -> callsIn c @ List.collect callsIn invs @ List.collect callsIn (Option.toList d) @ List.collect callsInStmt body
     | Use(name, args) -> name :: List.collect callsIn args
+    | MatchStmt(x, arms) -> callsIn x @ (arms |> List.collect (fun a -> List.collect callsInStmt a.ArmBody))
 
 let private callsOfFn (f: FnDecl) : string list =
     let body =
@@ -113,6 +114,7 @@ let rec private renameStmt (r: string -> string) (s: Stmt) : Stmt =
         | Return x -> Return(e x)
         | FinalExpr x -> FinalExpr(e x)
         | Use(f, args) -> Use(r f, List.map e args)
+        | MatchStmt(x, arms) -> MatchStmt(e x, arms |> List.map (fun a -> { a with ArmCase = Option.map r a.ArmCase; ArmBody = block a.ArmBody }))
     { s with Kind = kind }
 
 /// A function with every name of its module `m` written as the module's file writes it (without `m.`).

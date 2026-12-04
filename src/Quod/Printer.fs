@@ -138,6 +138,14 @@ let rec private stmts (sb: StringBuilder) (indent: string) (items: Stmt list) =
         | Return e -> sb.Append("return ").Append(exprText e).Append(";\n") |> ignore
         | FinalExpr e -> sb.Append(exprText e).Append("\n") |> ignore
         | Use(n, args) -> sb.Append(n).Append("(").Append(args |> List.map exprText |> String.concat ", ").Append(");\n") |> ignore
+        | MatchStmt(e, arms) ->
+            sb.Append("match ").Append(exprText e).Append(" {\n") |> ignore
+            for a in arms do
+                sb.Append(indent).Append("  ").Append(match a.ArmCase with Some c -> c | None -> "_")
+                  .Append(if a.ArmBinders.IsEmpty then "" else "(" + String.Join(", ", a.ArmBinders) + ")").Append(" => {\n") |> ignore
+                stmts sb (indent + "    ") a.ArmBody
+                sb.Append(indent).Append("  }\n") |> ignore
+            sb.Append(indent).Append("}\n") |> ignore
 
 let fnText (f: FnDecl) =
     let sb = StringBuilder()

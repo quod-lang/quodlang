@@ -141,12 +141,23 @@ fn decide(f: Field, threshold: i32) -> Decision
 ```
 
 - Les champs d'un cas peuvent être nommés, `Accepted(value: int)`, pour qui les lit hors de Quod ; dans un `match`, ils se donnent dans l'ordre. Une valeur se construit comme un appel, dans l'ordre de ses champs : `Field("total", 80)`, `Accepted(3)`. Un cas sans champ est son nom : `ToReview`. Les champs d'un `struct` se lisent avec `f.name`, ceux d'un `enum` avec `match`.
-- **`match` est une expression, et couvre tous les cas :** un cas oublié est une erreur de compilation qui le nomme. `_` couvre ceux qui ne sont pas nommés avant lui, et vient en dernier. Un nouveau cas y tombe alors sans bruit : dans un contrat, nommez-les plutôt.
+- **`match` couvre tous les cas :** un cas oublié est une erreur de compilation qui le nomme. `_` couvre ceux qui ne sont pas nommés avant lui, et vient en dernier. Un nouveau cas y tombe alors sans bruit : dans un contrat, nommez-les plutôt.
+- **`match` est une expression, ou une instruction** (depuis 0.15) : quand les cas sont des blocs, `match` est une instruction, dans une fonction à instructions ou un lemme. Un bloc peut contenir des `let`, des affectations, des appels de lemmes et des `return`, et finir par la valeur de la fonction quand le `match` termine le corps. Dès que le premier cas est un bloc, tous le sont ; un bloc peut être vide, `Leaf => {}`. La valeur filtrée est calculée une fois.
+
+  ```rust
+  match t {
+    Leaf => {}
+    Node(l, _, r) => {
+      mirror_sum(l);
+      mirror_sum(r);
+    }
+  }
+  ```
 - `==` compare par valeur.
 - **Types récursifs** (depuis la 0.14) : un type peut se contenir, ou contenir un autre type qui le contient en retour : `enum Tree { Leaf, Node(Tree, int, Tree) }`, `struct Rose { value: int, kids: seq<Rose> }`, un `Expr` et un `Stmt` qui se contiennent l'un l'autre, un générique `enum List<T> { Nil, Cons(T, List<T>) }`. Un type doit avoir une valeur qui se termine : un cas sans lui-même, ou une séquence de lui-même, qui peut être vide (`enum E { A(E) }` est refusé, et le message le dit). Un générique se contient avec les mêmes arguments de type (`Deep<seq<T>>` dans `Deep<T>` demanderait des copies sans fin, et est refusé).
 - **Une récursion sur un arbre fait décroître l'arbre :** `decreases t`, où `t` est une struct ou un enum, mesure sa taille ; une valeur que `t` contient (un champ atteint par `match`, un élément d'une séquence qu'il contient) est plus petite. Une valeur reconstruite (`f(Node(l, v, r))` dans `f(Node(l, v, r))`) ne l'est pas.
 - **Une mesure en plusieurs parties**, `decreases a, b`, se compare dans l'ordre, comme les mots d'un dictionnaire : un appel la fait décroître s'il rend `a` plus petit, ou garde `a` et rend `b` plus petit. Une fonction qui a moins de parties compte comme plus grande quand les parties communes sont égales. C'est ainsi qu'on parcourt un arbre dont les enfants sont une séquence : `total(r)` décroît sur `r` et appelle `forest(r, 0)`, qui décroît sur `r, len(r.kids) - i` et appelle `total(r.kids[i])` et `forest(r, i + 1)`. Une boucle a une seule mesure.
-- **Un lemme par induction sur un arbre** sépare les cas avec un `if`, et atteint les parties par des fonctions expression (`match` est une expression, et un appel de lemme une instruction) : `if t != Leaf { mirror_sum(left(t)); mirror_sum(right(t)); }`, où `left(t)` vaut `match t { Leaf => Leaf, Node(l, _, _) => l }`. Ce qu'un type promet (un champ `nat` est `>= 0`) est connu un niveau plus bas, et de nouveau à chaque niveau qu'un `match` atteint.
+- **Un lemme par induction sur un arbre** sépare les cas avec une instruction `match`, et s'appelle sur les parties que chaque cas nomme : `match t { Leaf => {} Node(l, _, r) => { mirror_sum(l); mirror_sum(r); } }` (voir `examples/trees.quod`). Ce qu'un type promet (un champ `nat` est `>= 0`) est connu un niveau plus bas, et de nouveau à chaque niveau qu'un `match` atteint.
 - **Génériques :** `enum Option<T>`, `fn first<T>(xs: seq<T>) -> option.Option<T>`. Chaque usage fait une copie pour ses types, vérifiée et prouvée comme toute fonction : **une fonction générique n'est prouvée que pour les types où elle sert.** Les types viennent des arguments ou de ce qui est attendu ; si rien ne les dit, donnez son type à une variable. `T` n'a pas de contrainte.
 - `import option` donne `Option<T>` (`None`, `Some`) et `Result<T, E>` (`Ok`, `Err`), `is_some`, `value_or`, `is_ok`.
 - **Entre modules :** `fields.Candidate`, `fields.Candidate("a", 1)`, `option.None`. Dans un `match`, le type est connu, donc un cas s'écrit par son nom court : `Some(x)`.

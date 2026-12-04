@@ -34,16 +34,17 @@ fn mirror(t: Tree) -> Tree
   }
 }
 
-fn left(t: Tree) -> Tree { match t { Leaf => Leaf, Node(l, _, _) => l } }
-fn right(t: Tree) -> Tree { match t { Leaf => Leaf, Node(_, _, r) => r } }
-
+// a proof by induction: a `match` statement splits the cases, and each case calls the lemma on the parts (0.15)
 lemma mirror_sum(t: Tree)
   decreases t
   ensures sum(mirror(t)) == sum(t)
 {
-  if t != Leaf {
-    mirror_sum(left(t));
-    mirror_sum(right(t));
+  match t {
+    Leaf => {}
+    Node(l, _, r) => {
+      mirror_sum(l);
+      mirror_sum(r);
+    }
   }
 }
 
