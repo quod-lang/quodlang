@@ -17,6 +17,8 @@ enum Kind {
   StringLit(string),
   Symbol(string),
   Bad(string),
+  // the end of the text: the lexer gives none, the parser adds one after the last token
+  End,
 }
 
 struct Token {

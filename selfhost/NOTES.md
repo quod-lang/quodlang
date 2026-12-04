@@ -1,5 +1,7 @@
 # A compiler of Quod in Quod: notes
 
+Each part is checked with `quod check`; the parser needs `--budget 1800`.
+
 ## The lexer (December 2026, Quod 0.15)
 
 `lexer.quod` is the lexer of Quod, written in Quod: about 320 lines and 35 declarations, verified
@@ -43,8 +45,61 @@ length of the text. Positions are offsets in the text; lines and columns can be 
    `code` and `char_of` (with its obligation that a `\u{...}` escape is a scalar value), enums with
    string fields, the `match` expression and statement, and measures on indices were enough.
 
+## The parser (December 2026, Quod 0.15.1)
+
+`parser.quod` is the parser of Quod, written in Quod. It has about 2,000 lines (the compiler's
+`Parser.fs` has 860), with 151 functions and 22 types. It is verified in about 4 min 30 s
+(1,382 proof obligations, the lexer's included); this is above the default time budget of a
+check, so it is checked with `--budget 1800`.
+
+**It matches the parser of the compiler.** Both trees were printed as S-expressions, with every
+span as line:col. The comparison covered four sets of inputs:
+- **The 41 `.quod` files of the repository:** the same trees, node for node and span for span.
+  The Python takes 0.32 s for all of them.
+- **12 inputs with lexing errors:** the same messages at the same positions.
+- **656 mutants of these files** (a token removed, inserted or replaced; 574 of them are errors):
+  the same result for every one.
+- **69 inputs written by hand,** one for each rare message (`var`, `for`, `:=`, a generic lemma,
+  a duplicate clause, a late `import`, a `match` statement whose case is not a block, ...): the
+  same result for every one.
+
+Together they produce 45 different messages. The lexer's tokens get an end marker,
+`lexer.End`, which the lexer itself never produces.
+
+It is written like the lexer: functions of one expression. Each function reads from a position
+and gives what it read with the next position (`Got`), or a message and an offset (`Stuck`).
+
+### What it showed
+
+1. **The recursion of a parser is mutual, and its measure has two parts.** An expression holds
+   expressions, a block holds statements that hold blocks. Each function has
+   `decreases len(ts) - i, LEVEL`. A call either moves forward, or stays at the same position
+   with a lower level (`expr` 30 > `iff` 29 > ... > `primary` 20). The measures in parts of 0.14
+   were enough for this.
+2. **Each function says that it moves forward, with a `property`.** 120 functions have
+   `property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }`. Without
+   this property, no call after a read could be proved to decrease the measure. The property
+   added in 0.15.1 for the lexer is what makes this parser possible.
+3. **The solver needs short functions.** These cases ran out of time or hit an internal limit:
+   - a long `if` chain whose branches hold nested `match`es;
+   - a function with two recursive calls that each append to a sequence;
+   - a property with a subtraction on a `nat`.
+   Each case was fixed by giving every compound branch its own function. The parser is longer for
+   this reason: `loop_clauses`, `loop_clause` and `loop_body` do the work of one F# `while`.
+   A counterexample was never what blocked; the time limit was.
+4. **Backtracking is free.** The compiler reads a `match` statement by marking its position,
+   trying, and restoring. Here, `match_probe` reads ahead and gives a `bool`. Nothing is
+   restored, since nothing changed. If the probe fails, the `match` is read as an expression,
+   which stops on the same error, if there is one.
+5. **A struct has no update syntax.** To add a clause to a function's contract, all six fields of
+   `Clauses` must be rebuilt (`with_expr`, `loose_relation`, ...). This is the main source of
+   boilerplate, and a candidate for the language.
+6. **Python renames `case`.** A field named `case` becomes `case__q` in Python, since `case` is
+   a keyword there. The renaming works; a reader of the generated objects only has to know it.
+
 ### Next
 
-- The parser. It builds a tree (recursive types since 0.14), and walks it with `match`.
-- After that, an agent trial on the same problem: can an agent write the lexer from the
-  reference alone?
+- An agent trial on the same problem: can an agent write the lexer, or a part of the parser, from
+  the reference alone?
+- The type checker. It walks the tree, so it needs the trees in this file, and maps from names to
+  types.
