@@ -178,7 +178,9 @@ Depuis la 0.3, `char` est une valeur scalaire Unicode, et `string` est `seq<char
 - Un littéral s'écrit `'a'` ou `"texte"`, avec les échappements `\n \t \r \0 \\ \' \" \u{1F600}`.
 - `len(s)` compte les valeurs scalaires : un emoji vaut 1, une lettre avec un accent combinant vaut 2. Rien n'est normalisé et rien ne dépend d'une locale : normalisez avant la frontière.
 - `char` n'est pas un entier. `'a' + 1` est une erreur de type. `code(c)` donne son numéro, et `char_of(n)` le caractère, avec l'obligation que `n` soit une valeur scalaire (0 à 10FFFF, hors D800 à DFFF). Deux `char` se comparent avec `<` par leurs valeurs scalaires.
-- `import strings` donne la bibliothèque standard, écrite en Quod et prouvée avec votre programme : `is_digit`, `is_space`, `is_letter` (ASCII), `starts_with`, `ends_with`, `occurs_at`, `find`, `trim`, `split`, `join`, `all_digits`, `is_int`, `parse_int`, `int_to_string`. Un fichier local `strings.quod` la masque, avec un avertissement.
+- `import strings` donne la bibliothèque standard, écrite en Quod et prouvée avec votre programme : `is_digit`, `is_space`, `is_letter` (ASCII), `starts_with`, `ends_with`, `occurs_at`, `find`, `trim`, `split`, `join`, `all_digits`, `is_int`, `parse_int`, `int_to_string`. Un fichier local `strings.quod` la masque, avec un avertissement. Aux bords : `all_digits("")` est vrai (aucun caractère qui ne soit pas un chiffre), donc un champ qui doit tenir un nombre demande aussi `len(s) > 0` (`is_int("")` est faux) ; `split("a;b;", ';')` vaut `["a", "b", ""]`, avec une dernière partie vide, et `split("", ';')` vaut `[""]` ; `trim` retire aussi un `
+`, donc les lignes d'un fichier écrit sous Windows, coupées à `'
+'`, se lisent une fois rognées. `quod run` calcule `split` et `join` par des boucles (leur `run_by`) : ils prennent un texte de toute longueur.
 - En Python, une chaîne est un `str` et un `char` un `str` d'un caractère. En C#, une chaîne est un `string` et un `char` un `int`, sa valeur scalaire. Les deux refusent un surrogate isolé à la frontière.
 
 - **Une longue entrée :** une fonction qui finit par s'appeler elle-même s'exécute en boucle, quelle que soit la longueur. Sinon, la profondeur d'une récursion suit son entrée. Pour ce cas, `run_by` : les contrats lisent une définition par récursion, et le code exécute une boucle prouvée égale. La boucle ne peut pas exiger plus que la fonction qu'elle exécute, ni la rappeler.
@@ -585,7 +587,7 @@ fonction reste inconnue du solveur.
   Les fonctions natives
   sont aliasées (`_quod_len`...), donc une fonction Quod nommée `len` ou `list` ne masque rien dont le
   code généré a besoin. Un nom qui est un mot-clé Python reçoit un `_` final.
-- Limite connue : la récursion est celle de Python (profondeur 1000 par défaut).
+- Limite connue : la récursion est celle de Python (profondeur 1000 par défaut). Une entrée valide peut donc donner une réponse différente selon la cible : une récursion trop profonde lève en Python vers 1000 appels, dans `quod run` à 10000 appels imbriqués, dans `quod_run` (qui vérifie chaque contrat en chemin) à 400 (le message nomme la fonction), et en C# bien plus loin. Une boucle `run_by` n'a cette limite nulle part.
 
 Backend Python, depuis la 0.1.5 : **un appelant Python ne prouve rien.** Une fonction publique vérifie ses `requires`
 sans quantificateur ni appel, et qu'un paramètre `nat` est `>= 0` (`ValueError`). Une liste de `nat` compte comme quantifiée. Les autres restent à la charge de l'appelant, et sa docstring le dit ;

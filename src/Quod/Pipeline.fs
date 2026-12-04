@@ -174,16 +174,23 @@ and private reviewSummary (r: Vcgen.VerifyResult) =
             fn + " (" + String.Join(", ", inputs |> List.map (fun (k, x) -> k + " = " + x)) + (if inputs.IsEmpty then "" else ": ")
             + value "result_a" + " or " + value "result_b" + ")"
     let loose = r.Diagnostics |> List.filter (fun d -> d.Kind = "loose" && d.Status = "declared") |> List.choose (fun d -> d.Fn) |> List.map freedom
+    // what the program relies on: a definition of the standard library is listed for the program's functions that use it,
+    // not for the library's own (the library comes with the binary, its warnings are not shown either)
     let models =
         r.Diagnostics
         |> List.filter (fun d -> d.Kind = "review")
-        |> List.map (fun d -> d.Fn.Value + " (" + d.Property.Value.Substring(ContractStyle.reviewProperty.Length) + ")")
+        |> List.choose (fun d ->
+            let users = d.Property.Value.Substring(ContractStyle.reviewProperty.Length).Split(", ") |> Array.filter (fun u -> not (Modules.isStandard u))
+            if Modules.isStandard d.Fn.Value && users.Length = 0 then None
+            elif Modules.isStandard d.Fn.Value then Some(d.Fn.Value + " (" + String.Join(", ", users) + ")")
+            else Some(d.Fn.Value + " (" + d.Property.Value.Substring(ContractStyle.reviewProperty.Length) + ")"))
     (if loose.IsEmpty then "" else "; loose: " + String.Join(", ", loose))
     + (if models.IsEmpty then "" else "; to review with the contracts: " + String.Join(", ", models))
 
 /// "; contracts: 2 by properties, 1 by a model, 1 restating the body, 1 missing" (the styles present).
 and private styleSummary (r: Vcgen.VerifyResult) =
-    let count status = r.Diagnostics |> List.filter (fun d -> d.Kind = "contract" && d.Status = status) |> List.length
+    // the program's contracts: those of the standard library are not shown, and are not counted
+    let count status = r.Diagnostics |> List.filter (fun d -> d.Kind = "contract" && d.Status = status && not (d.Fn |> Option.exists Modules.isStandard)) |> List.length
     let parts =
         [ count "properties", " by properties"; count "model", " by a model"; count "restated", " restating the body"
           count "none", " missing (no ensures)"; count "lemma-as-function", " lemma written as a function"

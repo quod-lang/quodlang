@@ -43,6 +43,10 @@ let private maxRange = BigInteger 100000
 /// overflowed the stack.
 let private maxDepth = 400
 
+/// The same limit when a verified program is run (quod run): no random inputs there, and a real input is
+/// larger, so a recursion as deep as the length of a line of text must go through.
+let private maxRunDepth = 10000
+
 /// Euclidean division, as in SMT-LIB and in the Quod semantics: the remainder is >= 0.
 let euclidDivMod (a: BigInteger) (b: BigInteger) =
     let q0 = BigInteger.Divide(a, b)
@@ -51,8 +55,8 @@ let euclidDivMod (a: BigInteger) (b: BigInteger) =
         if b.Sign > 0 then q0 - BigInteger.One, r0 + b else q0 + BigInteger.One, r0 - b
     else q0, r0
 
-/// Run `work` on a thread with a large stack (256 MB): evaluating nested calls, up to maxDepth
-/// of them, takes several big frames each, more than the 1 MB of an ordinary thread.
+/// Run `work` on a thread with a large stack (1 GB, reserved, not used): evaluating nested calls, up
+/// to the limit of a run, takes several big frames each, more than the 1 MB of an ordinary thread.
 let withBigStack (work: unit -> 'a) : 'a =
     let mutable result = Unchecked.defaultof<'a>
     let mutable error: exn = null
@@ -61,7 +65,7 @@ let withBigStack (work: unit -> 'a) : 'a =
             (fun () ->
                 try result <- work ()
                 with e -> error <- e),
-            256 * 1024 * 1024)
+            1024 * 1024 * 1024)
     thread.Start()
     thread.Join()
     if not (isNull error) then raise error
@@ -244,7 +248,17 @@ let private sendRequest (meth: string) (url: string) (headers: string list) (bod
 /// a statement function called from an expression is run too, without those checks; elsewhere
 /// (a contract evaluated on a candidate) such a call cannot be evaluated.
 type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
+    let depthLimit = if runsStatements && not checking then maxRunDepth else maxDepth
     let mutable depth = 0
+    let tooDeep (name: string) =
+        let how =
+            if depth > depthLimit then "more than " + string depthLimit + " nested calls"
+            else "the stack is full after " + string depth + " nested calls"
+        CannotEvaluate("recursion too deep: " + how + ", in '" + name + "'"
+                       + (if runsStatements && not checking then " (a recursive function as deep as its input; a loop with its own contract, called from the code, has no such limit)" else ""))
+    /// Too deep: past the limit, or near the end of the stack (a call takes more of it in some
+    /// expressions than in others: the stack must not overflow, which would stop the process).
+    let deepest () = depth > depthLimit || not (System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
     let mutable steps = 0
     /// The most statements (and, for a map or a set, the work of its operations) one run may take.
     let mutable stepLimit = 1000000
@@ -374,6 +388,8 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
                             BigInteger.Remainder(BigInteger(Array.append bytes [| 0uy |]), n)
                     VTuple [ r; VInt drawn ]
                 | _ -> raise (CannotEvaluate "rand.below: n must be positive")
+            // a program that runs uses the loop proved equal (`run_by`), as the generated code does
+            | _ when runsStatements && not checking && f.RunBy.IsSome && fns.ContainsKey f.RunBy.Value -> ev.Run(fns.[f.RunBy.Value], values)
             | TStmtBody _ when not checking && not runsStatements -> raise (CannotEvaluate("'" + name + "' is a statement function"))
             | _ when checking ->
                 // the caller's obligation: the callee's precondition
@@ -395,7 +411,7 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
             | TExprBody body ->
                 depth <- depth + 1
                 try
-                    if depth > maxDepth then raise (CannotEvaluate "recursion too deep")
+                    if deepest () then raise (tooDeep name)
                     let callEnv = List.zip (f.Params |> List.map (fun p -> p.Name)) values |> Map.ofList
                     ev.Expr(body, callEnv)
                 finally
@@ -530,10 +546,13 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
 
     /// A property checked while running: false is a broken obligation; not computable stops the run.
     member private ev.Require(e: TExpr, env: Map<string, Value>, label: string, span: Quod.Syntax.Span) =
-        match ev.Holds(e, env) with
-        | Some true -> ()
-        | Some false -> raise (Violation(label, span))
-        | None -> raise (CannotEvaluate("cannot evaluate: " + label))
+        // the label says what must hold; when it cannot be computed, the message says that nothing was decided
+        let value = try Choice1Of2(ev.Expr(e, env)) with CannotEvaluate why -> Choice2Of2 why
+        match value with
+        | Choice1Of2(VBool true) -> ()
+        | Choice1Of2(VBool false) -> raise (Violation(label, span))
+        | Choice1Of2 _ -> raise (CannotEvaluate("could not check that " + label + ": it is not a bool here"))
+        | Choice2Of2 why -> raise (CannotEvaluate("could not check that " + label + " (not decided either way): " + why))
 
     member private ev.Int(e: TExpr, env: Map<string, Value>) : BigInteger =
         match ev.Expr(e, env) with
@@ -598,7 +617,7 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
         depth <- depth + 1
         let mutable pushed = false
         try
-            if depth > maxDepth then raise (CannotEvaluate "recursion too deep")
+            if deepest () then raise (tooDeep f.Name)
             let env = List.zip (f.Params |> List.map (fun p -> p.Name)) args |> Map.ofList
             if checking then
                 let measure =

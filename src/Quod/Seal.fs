@@ -63,22 +63,96 @@ let private contractLines (f: FnDecl) : string list =
     |> Array.filter (fun l -> not (l.StartsWith "  decreases "))
     |> List.ofArray
 
+// --- names as a file writes them ------------------------------------------------------------------------------
+
+/// The names of a module, as its own file writes them: once a program is loaded, the functions, types and cases of an
+/// imported module `m` are named `m.x`, while those of the file that was checked are not. The lock holds a contract as its
+/// file writes it, so that sealing `rules.quod` alone and checking a program that imports it speak of the same text.
+let private strip (prefix: string) (name: string) = if name.StartsWith prefix then name.Substring prefix.Length else name
+
+let rec private renameType (r: string -> string) (t: TypeExpr) : TypeExpr =
+    match t with
+    | TSeq e -> TSeq(renameType r e)
+    | TMap(k, v) -> TMap(renameType r k, renameType r v)
+    | TSet e -> TSet(renameType r e)
+    | TTuple ts -> TTuple(List.map (renameType r) ts)
+    | TNamed(n, args) -> TNamed(r n, List.map (renameType r) args)
+    | other -> other
+
+let rec private renameExpr (r: string -> string) (e: Expr) : Expr =
+    let go = renameExpr r
+    let kind =
+        match e.Kind with
+        | IntLit _ | BoolLit _ | CharLit _ | StrLit _ | Var _ | Result -> e.Kind
+        | SeqLit xs -> SeqLit(List.map go xs)
+        | TupleLit xs -> TupleLit(List.map go xs)
+        | Index(a, b) -> Index(go a, go b)
+        | Slice(a, b, c) -> Slice(go a, Option.map go b, Option.map go c)
+        | Proj(a, k) -> Proj(go a, k)
+        | Field(a, n) -> Field(go a, n)
+        | Match(a, arms) -> Match(go a, arms |> List.map (fun x -> { x with Case = Option.map r x.Case; Body = go x.Body }))
+        | Call(f, args) -> Call(r f, List.map go args)
+        | Unary(op, a) -> Unary(op, go a)
+        | Binary(op, a, b) -> Binary(op, go a, go b)
+        | IfExpr(a, b, c) -> IfExpr(go a, go b, go c)
+        | Quant(q, v, a, b, c) -> Quant(q, v, go a, go b, go c)
+        | Member(a, b) -> Member(go a, go b)
+        | QuantIn(q, v, a, b) -> QuantIn(q, v, go a, go b)
+    { e with Kind = kind }
+
+let rec private renameStmt (r: string -> string) (s: Stmt) : Stmt =
+    let e = renameExpr r
+    let block = List.map (renameStmt r)
+    let kind =
+        match s.Kind with
+        | Let(m, n, t, v) -> Let(m, n, Option.map (renameType r) t, e v)
+        | Assign(n, v) -> Assign(n, e v)
+        | IfStmt(c, a, b) -> IfStmt(e c, block a, Option.map block b)
+        | While(c, invs, d, b) -> While(e c, List.map e invs, Option.map e d, block b)
+        | Assert x -> Assert(e x)
+        | Return x -> Return(e x)
+        | FinalExpr x -> FinalExpr(e x)
+        | Use(f, args) -> Use(r f, List.map e args)
+    { s with Kind = kind }
+
+/// A function with every name of its module `m` written as the module's file writes it (without `m.`).
+let private localize (m: string option) (f: FnDecl) : FnDecl =
+    match m with
+    | None -> f
+    | Some m ->
+        let r = strip (m + ".")
+        let e = renameExpr r
+        { f with
+            Name = r f.Name
+            RunBy = Option.map r f.RunBy
+            Params = f.Params |> List.map (fun p -> { p with Type = renameType r p.Type })
+            Ret = renameType r f.Ret
+            Requires = List.map e f.Requires
+            Ensures = List.map e f.Ensures
+            Loose = f.Loose |> Option.map (fun l -> { l with Relation = e l.Relation })
+            Decreases = Option.map e f.Decreases
+            Body = (match f.Body with ExprBody x -> ExprBody(e x) | StmtBody items -> StmtBody(List.map (renameStmt r) items)) }
+
+/// The module a function of the loaded program belongs to, if it is not the file that was checked.
+let private moduleOf (name: string) = fst (Modules.split name)
+
 /// The block of a function: its contract, then the definition of each function of the program that the contract uses (`user`
-/// says which are the program's: the standard library is not).
+/// says which are the program's: the standard library is not). Names are written as the function's own file writes them.
 let block (fns: Map<string, FnDecl>) (user: string -> bool) (f: FnDecl) : string list =
+    let own = localize (moduleOf f.Name)
     let clauses = List.collect callsIn f.Requires @ List.collect callsIn f.Ensures @ (f.Loose |> Option.map (fun l -> callsIn l.Relation) |> Option.defaultValue [])
     let rec close (seen: Set<string>) (todo: string list) =
         match todo with
         | [] -> seen
         | g :: rest when seen.Contains g || g = f.Name || not (fns.ContainsKey g) || not (user g) -> close seen rest
         | g :: rest -> close (seen.Add g) (callsOfFn fns.[g] @ rest)
-    let used = close Set.empty clauses |> Set.toList |> List.sort
+    let used = close Set.empty clauses |> Set.toList |> List.sortBy (fun g -> (own fns.[g]).Name)
     let definitions =
         [ for g in used do
-              let lines = (Printer.fnText fns.[g]).TrimEnd('\n').Split('\n') |> List.ofArray
+              let lines = (Printer.fnText (own fns.[g])).TrimEnd('\n').Split('\n') |> List.ofArray
               yield "  uses " + List.head lines
               for l in List.tail lines do yield "    " + l ]
-    contractLines f @ definitions
+    contractLines (own f) @ definitions
 
 // --- the lock file -------------------------------------------------------------------------------------------
 
@@ -153,7 +227,7 @@ let currentBlocks (lockPath: string) (prog: Program) (files: Map<string, string>
     [ for f in prog.Fns do
           if not f.IsLemma then
               match fileOf f.Name with
-              | Some p -> yield { File = relativeTo lockPath p; Fn = f.Name; Lines = block fns user f }, f
+              | Some p -> yield { File = relativeTo lockPath p; Fn = snd (Modules.split f.Name); Lines = block fns user f }, f
               | None -> () ]
 
 // --- the diagnostics ---------------------------------------------------------------------------------------------
@@ -259,13 +333,19 @@ let private parts (lines: string list) =
 /// The proposal a changed sealed function makes, or None when the change is not one a proposal can make: the signature,
 /// or a definition that the contract calls, changed (the old and the new contract would not speak of the same things), or
 /// the function is generic, or the sealed clauses cannot be read back.
-let private proposalOf (lockPath: string) (sealedLines: string list) (nowLines: string list) (f: FnDecl) : Proposal option =
+let private proposalOf (lockPath: string) (names: Set<string>) (sealedLines: string list) (nowLines: string list) (f: FnDecl) : Proposal option =
     let sealedContract, sealedUses = parts sealedLines
     let nowContract, nowUses = parts nowLines
     if not f.TypeParams.IsEmpty || f.IsLemma || sealedUses <> nowUses || List.tryHead sealedContract <> List.tryHead nowContract then None
     else
         try
-            let read (kind: string) = clausesOf kind sealedContract |> List.map (fun text -> text, Parser.parseExpression lockPath text)
+            // the lock writes the names of the function's own module without `m.`; the loaded program with it
+            let qualify =
+                match moduleOf f.Name with
+                | Some m -> fun (n: string) -> if not (n.Contains ".") && names.Contains(m + "." + n) then m + "." + n else n
+                | None -> id
+            let read (kind: string) =
+                clausesOf kind sealedContract |> List.map (fun text -> text, renameExpr qualify (Parser.parseExpression lockPath text))
             let oldRequires, oldEnsures = read "requires", read "ensures"
             let modulePrefix = match Modules.split f.Name with Some m, _ -> m + "." | None, _ -> ""
             let baseName = snd (Modules.split f.Name)
@@ -295,6 +375,8 @@ let examine (lockPath: string) (entries: Entry list) (prog: Program) (files: Map
     let now = currentBlocks lockPath prog files rootFile
     let filesOfProgram = now |> List.map (fun (e, _) -> e.File) |> Set.ofList |> Set.add (relativeTo lockPath rootFile)
     let fileOf (rel: string) = Path.Combine(Path.GetDirectoryName lockPath, rel)
+    let names =
+        Set.ofList ((prog.Fns |> List.map (fun f -> f.Name)) @ (prog.Types |> List.collect (fun t -> t.TypeName :: (t.TypeCases |> List.map fst))))
     let hint =
         "a sealed contract is not weakened from here: write a stronger one in its place, with the same signature and the same definitions "
         + "under it (it is then checked as a proposal), or make the code meet the contract as it is (lock: " + lockPath + ")"
@@ -309,15 +391,15 @@ let examine (lockPath: string) (entries: Entry list) (prog: Program) (files: Map
                             Reason = None; Evidence = None
                             Message = "sealed contract: '" + e.Fn + "' was sealed in " + e.File + " and is no longer there: removing a function drops its contract. " + hint }
                   | Some(c, f) when c.Lines <> e.Lines ->
-                      match proposalOf lockPath e.Lines c.Lines f with
+                      match proposalOf lockPath names e.Lines c.Lines f with
                       | Some p -> yield Choice2Of2 p
                       | None ->
                           let what = describe e.Lines c.Lines
                           yield Choice1Of2
                               { File = fileOf e.File; Span = f.Span; Kind = "contract"
-                                Status = "sealed-changed"; Severity = Error; Fn = Some e.Fn; Property = None; Counterexample = []
+                                Status = "sealed-changed"; Severity = Error; Fn = Some f.Name; Property = None; Counterexample = []
                                 Reason = None; Evidence = None
-                                Message = "sealed contract changed in '" + e.Fn + "': " + String.Join("; ", what) + ". " + hint }
+                                Message = "sealed contract changed in '" + f.Name + "': " + String.Join("; ", what) + ". " + hint }
                   | _ -> () ]
     (results |> List.choose (function Choice1Of2 d -> Some d | _ -> None)), (results |> List.choose (function Choice2Of2 p -> Some p | _ -> None))
 
@@ -389,7 +471,7 @@ let sealedState (lockPath: string) (entries: Entry list) (prog: Program) (files:
 /// The functions of the program that the lock seals.
 let sealedNames (lockPath: string) (entries: Entry list) (prog: Program) (files: Map<string, string>) (rootFile: string) : Set<string> =
     let now = currentBlocks lockPath prog files rootFile
-    entries |> List.filter (fun e -> now |> List.exists (fun (c, _) -> c.File = e.File && c.Fn = e.Fn)) |> List.map (fun e -> e.Fn) |> Set.ofList
+    now |> List.filter (fun (c, _) -> entries |> List.exists (fun e -> c.File = e.File && c.Fn = e.Fn)) |> List.map (fun (_, f) -> f.Name) |> Set.ofList
 
 /// A contract that does not determine its result, when it is sealed: the advice to add clauses or a `loose` is a
 /// proposal there, and the message says so (an agent that has not read about seals would otherwise stop, or weaken).
@@ -409,11 +491,12 @@ let seal (lockPath: string) (existing: Entry list) (prog: Program) (files: Map<s
     let now = currentBlocks lockPath prog files rootFile
     let chosen =
         now |> List.filter (fun (e, f) ->
-            if named.IsEmpty then not f.Ensures.IsEmpty && not f.IsPrivate else List.contains e.Fn named)
+            if named.IsEmpty then not f.Ensures.IsEmpty && not f.IsPrivate else List.contains e.Fn named || List.contains f.Name named)
         |> List.map fst
-    let missing = named |> List.filter (fun n -> not (now |> List.exists (fun (e, _) -> e.Fn = n)))
+    let missing = named |> List.filter (fun n -> not (now |> List.exists (fun (e, f) -> e.Fn = n || f.Name = n)))
     let key (e: Entry) = e.File, e.Fn
     let replaced = chosen |> List.map key |> Set.ofList
     let kept =
-        existing |> List.filter (fun e -> not (replaced.Contains(key e)) && not (List.contains e.Fn removed))
+        let removedKeys = now |> List.filter (fun (e, f) -> List.contains e.Fn removed || List.contains f.Name removed) |> List.map (fst >> key) |> Set.ofList
+        existing |> List.filter (fun e -> not (replaced.Contains(key e)) && not (List.contains e.Fn removed) && not (removedKeys.Contains(key e)))
     kept @ chosen, missing

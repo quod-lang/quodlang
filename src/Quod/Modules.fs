@@ -25,6 +25,12 @@ let private standard (name: string) =
         use reader = new StreamReader(stream)
         Some(reader.ReadToEnd().Replace("\r\n", "\n"))
 
+/// A function of the standard library, by its loaded name (`strings.trim`).
+let isStandard (name: string) =
+    match name.IndexOf '.' with
+    | -1 -> false
+    | k -> (standard (name.Substring(0, k))).IsSome
+
 let private error (file: string) (span: Span) (fn: string option) (message: string) : Diagnostic =
     { File = file; Span = span; Kind = "type"; Status = "error"; Severity = Error; Fn = fn
       Property = None; Counterexample = []; Reason = None; Evidence = None; Message = message }

@@ -344,7 +344,13 @@ Their contracts are the specification; `quod check` does not show warnings about
   `is_letter(c)`, `starts_with(s, p)`, `ends_with(s, p)`, `find(s, p) -> int` (the first position, or -1), `trim(s) -> string`
   (without spaces, as `is_space` says, at both ends), `join(xs, sep)`, `split(s, sep: char) -> seq<string>`,
   `is_int(s) -> bool` (an optional leading `-`, then digits: no `+`, no space), `parse_int(s) -> int` (for an `s` that `is_int`),
-  `int_to_string(n) -> string`.
+  `int_to_string(n) -> string`, `all_digits(s) -> bool`. At the edges: `all_digits("")` is true (no character that is not a
+  digit), so a field that must hold a number also needs `len(s) > 0` (`is_int("")` is false); `split("a;b;", ';')` is
+  `["a", "b", ""]`, with a last empty part, and `split("", ';')` is `[""]`; `trim` also removes a `
+`, so the lines of a
+  file written on Windows, split at `'
+'`, are read once trimmed. `quod run` computes `split` and `join` with loops (their
+  `run_by`), so they take a text of any length.
 - **`maps`**: `get_or(m, k, other) -> V`, `count_up(m, k) -> map<K, nat>`, `merge(a, b)` (for a key in both, the value of `b`). **`console`**, **`files`**, **`clock`**, **`rand`**, **`net`**: the capabilities, above.
 
 ### Modules
@@ -595,7 +601,7 @@ of time is not proved: the function's definition stays unknown to the solver.
   Quod function named `len` or `list` shadows nothing the generated code needs. A name that is a
   Python keyword gets a trailing `_`.
 - Known limit: recursion is Python recursion (default depth 1000). **A valid input can give a different answer by
-  backend:** a recursion too deep raises in Python at about 1000 calls, in the evaluator of `quod_run` at about the same depth, and in C# much further.
+  backend:** a recursion too deep raises in Python at about 1000 calls, in `quod run` at 10000 nested calls, in `quod_run` (which checks each contract on the way) at 400 (the message names the function), and in C# much further. A `run_by` loop has no such limit in any of them.
 
 ## C# backend
 

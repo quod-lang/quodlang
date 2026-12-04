@@ -249,3 +249,40 @@ let ``a sealed contract that does not determine its result says that a stronger 
             | Checked(_, r) -> Assert.DoesNotContain(errorsOf r, fun d -> d.Message.Contains "This contract is sealed")
             | other -> failwithf "%A" other
         finally File.Delete alone)
+
+[<Fact>]
+let ``a module sealed alone is not refused when a program imports it, and the lock reads the same from both`` () =
+    let main = "import rules\n\nfn safe(x: int) -> int\n  ensures result == rules.clamp(x, 0, 10)\n{\n  rules.clamp(x, 0, 10)\n}\n"
+    sealed' [ "rules.quod", rules; "main.quod", main ] "rules.quod" (fun dir ->
+        let lockPath = Path.Combine(dir, "contracts.lock")
+        let alone = File.ReadAllText lockPath
+        let path = Path.Combine(dir, "main.quod")
+        match check path main settings with
+        | Checked(_, r) ->
+            Assert.Empty(errorsOf r)
+            Assert.Equal(Some("2 sealed contract(s) unchanged (lock: " + lockPath + ")"), sealNote path main settings r.Diagnostics)
+        | other -> failwithf "%A" other
+        // sealed from the program that imports it: the entries of rules.quod are written as rules.quod writes them
+        match Quod.Modules.load path main with
+        | Ok loaded ->
+            let entries, _ = Quod.Seal.seal lockPath [] loaded.Program loaded.Files path [] []
+            let fromMain = Quod.Seal.render (entries |> List.filter (fun e -> e.File = "rules.quod"))
+            Assert.Equal(alone, fromMain)
+            Assert.DoesNotContain("rules.clamp", fromMain)
+            Assert.DoesNotContain("rules.floor_of", fromMain)
+        | Result.Error ds -> failwithf "%A" ds
+        // a definition under a sealed contract of the module changed: refused, with the names the program gives
+        File.WriteAllText(Path.Combine(dir, "rules.quod"), rules.Replace("if lo < hi { lo } else { hi }", "if lo <= hi { lo } else { hi }"))
+        refused "sealed contract changed in 'rules.lowest': the definition of `floor_of`" (check path main settings))
+
+[<Fact>]
+let ``a proposal in an imported module that was sealed alone is read with the module's names`` () =
+    let main = "import rules\n\nfn safe(x: int) -> int\n  ensures result == rules.lowest(x, 3)\n{\n  rules.lowest(x, 3)\n}\n"
+    sealed' [ "rules.quod", rules; "main.quod", main ] "rules.quod" (fun dir ->
+        File.WriteAllText(Path.Combine(dir, "rules.quod"), stronger)
+        let path = Path.Combine(dir, "main.quod")
+        match check path main settings with
+        | Checked(_, r) ->
+            Assert.Empty(errorsOf r)
+            Assert.True(r.Diagnostics |> List.exists (fun d -> d.Status = "sealed-proposal" && d.Fn = Some "rules.clamp"))
+        | other -> failwithf "%A" other)

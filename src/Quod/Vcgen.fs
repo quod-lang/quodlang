@@ -2254,9 +2254,11 @@ and verifyWith (file: string) (prog: TProgram) (z3: Session) (budgetSeconds: int
             let d = v.Completeness f
             finish ("checked the completeness of " + f.Name)
             d)
+        // the counts are the program's: the standard library is checked with it, and not counted
+        |> List.filter (fun f -> not (Modules.isStandard f.Name))
         |> List.length
     if pinned then
         for f in prog.Fns |> List.filter (fun f -> not f.IsLemma) do
             v.PinnedInputs f
-    { Diagnostics = v.Diagnostics; Proved = v.Proved; Determined = determined; WithContract = withContract.Length
+    { Diagnostics = v.Diagnostics; Proved = v.Proved; Determined = determined; WithContract = (withContract |> List.filter (fun f -> not (Modules.isStandard f.Name))).Length
       Lemmas = prog.Fns |> List.filter (fun f -> f.IsLemma) |> List.length; NotAttempted = v.NotAttempted }

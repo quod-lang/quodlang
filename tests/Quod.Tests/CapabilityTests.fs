@@ -706,3 +706,22 @@ let ``an internal limit of the solver is told as a limit, not as a crash`` () =
     Assert.Contains("internal limit", text)
     Assert.Contains("not a verdict about the program", text)
     Assert.Equal("incomplete", Quod.Vcgen.reasonText "(:reason-unknown \"incomplete\")")
+
+// --- quod run (0.13.1): a run_by loop is what runs, and a recursion too deep names its function ------
+
+[<Fact>]
+let ``a run uses the run_by loop of a function, and a recursion too deep says which function`` () =
+    let src =
+        "fn count(n: nat) -> nat\n  decreases n\n  run_by count_loop\n{\n  if n == 0 { 0 } else { 1 + count(n - 1) }\n}\n\n"
+        + "fn count_loop(n: nat) -> nat\n  ensures result == count(n)\n{\n  n\n}\n\n"
+        + "fn deep(n: nat) -> nat\n  decreases n\n{\n  if n == 0 { 0 } else { 1 + deep(n - 1) }\n}\n"
+    withMain src (fun _ outcome ->
+        match outcome with
+        | Checked(typed, _) ->
+            let fns = typed.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList
+            let run name (n: int) = Quod.Eval.withBigStack (fun () -> Quod.Eval.Evaluator(fns, false, true).Run(fns.[name], [ Quod.Eval.VInt(System.Numerics.BigInteger n) ]))
+            Assert.Equal(Quod.Eval.VInt(System.Numerics.BigInteger 50000), run "count" 50000)
+            Assert.Equal(Quod.Eval.VInt(System.Numerics.BigInteger 5000), run "deep" 5000)
+            let message = try run "deep" 20000 |> ignore; "" with Quod.Eval.CannotEvaluate m -> m
+            Assert.Contains("more than 10000 nested calls, in 'deep'", message)
+        | other -> failwithf "%A" other)
