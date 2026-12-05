@@ -1,0 +1,778 @@
+// The style of each contract, written in Quod (src/Quod/ContractStyle.fs): how its ensures define
+// the result. The completeness check makes a contract determine the result; it cannot tell how.
+// The shortest determined contract is `ensures result == <the body>`: the proof then shows little
+// more than the absence of errors. So every contract is classified, for the report and its
+// reviewers, and a restated body is a warning.
+//
+// - properties: what the result is (bounds, order, membership...), not how to compute it;
+// - model: `result == f(...)` with f a function of the program, proved to compute the same thing
+//   as the code: the model is what to review;
+// - restated: `result == e` where e is, word for word, a value the body returns;
+// - none: a statement function without ensures (a warning);
+// - lemma-as-function: a statement function that returns `true` on every path, its ensures being
+//   the facts it proves (a warning: `lemma` says the same and is erased).
+
+import option
+import strings
+import typecheck
+import typed
+
+// A diagnostic of this module: kind "contract", "type", "loose" or "review"; severity "info",
+// "warning" or "error".
+struct Note {
+  start: nat,
+  stop: nat,
+  fn_name: string,
+  kind: string,
+  status: string,
+  severity: string,
+  property: string,
+  message: string,
+}
+
+// --- expressions -------------------------------------------------------------------------------
+
+// The expressions directly inside e, in order.
+fn children(e: typed.TExpr) -> seq<typed.TExpr> {
+  match e.kind {
+    KCall(_, xs) => xs,
+    KSeq(xs) => xs,
+    KTuple(xs) => xs,
+    KCons(_, xs) => xs,
+    KCol(_, xs) => xs,
+    KField(a, _, _) => [a],
+    KMatch(a, arms) => [a] + arm_bodies(arms, 0),
+    KIndex(a, b) => [a, b],
+    KConcat(a, b) => [a, b],
+    KArith(_, a, b) => [a, b],
+    KCmp(_, a, b) => [a, b],
+    KEq(a, b) => [a, b],
+    KLogic(_, a, b) => [a, b],
+    KSlice(a, b, c) => [a] + optional(b) + optional(c),
+    KProj(a, _) => [a],
+    KLen(a) => [a],
+    KNeg(a) => [a],
+    KNot(a) => [a],
+    KToNat(a) => [a],
+    KConvert(a) => [a],
+    KIf(a, b, c) => [a, b, c],
+    KQuant(_, _, a, b, c) => [a, b, c],
+    KQuantIn(_, _, a, b) => [a, b],
+    KInt(_) => [],
+    KBool(_) => [],
+    KVar(_) => [],
+    KResult => [],
+  }
+}
+
+fn arm_bodies(arms: seq<typed.TArm>, k: nat) -> seq<typed.TExpr>
+  decreases len(arms) - k
+{
+  if k >= len(arms) { [] } else { [arms[k].body] + arm_bodies(arms, k + 1) }
+}
+
+fn optional(x: option.Option<typed.TExpr>) -> seq<typed.TExpr> {
+  match x {
+    Some(e) => [e],
+    None => [],
+  }
+}
+
+// The functions called in an expression, in order.
+fn calls(fuel: nat, e: typed.TExpr) -> seq<string>
+  decreases fuel, 0
+{
+  if fuel == 0 { [] }
+  else { (match e.kind { KCall(g, _) => [g], _ => [] }) + calls_all(fuel - 1, children(e), 0) }
+}
+
+fn calls_all(fuel: nat, xs: seq<typed.TExpr>, k: nat) -> seq<string>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] } else { calls(fuel, xs[k]) + calls_all(fuel, xs, k + 1) }
+}
+
+// Does a variable named n appear in e?
+fn reads(fuel: nat, n: string, e: typed.TExpr) -> bool
+  decreases fuel, 0
+{
+  fuel > 0 && ((match e.kind { KVar(m) => m == n, _ => false }) || reads_any(fuel - 1, n, children(e), 0))
+}
+
+fn reads_any(fuel: nat, n: string, xs: seq<typed.TExpr>, k: nat) -> bool
+  decreases fuel, 1, len(xs) - k
+{
+  k < len(xs) && (reads(fuel, n, xs[k]) || reads_any(fuel, n, xs, k + 1))
+}
+
+// The values an expression body returns: the branches of its ifs.
+fn leaves(fuel: nat, e: typed.TExpr) -> seq<typed.TExpr>
+  decreases fuel
+{
+  if fuel == 0 { [e] }
+  else {
+    match e.kind {
+      KIf(_, a, b) => leaves(fuel - 1, a) + leaves(fuel - 1, b),
+      KToNat(x) => leaves(fuel - 1, x),
+      _ => [e],
+    }
+  }
+}
+
+// The values a statement body returns.
+fn returned(fuel: nat, body: seq<typed.TStmt>, k: nat) -> seq<typed.TExpr>
+  decreases fuel, len(body) - k
+{
+  if fuel == 0 || k >= len(body) { [] }
+  else {
+    (match body[k].kind {
+      TReturn(e) => leaves(100, e),
+      TIf(_, a, b) => returned(fuel - 1, a, 0) + returned(fuel - 1, b, 0),
+      TWhile(_, _, _, b) => returned(fuel - 1, b, 0),
+      _ => [],
+    }) + returned(fuel, body, k + 1)
+  }
+}
+
+// What an ensures says the result is equal to: `result == e`, possibly under guards
+// (`c ==> result == e`) or in a conjunction.
+fn claims(fuel: nat, e: typed.TExpr) -> seq<typed.TExpr>
+  decreases fuel
+{
+  if fuel == 0 { [] }
+  else {
+    match e.kind {
+      KLogic(op, a, b) => if op == "==>" { claims(fuel - 1, b) } else if op == "&&" { claims(fuel - 1, a) + claims(fuel - 1, b) } else { [] },
+      KEq(a, b) => if is_result(a) { [b] } else if is_result(b) { [a] } else { [] },
+      _ => [],
+    }
+  }
+}
+
+fn is_result(e: typed.TExpr) -> bool {
+  match e.kind {
+    KResult => true,
+    _ => false,
+  }
+}
+
+// A literal: a number, a boolean, a string or a list or a tuple of literals.
+fn literal(fuel: nat, e: typed.TExpr) -> bool
+  decreases fuel, 0
+{
+  fuel > 0 && (match e.kind {
+    KInt(_) => true,
+    KBool(_) => true,
+    KSeq(xs) => all_literal(fuel - 1, xs, 0),
+    KTuple(xs) => all_literal(fuel - 1, xs, 0),
+    _ => false,
+  })
+}
+
+fn all_literal(fuel: nat, xs: seq<typed.TExpr>, k: nat) -> bool
+  decreases fuel, 1, len(xs) - k
+{
+  k >= len(xs) || (literal(fuel, xs[k]) && all_literal(fuel, xs, k + 1))
+}
+
+// A variable or a literal is no restatement.
+fn compound(fuel: nat, e: typed.TExpr) -> bool
+  decreases fuel
+{
+  if fuel == 0 { true }
+  else {
+    match e.kind {
+      KVar(_) => false,
+      KInt(_) => false,
+      KBool(_) => false,
+      KResult => false,
+      KToNat(x) => !literal(100, e) && compound(fuel - 1, x),
+      _ => !literal(100, e),
+    }
+  }
+}
+
+// An expression as text, whatever its positions.
+fn key(data: map<string, typed.Data>, e: typed.TExpr) -> string {
+  typecheck.etext(data, e)
+}
+
+// --- the functions used as values ----------------------------------------------------------------
+
+// The functions whose value the program uses. A call that only binds a variable which is never
+// read, or only returned by the function itself (`let ih = f(...); return ih;` in f), does not
+// count.
+fn value_uses(fs: seq<typed.TFn>, k: nat, acc: set<string>) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else {
+    match fs[k].body {
+      TExprBody(e) => value_uses(fs, k + 1, added(acc, calls(100, e), 0)),
+      TStmtBody(body) =>
+        value_uses(fs, k + 1, read_bound(fs[k], body, bound_calls(100, body, 0), 0, added(acc, stmt_calls(100, body, 0), 0))),
+    }
+  }
+}
+
+fn added(s: set<string>, xs: seq<string>, k: nat) -> set<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { s } else { added(add(s, xs[k]), xs, k + 1) }
+}
+
+fn is_lemma_binding(n: string) -> bool {
+  strings.starts_with(n, "lemma.")
+}
+
+// The calls whose value the statements use, but those that only bind a variable (judged apart).
+fn stmt_calls(fuel: nat, body: seq<typed.TStmt>, k: nat) -> seq<string>
+  decreases fuel, len(body) - k
+{
+  if fuel == 0 || k >= len(body) { [] }
+  else {
+    (match body[k].kind {
+      TLet(_, x, _, e) =>
+        match e.kind {
+          KCall(_, args) => if is_lemma_binding(x) { calls(100, e) } else { calls_all(100, args, 0) },
+          _ => calls(100, e),
+        },
+      TAssign(_, e) => calls(100, e),
+      TAssert(e) => calls(100, e),
+      TReturn(e) => calls(100, e),
+      TIf(c, a, b) => calls(100, c) + stmt_calls(fuel - 1, a, 0) + stmt_calls(fuel - 1, b, 0),
+      TWhile(c, invs, d, b) => calls(100, c) + calls_all(100, invs, 0) + calls(100, d) + stmt_calls(fuel - 1, b, 0),
+    }) + stmt_calls(fuel, body, k + 1)
+  }
+}
+
+struct Bound {
+  name: string,
+  callee: string,
+}
+
+// The calls bound by `let x = g(...)`.
+fn bound_calls(fuel: nat, body: seq<typed.TStmt>, k: nat) -> seq<Bound>
+  decreases fuel, len(body) - k
+{
+  if fuel == 0 || k >= len(body) { [] }
+  else {
+    (match body[k].kind {
+      TLet(_, x, _, e) => match e.kind { KCall(g, _) => if is_lemma_binding(x) { [] } else { [Bound(x, g)] }, _ => [] },
+      TIf(_, a, b) => bound_calls(fuel - 1, a, 0) + bound_calls(fuel - 1, b, 0),
+      TWhile(_, _, _, b) => bound_calls(fuel - 1, b, 0),
+      _ => [],
+    }) + bound_calls(fuel, body, k + 1)
+  }
+}
+
+fn read_bound(f: typed.TFn, body: seq<typed.TStmt>, bs: seq<Bound>, k: nat, acc: set<string>) -> set<string>
+  decreases len(bs) - k
+{
+  if k >= len(bs) { acc }
+  else if any_reader(100, f, bs[k], body, 0) { read_bound(f, body, bs, k + 1, add(acc, bs[k].callee)) }
+  else { read_bound(f, body, bs, k + 1, acc) }
+}
+
+fn any_reader(fuel: nat, f: typed.TFn, b: Bound, body: seq<typed.TStmt>, k: nat) -> bool
+  decreases fuel, len(body) - k
+{
+  fuel > 0 && k < len(body) && (reader(fuel, f, b, body[k]) || any_reader(fuel, f, b, body, k + 1))
+}
+
+fn reader(fuel: nat, f: typed.TFn, b: Bound, s: typed.TStmt) -> bool
+  requires fuel > 0
+  decreases fuel, 0
+{
+  match s.kind {
+    TReturn(e) => if (match e.kind { KVar(m) => m == b.name, _ => false }) && b.callee == f.name { false } else { reads(100, b.name, e) },
+    TLet(_, _, _, e) => reads(100, b.name, e),
+    TAssign(_, e) => reads(100, b.name, e),
+    TAssert(e) => reads(100, b.name, e),
+    TIf(c, x, y) => reads(100, b.name, c) || any_reader(fuel - 1, f, b, x, 0) || any_reader(fuel - 1, f, b, y, 0),
+    TWhile(c, invs, d, x) => reads(100, b.name, c) || reads_any(100, b.name, invs, 0) || reads(100, b.name, d) || any_reader(fuel - 1, f, b, x, 0),
+  }
+}
+
+// --- unfolding a model ---------------------------------------------------------------------------
+
+// An expression with its variables replaced, and the calls to g as calls to f: a model g of f,
+// unfolded once where f is, reads as the body of f when it copies it.
+fn unfold(fuel: nat, values: map<string, typed.TExpr>, g: string, f: string, e: typed.TExpr) -> typed.TExpr
+  decreases fuel, 0
+{
+  if fuel == 0 { e }
+  else {
+    e with {
+      kind: match e.kind {
+        KVar(n) => if n in values { values[n].kind } else { e.kind },
+        KInt(_) => e.kind,
+        KBool(_) => e.kind,
+        KResult => e.kind,
+        KSeq(xs) => typed.KSeq(unfold_all(fuel - 1, values, g, f, xs, 0)),
+        KTuple(xs) => typed.KTuple(unfold_all(fuel - 1, values, g, f, xs, 0)),
+        KIndex(a, b) => typed.KIndex(unfold(fuel - 1, values, g, f, a), unfold(fuel - 1, values, g, f, b)),
+        KSlice(a, b, c) => typed.KSlice(unfold(fuel - 1, values, g, f, a), unfold_opt(fuel - 1, values, g, f, b), unfold_opt(fuel - 1, values, g, f, c)),
+        KProj(a, k) => typed.KProj(unfold(fuel - 1, values, g, f, a), k),
+        KCons(k, xs) => typed.KCons(k, unfold_all(fuel - 1, values, g, f, xs, 0)),
+        KField(a, k, i) => typed.KField(unfold(fuel - 1, values, g, f, a), k, i),
+        KMatch(a, arms) => typed.KMatch(unfold(fuel - 1, values, g, f, a), unfold_arms(fuel - 1, values, g, f, arms, 0)),
+        KLen(a) => typed.KLen(unfold(fuel - 1, values, g, f, a)),
+        KConvert(a) => typed.KConvert(unfold(fuel - 1, values, g, f, a)),
+        KCall(h, xs) => typed.KCall(if h == g { f } else { h }, unfold_all(fuel - 1, values, g, f, xs, 0)),
+        KNeg(a) => typed.KNeg(unfold(fuel - 1, values, g, f, a)),
+        KNot(a) => typed.KNot(unfold(fuel - 1, values, g, f, a)),
+        KArith(o, a, b) => typed.KArith(o, unfold(fuel - 1, values, g, f, a), unfold(fuel - 1, values, g, f, b)),
+        KConcat(a, b) => typed.KConcat(unfold(fuel - 1, values, g, f, a), unfold(fuel - 1, values, g, f, b)),
+        KCmp(o, a, b) => typed.KCmp(o, unfold(fuel - 1, values, g, f, a), unfold(fuel - 1, values, g, f, b)),
+        KEq(a, b) => typed.KEq(unfold(fuel - 1, values, g, f, a), unfold(fuel - 1, values, g, f, b)),
+        KLogic(o, a, b) => typed.KLogic(o, unfold(fuel - 1, values, g, f, a), unfold(fuel - 1, values, g, f, b)),
+        KIf(a, b, c) => typed.KIf(unfold(fuel - 1, values, g, f, a), unfold(fuel - 1, values, g, f, b), unfold(fuel - 1, values, g, f, c)),
+        KQuant(q, v, lo, hi, b) => typed.KQuant(q, v, unfold(fuel - 1, values, g, f, lo), unfold(fuel - 1, values, g, f, hi), unfold(fuel - 1, values, g, f, b)),
+        KCol(op, xs) => typed.KCol(op, unfold_all(fuel - 1, values, g, f, xs, 0)),
+        KQuantIn(q, v, a, b) => typed.KQuantIn(q, v, unfold(fuel - 1, values, g, f, a), unfold(fuel - 1, values, g, f, b)),
+        KToNat(a) => typed.KToNat(unfold(fuel - 1, values, g, f, a)),
+      },
+    }
+  }
+}
+
+fn unfold_all(fuel: nat, values: map<string, typed.TExpr>, g: string, f: string, xs: seq<typed.TExpr>, k: nat) -> seq<typed.TExpr>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] } else { [unfold(fuel, values, g, f, xs[k])] + unfold_all(fuel, values, g, f, xs, k + 1) }
+}
+
+fn unfold_opt(fuel: nat, values: map<string, typed.TExpr>, g: string, f: string, x: option.Option<typed.TExpr>) -> option.Option<typed.TExpr>
+  decreases fuel, 1, 0
+{
+  match x {
+    Some(e) => option.Some(unfold(fuel, values, g, f, e)),
+    None => option.None,
+  }
+}
+
+fn unfold_arms(fuel: nat, values: map<string, typed.TExpr>, g: string, f: string, arms: seq<typed.TArm>, k: nat) -> seq<typed.TArm>
+  decreases fuel, 1, len(arms) - k
+{
+  if k >= len(arms) { [] } else { [arms[k] with { body: unfold(fuel, values, g, f, arms[k].body) }] + unfold_arms(fuel, values, g, f, arms, k + 1) }
+}
+
+// --- the style -----------------------------------------------------------------------------------
+
+// The style of a contract: "properties", "model", "restated", "none", "lemma-as-function", or ""
+// when it is not classified (a lemma, or an expression function without ensures).
+fn style_of(data: map<string, typed.Data>, fns: map<string, typed.TFn>, used: set<string>, f: typed.TFn) -> string {
+  if f.is_lemma { "" }
+  else if len(f.post) == 0 { if f.is_expr_fn { "" } else { "none" } }
+  else if !f.is_expr_fn && f.ret == typed.TBool && always_true(values_of(f), 0, f.post) && !(f.name in used) { "lemma-as-function" }
+  else if restates(data, keys_of(data, values_of(f), 0, set_of([])), all_claims(f.post, 0), 0) { "restated" }
+  else if copies(data, fns, f, keys_of(data, values_of(f), 0, set_of([])), all_claims(f.post, 0), 0) { "restated" }
+  else if models(fns, all_claims(f.post, 0), 0) { "model" }
+  else { "properties" }
+}
+
+fn values_of(f: typed.TFn) -> seq<typed.TExpr> {
+  match f.body {
+    TExprBody(e) => leaves(100, e),
+    TStmtBody(ss) => returned(100, ss, 0),
+  }
+}
+
+// Returns true on every path, or says so: `ensures result`.
+fn always_true(vs: seq<typed.TExpr>, k: nat, post: seq<typed.TExpr>) -> bool
+  decreases len(vs) - k
+{
+  if k >= len(vs) { true }
+  else if (match vs[k].kind { KBool(b) => b, _ => false }) { always_true(vs, k + 1, post) }
+  else { any_result(post, 0) }
+}
+
+fn any_result(es: seq<typed.TExpr>, k: nat) -> bool
+  decreases len(es) - k
+{
+  k < len(es) && (is_result(es[k]) || any_result(es, k + 1))
+}
+
+fn keys_of(data: map<string, typed.Data>, vs: seq<typed.TExpr>, k: nat, acc: set<string>) -> set<string>
+  decreases len(vs) - k
+{
+  if k >= len(vs) { acc } else { keys_of(data, vs, k + 1, add(acc, key(data, vs[k]))) }
+}
+
+fn all_claims(es: seq<typed.TExpr>, k: nat) -> seq<typed.TExpr>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] } else { claims(100, es[k]) + all_claims(es, k + 1) }
+}
+
+fn restates(data: map<string, typed.Data>, body_keys: set<string>, cs: seq<typed.TExpr>, k: nat) -> bool
+  decreases len(cs) - k
+{
+  k < len(cs) && ((compound(100, cs[k]) && key(data, cs[k]) in body_keys) || restates(data, body_keys, cs, k + 1))
+}
+
+// `result == copy(x)`, where `copy` is written as the body is.
+fn copies(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, body_keys: set<string>, cs: seq<typed.TExpr>, k: nat) -> bool
+  decreases len(cs) - k
+{
+  k < len(cs) && (copy_of(data, fns, f, body_keys, cs[k]) || copies(data, fns, f, body_keys, cs, k + 1))
+}
+
+fn copy_of(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, body_keys: set<string>, c: typed.TExpr) -> bool {
+  match c.kind {
+    KCall(g, args) =>
+      if g == f.name || !(g in fns) || len(fns[g].params) != len(args) { false }
+      else {
+        match fns[g].body {
+          TExprBody(body) =>
+            any_compound(leaves(100, unfold(100, bindings(fns[g].params, args, 0, map_of([])), g, f.name, body)), 0)
+            && all_keyed(data, body_keys, leaves(100, unfold(100, bindings(fns[g].params, args, 0, map_of([])), g, f.name, body)), 0),
+          TStmtBody(_) => false,
+        }
+      },
+    _ => false,
+  }
+}
+
+fn bindings(ps: seq<typed.TParam>, args: seq<typed.TExpr>, k: nat, acc: map<string, typed.TExpr>) -> map<string, typed.TExpr>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(args) { acc } else { bindings(ps, args, k + 1, put(acc, ps[k].name, args[k])) }
+}
+
+fn any_compound(xs: seq<typed.TExpr>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (compound(100, xs[k]) || any_compound(xs, k + 1))
+}
+
+fn all_keyed(data: map<string, typed.Data>, body_keys: set<string>, xs: seq<typed.TExpr>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k >= len(xs) || (key(data, xs[k]) in body_keys && all_keyed(data, body_keys, xs, k + 1))
+}
+
+fn models(fns: map<string, typed.TFn>, cs: seq<typed.TExpr>, k: nat) -> bool
+  decreases len(cs) - k
+{
+  k < len(cs) && ((match cs[k].kind { KCall(g, _) => g in fns, _ => false }) || models(fns, cs, k + 1))
+}
+
+// One note per classified function: info for properties and models, a warning for a restated
+// body, a missing contract or a lemma written as a function.
+fn diagnostics(data: map<string, typed.Data>, fs: seq<typed.TFn>) -> seq<Note> {
+  style_notes(data, by_name(fs, 0, map_of([])), value_uses(fs, 0, set_of([])), fs, 0)
+}
+
+fn by_name(fs: seq<typed.TFn>, k: nat, acc: map<string, typed.TFn>) -> map<string, typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { by_name(fs, k + 1, put(acc, fs[k].name, fs[k])) }
+}
+
+fn style_notes(data: map<string, typed.Data>, fns: map<string, typed.TFn>, used: set<string>, fs: seq<typed.TFn>, k: nat) -> seq<Note>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else if style_of(data, fns, used, fs[k]) == "" { style_notes(data, fns, used, fs, k + 1) }
+  else { [style_note(fs[k], style_of(data, fns, used, fs[k]))] + style_notes(data, fns, used, fs, k + 1) }
+}
+
+fn style_note(f: typed.TFn, style: string) -> Note {
+  Note(f.start, f.stop, f.name, "contract", style,
+       if style == "properties" || style == "model" { "info" } else { "warning" },
+       "contract style",
+       if style == "properties" { "the contract states properties of the result" }
+       else if style == "model" { "the contract defines the result by a function of the program: the proof shows that the code computes what this model computes, so the model is what to review" }
+       else if style == "restated" { "the ensures restates what the body returns: the proof shows little more than the absence of errors. State properties of the result, or define it by a simpler model (a small formula that is its own specification can stay as it is)" }
+       else if style == "none" { "no ensures: nothing is proved about the result, and callers know nothing about it (a function with statements is known by its contract only). State what the result is" }
+       else {
+         "'" + f.name + "' always returns true and states facts in its ensures: it is a lemma written as a function, so the generated code runs it at every call (a recursive one costs its depth, and can overflow the stack). Write it 'lemma "
+         + f.name + "(...)', without result type and 'ensures result', and call it as a statement, '" + f.name + "(...);': it is then erased"
+       })
+}
+
+// --- calls of a function -------------------------------------------------------------------------
+
+fn calls_in(fuel: nat, items: seq<typed.TStmt>, k: nat) -> seq<string>
+  decreases fuel, len(items) - k
+{
+  if fuel == 0 || k >= len(items) { [] }
+  else {
+    (match items[k].kind {
+      TLet(_, _, _, e) => calls(100, e),
+      TAssign(_, e) => calls(100, e),
+      TAssert(e) => calls(100, e),
+      TReturn(e) => calls(100, e),
+      TIf(c, a, b) => calls(100, c) + calls_in(fuel - 1, a, 0) + calls_in(fuel - 1, b, 0),
+      TWhile(c, invs, _, b) => calls(100, c) + calls_all(100, invs, 0) + calls_in(fuel - 1, b, 0),
+    }) + calls_in(fuel, items, k + 1)
+  }
+}
+
+// The calls of a body, the measures of its loops included.
+fn callees_in(fuel: nat, items: seq<typed.TStmt>, k: nat) -> seq<string>
+  decreases fuel, len(items) - k
+{
+  if fuel == 0 || k >= len(items) { [] }
+  else {
+    (match items[k].kind {
+      TLet(_, _, _, e) => calls(100, e),
+      TAssign(_, e) => calls(100, e),
+      TAssert(e) => calls(100, e),
+      TReturn(e) => calls(100, e),
+      TIf(c, a, b) => calls(100, c) + callees_in(fuel - 1, a, 0) + callees_in(fuel - 1, b, 0),
+      TWhile(c, invs, d, b) => calls(100, c) + calls_all(100, invs, 0) + calls(100, d) + callees_in(fuel - 1, b, 0),
+    }) + callees_in(fuel, items, k + 1)
+  }
+}
+
+fn measure_list(f: typed.TFn) -> seq<typed.TExpr> {
+  optional(f.measure)
+}
+
+fn relation_list(f: typed.TFn) -> seq<typed.TExpr> {
+  match f.relax {
+    Some(l) => [l.relation],
+    None => [],
+  }
+}
+
+fn body_calls(f: typed.TFn) -> seq<string> {
+  match f.body {
+    TExprBody(e) => calls(100, e),
+    TStmtBody(items) => calls_in(100, items, 0),
+  }
+}
+
+// The functions a function uses: in its contract, its run_by, its body.
+fn uses(f: typed.TFn) -> seq<string> {
+  calls_all(100, f.pre + f.post + measure_list(f), 0)
+  + (match f.run_by { Some(g) => [g], None => [] })
+  + body_calls(f)
+}
+
+// The functions a function calls: in its contract, its hints and its body.
+fn callees(f: typed.TFn) -> seq<string> {
+  calls_all(100, f.pre + f.post + measure_list(f), 0) + calls_all(100, relation_list(f), 0)
+  + (match f.body { TExprBody(e) => calls(100, e), TStmtBody(items) => callees_in(100, items, 0) })
+}
+
+// Every function that uses one of unproved, directly or not, in its code or its contract, and
+// what these call.
+fn dependents(fs: seq<typed.TFn>, unproved: set<string>) -> set<string> {
+  union(grow(fs, unproved, len(fs) + 1), called_functions(fs, all_uses(fs, grow(fs, unproved, len(fs) + 1), 0), 0, set_of([])))
+}
+
+fn grow(fs: seq<typed.TFn>, known: set<string>, fuel: nat) -> set<string>
+  decreases fuel
+{
+  if fuel == 0 || len(more(fs, known, 0)) == 0 { known } else { grow(fs, added(known, more(fs, known, 0), 0), fuel - 1) }
+}
+
+fn more(fs: seq<typed.TFn>, known: set<string>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else if !(fs[k].name in known) && any_in(uses(fs[k]), known, 0) { [fs[k].name] + more(fs, known, k + 1) }
+  else { more(fs, known, k + 1) }
+}
+
+fn any_in(xs: seq<string>, s: set<string>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] in s || any_in(xs, s, k + 1))
+}
+
+fn all_uses(fs: seq<typed.TFn>, relying: set<string>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else if fs[k].name in relying { uses(fs[k]) + all_uses(fs, relying, k + 1) }
+  else { all_uses(fs, relying, k + 1) }
+}
+
+// Of the names, those of functions that are not lemmas.
+fn called_functions(fs: seq<typed.TFn>, names: seq<string>, k: nat, acc: set<string>) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else if !fs[k].is_lemma && listed(names, fs[k].name, 0) { called_functions(fs, names, k + 1, add(acc, fs[k].name)) }
+  else { called_functions(fs, names, k + 1, acc) }
+}
+
+fn listed(xs: seq<string>, x: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == x || listed(xs, x, k + 1))
+}
+
+// --- before the proofs ---------------------------------------------------------------------------
+
+// What must be refused before any proof: a contract that speaks of its own function, and a
+// `run_by` function that reaches the function it runs for.
+fn before_proofs(fs: seq<typed.TFn>) -> seq<Note> {
+  refusals(by_name(fs, 0, map_of([])), fs, 0)
+}
+
+fn refusals(byname: map<string, typed.TFn>, fs: seq<typed.TFn>, k: nat) -> seq<Note>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else {
+    (if listed(calls_all(100, fs[k].post + fs[k].pre, 0), fs[k].name, 0) {
+       [Note(fs[k].start, fs[k].stop, fs[k].name, "type", "error", "error", "",
+             "the contract of '" + fs[k].name + "' mentions '" + fs[k].name + "': a contract says what a function does in other terms")]
+     } else { [] })
+    + (match fs[k].run_by {
+         Some(g) =>
+           if reaches(byname, set_of([]), fs[k].name, [g], 0, len(byname) + 1) {
+             [Note(fs[k].start, fs[k].stop, fs[k].name, "type", "error", "error", "",
+                   "'run_by " + g + "': it calls '" + fs[k].name + "' back, so the generated code would loop for ever")]
+           } else { [] },
+         None => [],
+       })
+    + refusals(byname, fs, k + 1)
+  }
+}
+
+// The calls a run of f makes: its run_by instead of its body, if it has one.
+fn run_calls(f: typed.TFn) -> seq<string> {
+  match f.body {
+    TExprBody(e) => (if option.is_some(f.run_by) { [] } else { calls(100, e) }) + (match f.run_by { Some(g) => [g], None => [] }),
+    TStmtBody(items) => calls_in(100, items, 0),
+  }
+}
+
+// Does a function of froms reach target through the calls of runs? (seen: those already explored)
+fn reaches(byname: map<string, typed.TFn>, seen: set<string>, target: string, froms: seq<string>, k: nat, fuel: nat) -> bool
+  decreases fuel, len(froms) - k
+{
+  if k >= len(froms) { false }
+  else if froms[k] == target { true }
+  else if froms[k] in seen || !(froms[k] in byname) || fuel == 0 { reaches(byname, seen, target, froms, k + 1, fuel) }
+  else {
+    reaches(byname, add(seen, froms[k]), target, run_calls(byname[froms[k]]), 0, fuel - 1)
+    || reaches(byname, seen, target, froms, k + 1, fuel)
+  }
+}
+
+// --- for the reviewer ----------------------------------------------------------------------------
+
+// What a reviewer must read besides the proofs: each `loose`, and each function the contracts are
+// stated with (directly, or through the expression functions they call).
+fn review(data: map<string, typed.Data>, fs: seq<typed.TFn>) -> seq<Note> {
+  loose_notes(data, fs, 0) + review_notes(fs, users(by_name(fs, 0, map_of([])), fs, 0), 0)
+}
+
+fn loose_notes(data: map<string, typed.Data>, fs: seq<typed.TFn>, k: nat) -> seq<Note>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else {
+    (match fs[k].relax {
+       Some(l) =>
+         [Note(fs[k].start, fs[k].stop, fs[k].name, "loose", "declared", "info", "declared freedom",
+               "the contract accepts any two results related by 'loose (" + l.left + ", " + l.right + ") => "
+               + typecheck.etext(data, l.relation) + "': check that this freedom is intended")],
+       None => [],
+     }) + loose_notes(data, fs, k + 1)
+  }
+}
+
+struct Use {
+  model: string,
+  user: string,
+}
+
+fn users(byname: map<string, typed.TFn>, fs: seq<typed.TFn>, k: nat) -> seq<Use>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else if fs[k].is_lemma || len(fs[k].post) == 0 { users(byname, fs, k + 1) }
+  else {
+    uses_of(sorted(remove(closure(byname, set_of([]), calls_all(100, fs[k].post + relation_list(fs[k]), 0), len(byname) + 1), fs[k].name)), fs[k].name, 0)
+    + users(byname, fs, k + 1)
+  }
+}
+
+fn uses_of(models: seq<string>, user: string, k: nat) -> seq<Use>
+  decreases len(models) - k
+{
+  if k >= len(models) { [] } else { [Use(models[k], user)] + uses_of(models, user, k + 1) }
+}
+
+// The functions of todo, and those the bodies of the expression functions among them call.
+fn closure(byname: map<string, typed.TFn>, seen: set<string>, todo: seq<string>, fuel: nat) -> set<string>
+  decreases fuel, len(todo)
+{
+  if len(todo) == 0 { seen }
+  else if todo[0] in seen || !(todo[0] in byname) || fuel == 0 { closure(byname, seen, todo[1..], fuel) }
+  else {
+    closure(byname, add(seen, todo[0]),
+            (match byname[todo[0]].body { TExprBody(b) => calls(100, b), TStmtBody(_) => [] }) + todo[1..], fuel - 1)
+  }
+}
+
+fn review_notes(fs: seq<typed.TFn>, us: seq<Use>, k: nat) -> seq<Note>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else if len(users_of(us, fs[k].name, 0)) == 0 { review_notes(fs, us, k + 1) }
+  else {
+    [Note(fs[k].start, fs[k].stop, fs[k].name, "review", "model", "info",
+          "used by the contracts of " + strings.join(users_of(us, fs[k].name, 0), ", "),
+          "the contracts of " + strings.join(users_of(us, fs[k].name, 0), ", ") + " are stated with '" + fs[k].name
+          + "': the proofs show that the code agrees with it, not that it says what was meant, so read it")]
+    + review_notes(fs, us, k + 1)
+  }
+}
+
+fn users_of(us: seq<Use>, model: string, k: nat) -> seq<string>
+  decreases len(us) - k
+{
+  if k >= len(us) { [] } else if us[k].model == model { [us[k].user] + users_of(us, model, k + 1) } else { users_of(us, model, k + 1) }
+}
+
+// --- --require-contracts -------------------------------------------------------------------------
+
+// A function without a contract is an error, so is a `loose` that accepts every result and a lemma
+// written as a function; and an expression function without ensures that no other function calls.
+fn required_message() -> string {
+  "no ensures, and --require-contracts asks for a contract: nothing is proved about the result. State what the result is"
+}
+
+// The notes to add: those of the expression functions without ensures that nothing calls.
+fn required(fs: seq<typed.TFn>) -> seq<Note> {
+  uncalled(fs, all_callees(fs, 0), 0)
+}
+
+fn all_callees(fs: seq<typed.TFn>, k: nat) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { set_of([]) } else { union(added(set_of([]), without_name(callees(fs[k]), fs[k].name, 0), 0), all_callees(fs, k + 1)) }
+}
+
+fn without_name(xs: seq<string>, n: string, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else if xs[k] == n { without_name(xs, n, k + 1) } else { [xs[k]] + without_name(xs, n, k + 1) }
+}
+
+fn uncalled(fs: seq<typed.TFn>, called: set<string>, k: nat) -> seq<Note>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else if !fs[k].is_lemma && fs[k].is_expr_fn && len(fs[k].post) == 0 && !(fs[k].name in called) {
+    [Note(fs[k].start, fs[k].stop, fs[k].name, "contract", "none", "error", "contract style", required_message())] + uncalled(fs, called, k + 1)
+  }
+  else { uncalled(fs, called, k + 1) }
+}
+
+// The severity and message of a note under --require-contracts.
+fn raised(n: Note) -> Note {
+  if n.kind == "contract" && n.status == "none" { n with { severity: "error", message: required_message() } }
+  else if n.kind == "contract" && n.status == "lemma-as-function" { n with { severity: "error" } }
+  else { n }
+}

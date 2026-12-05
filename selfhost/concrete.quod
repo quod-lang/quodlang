@@ -1,0 +1,2318 @@
+// Concrete runs, written in Quod: the seventh piece of a compiler of Quod in Quod. Before the
+// solver, the verifier runs each function on small inputs (src/Quod/Vcgen.fs, RunConcrete): an
+// input that breaks an obligation is a certain counterexample, found without the solver. The
+// inputs are those of the verifier in F#, drawn by the same generator of random numbers (.NET's
+// System.Random with a seed), so that both find the same counterexamples.
+
+import eval
+import option
+import strings
+import typecheck
+import typed
+
+// --- random numbers, as .NET's System.Random(seed) draws them -----------------------------------
+
+// The state of the subtractive generator of Knuth, as .NET keeps it (its "compatible" one, used
+// when a seed is given).
+struct Rnd {
+  seeds: seq<int>,
+  inext: nat,
+  inextp: nat,
+}
+
+// A number drawn, and the generator after it.
+struct Drawn {
+  value: int,
+  rnd: Rnd,
+}
+
+fn mbig() -> int {
+  2147483647
+}
+
+fn set_at(xs: seq<int>, k: nat, v: int) -> seq<int> {
+  if k < len(xs) { xs[..k] + [v] + xs[k + 1..] } else { xs }
+}
+
+fn get_at(xs: seq<int>, k: nat) -> int {
+  if k < len(xs) { xs[k] } else { 0 }
+}
+
+fn zeros(n: nat) -> seq<int>
+  decreases n
+{
+  if n == 0 { [] } else { [0] + zeros(n - 1) }
+}
+
+fn new_rnd(seed: int) -> Rnd {
+  Rnd(mixed(spread(set_at(zeros(56), 55, 161803398 - (if seed < 0 { -seed } else { seed })), 1, 0, 1, 161803398 - (if seed < 0 { -seed } else { seed })), 1, 1), 0, 21)
+}
+
+// The first pass: seeds[21 * i % 55] for i in 1..54.
+fn spread(xs: seq<int>, i: nat, ii: nat, mk: int, mj: int) -> seq<int>
+  decreases 55 - i
+{
+  if i >= 55 { xs }
+  else {
+    spread(set_at(xs, (ii + 21) % 55, mk), i + 1, (ii + 21) % 55, if mj - mk < 0 { mj - mk + mbig() } else { mj - mk }, mk)
+  }
+}
+
+// Four passes of seeds[i] -= seeds[1 + (i + 30) % 55].
+fn mixed(xs: seq<int>, k: nat, i: nat) -> seq<int>
+  decreases 5 - k, 56 - i
+{
+  if k >= 5 { xs }
+  else if i >= 56 { mixed(xs, k + 1, 1) }
+  else { mixed(set_at(xs, i, wrapped(get_at(xs, i) - get_at(xs, 1 + (i + 30) % 55))), k, i + 1) }
+}
+
+fn wrapped(x: int) -> int {
+  if x < 0 { x + mbig() } else { x }
+}
+
+// The next number of the generator, in 0..mbig() - 1.
+fn sample(r: Rnd) -> Drawn {
+  Drawn(sampled(get_at(r.seeds, next_index(r.inext)) - get_at(r.seeds, next_index(r.inextp))),
+        Rnd(set_at(r.seeds, next_index(r.inext), sampled(get_at(r.seeds, next_index(r.inext)) - get_at(r.seeds, next_index(r.inextp)))),
+            next_index(r.inext), next_index(r.inextp)))
+}
+
+fn next_index(i: nat) -> nat {
+  if i + 1 >= 56 { 1 } else { i + 1 }
+}
+
+fn sampled(x: int) -> int {
+  if x == mbig() { x - 1 } else if x < 0 { x + mbig() } else { x }
+}
+
+// Next(n): (int)(Sample() * n), Sample() = sample / mbig(). The product of doubles floors to the
+// exact quotient: sample * n / mbig() is never within the rounding of a double of an integer
+// (mbig() is prime, so the fraction is at least 1 / mbig()).
+fn below(r: Rnd, n: nat) -> Drawn {
+  Drawn(sample(r).value * n / mbig(), sample(r).rnd)
+}
+
+// Next(lo, hi): lo..hi - 1.
+fn between(r: Rnd, lo: int, hi: int) -> Drawn {
+  Drawn(lo + sample(r).value * (if hi > lo { hi - lo } else { 0 }) / mbig(), sample(r).rnd)
+}
+
+// --- the integer literals of the program ---------------------------------------------------------
+
+// The integer literals of the program, and their neighbours: a bug triggered by `n == 1000` is
+// out of reach of small random inputs. Small ones are left out (-6..6 is drawn anyway); at most 30.
+fn program_constants(fns: seq<typed.TFn>) -> seq<int> {
+  first_n(sorted(neighbours(sorted(fn_ints(fns, 0, set_of([]))), 0, set_of([]))), 30, 0)
+}
+
+fn first_n(xs: seq<int>, n: nat, k: nat) -> seq<int>
+  decreases len(xs) - k
+{
+  if k >= len(xs) || k >= n { [] } else { [xs[k]] + first_n(xs, n, k + 1) }
+}
+
+fn neighbours(cs: seq<int>, k: nat, acc: set<int>) -> set<int>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { acc }
+  else { neighbours(cs, k + 1, big(cs[k] + 1, big(cs[k], big(cs[k] - 1, acc)))) }
+}
+
+fn big(c: int, acc: set<int>) -> set<int> {
+  if c > 6 || c < -6 { add(acc, c) } else { acc }
+}
+
+fn fn_ints(fns: seq<typed.TFn>, k: nat, acc: set<int>) -> set<int>
+  decreases len(fns) - k
+{
+  if k >= len(fns) { acc }
+  else {
+    fn_ints(fns, k + 1, body_ints(fns[k].body, exprs_ints(fns[k].props, 0, exprs_ints(fns[k].post, 0, exprs_ints(fns[k].pre, 0, acc)))))
+  }
+}
+
+fn body_ints(b: typed.TBody, acc: set<int>) -> set<int> {
+  match b {
+    TExprBody(e) => e_ints(e, acc),
+    TStmtBody(ss) => ss_ints(ss, 0, acc),
+  }
+}
+
+fn exprs_ints(es: seq<typed.TExpr>, k: nat, acc: set<int>) -> set<int>
+  decreases len(es) - k
+{
+  if k >= len(es) { acc } else { exprs_ints(es, k + 1, e_ints(es[k], acc)) }
+}
+
+fn e_ints(e: typed.TExpr, acc: set<int>) -> set<int>
+  decreases e, 1
+{
+  match e.kind {
+    KInt(n) => add(acc, n),
+    _ => parts_ints(e, 0, acc),
+  }
+}
+
+fn parts_ints(e: typed.TExpr, k: nat, acc: set<int>) -> set<int>
+  decreases e, 0, eval.parts(e) - k
+{
+  if k >= eval.parts(e) { acc } else { parts_ints(e, k + 1, e_ints(eval.part(e, k), acc)) }
+}
+
+fn ss_ints(ss: seq<typed.TStmt>, k: nat, acc: set<int>) -> set<int>
+  decreases len(ss) - k
+{
+  if k >= len(ss) { acc } else { ss_ints(ss, k + 1, s_ints(ss[k], acc)) }
+}
+
+fn s_ints(s: typed.TStmt, acc: set<int>) -> set<int>
+  decreases s, 1
+{
+  match s.kind {
+    TLet(_, _, _, e) => e_ints(e, acc),
+    TAssign(_, e) => e_ints(e, acc),
+    TAssert(e) => e_ints(e, acc),
+    TReturn(e) => e_ints(e, acc),
+    TIf(c, _, _) => block_ints(s, 1, 0, block_ints(s, 0, 0, e_ints(c, acc))),
+    TWhile(c, invs, d, _) => block_ints(s, 0, 0, e_ints(d, exprs_ints(invs, 0, e_ints(c, acc)))),
+  }
+}
+
+fn block_ints(s: typed.TStmt, which: nat, k: nat, acc: set<int>) -> set<int>
+  decreases s, 0, eval.block_len(s, which) - k
+{
+  if k >= eval.block_len(s, which) { acc } else { block_ints(s, which, k + 1, s_ints(eval.block_at(s, which, k), acc)) }
+}
+
+// --- the `if`s of a function, for the branches no run took ----------------------------------------
+
+// Their places in order ("start:stop"), statements and expressions, not inside quantifiers.
+fn if_spans(f: typed.TFn) -> seq<typed.TExpr> {
+  match f.body {
+    TExprBody(e) => e_ifs(e, []),
+    TStmtBody(ss) => ss_ifs(ss, 0, []),
+  }
+}
+
+// An `if` statement is kept as an expression with its place.
+fn place(start: nat, stop: nat) -> typed.TExpr {
+  typed.TExpr(typed.KBool(true), typed.TBool, start, stop)
+}
+
+fn e_ifs(e: typed.TExpr, acc: seq<typed.TExpr>) -> seq<typed.TExpr>
+  decreases e, 1
+{
+  match e.kind {
+    KIf(_, _, _) => parts_ifs(e, 0, acc + [place(e.start, e.stop)]),
+    KQuant(_, _, _, _, _) => acc,
+    KQuantIn(_, _, _, _) => acc,
+    _ => parts_ifs(e, 0, acc),
+  }
+}
+
+fn parts_ifs(e: typed.TExpr, k: nat, acc: seq<typed.TExpr>) -> seq<typed.TExpr>
+  decreases e, 0, eval.parts(e) - k
+{
+  if k >= eval.parts(e) { acc } else { parts_ifs(e, k + 1, e_ifs(eval.part(e, k), acc)) }
+}
+
+fn ss_ifs(ss: seq<typed.TStmt>, k: nat, acc: seq<typed.TExpr>) -> seq<typed.TExpr>
+  decreases len(ss) - k
+{
+  if k >= len(ss) { acc } else { ss_ifs(ss, k + 1, s_ifs(ss[k], acc)) }
+}
+
+fn s_ifs(s: typed.TStmt, acc: seq<typed.TExpr>) -> seq<typed.TExpr>
+  decreases s, 1
+{
+  match s.kind {
+    TLet(_, _, _, e) => e_ifs(e, acc),
+    TAssign(_, e) => e_ifs(e, acc),
+    TReturn(e) => e_ifs(e, acc),
+    TAssert(_) => acc,
+    TIf(c, _, _) => block_ifs(s, 1, 0, block_ifs(s, 0, 0, e_ifs(c, acc + [place(s.start, s.stop)]))),
+    TWhile(c, _, _, _) => block_ifs(s, 0, 0, e_ifs(c, acc)),
+  }
+}
+
+fn block_ifs(s: typed.TStmt, which: nat, k: nat, acc: seq<typed.TExpr>) -> seq<typed.TExpr>
+  decreases s, 0, eval.block_len(s, which) - k
+{
+  if k >= eval.block_len(s, which) { acc } else { block_ifs(s, which, k + 1, s_ifs(eval.block_at(s, which, k), acc)) }
+}
+
+// --- values for inputs ---------------------------------------------------------------------------
+
+// The simplest value of a type, built without going through the data types `seen` (a type that
+// holds itself has a case that does not). None when every way goes through them.
+fn simplest(data: map<string, typed.Data>, seen: set<string>, t: typed.Ty, fuel: nat) -> option.Option<eval.Value>
+  decreases fuel, 1
+{
+  if fuel == 0 { option.None }
+  else {
+    match t {
+      TBool => option.Some(eval.VBool(false)),
+      TChar => option.Some(eval.VChar(97)),
+      TSeq(_) => option.Some(eval.VSeq([])),
+      TMap(_, _) => option.Some(eval.VMap([], [])),
+      TSet(_) => option.Some(eval.VSet([])),
+      TTuple(ts) => tuple_of(simplest_all(data, seen, ts, fuel - 1, 0, [])),
+      TData(n) =>
+        if n in seen || !(n in data) { option.None }
+        else { simplest_case(data, add(seen, n), data[n], fuel - 1, 0) },
+      _ => option.Some(eval.VInt(0)),
+    }
+  }
+}
+
+fn tuple_of(xs: option.Option<seq<eval.Value>>) -> option.Option<eval.Value> {
+  match xs {
+    Some(vs) => option.Some(eval.VTuple(vs)),
+    None => option.None,
+  }
+}
+
+fn simplest_all(data: map<string, typed.Data>, seen: set<string>, ts: seq<typed.Ty>, fuel: nat, k: nat, acc: seq<eval.Value>) -> option.Option<seq<eval.Value>>
+  decreases fuel, 0, len(ts) - k
+{
+  if k >= len(ts) { option.Some(acc) }
+  else {
+    match simplest(data, seen, ts[k], fuel) {
+      Some(v) => simplest_all(data, seen, ts, fuel, k + 1, acc + [v]),
+      None => option.None,
+    }
+  }
+}
+
+fn simplest_case(data: map<string, typed.Data>, seen: set<string>, d: typed.Data, fuel: nat, k: nat) -> option.Option<eval.Value>
+  decreases fuel, 0, len(d.cases) - k
+{
+  if k >= len(d.cases) { option.None }
+  else {
+    match simplest_all(data, seen, eval.field_tys(d.cases[k].fields, 0), fuel, 0, []) {
+      Some(vs) => option.Some(eval.VData(d.cases[k].name, vs)),
+      None => simplest_case(data, seen, d, fuel, k + 1),
+    }
+  }
+}
+
+// The simplest value of a type: 0, false, [], a tuple of those.
+fn zero_value(data: map<string, typed.Data>, t: typed.Ty) -> eval.Value {
+  match simplest(data, set_of([]), t, 100) {
+    Some(v) => v,
+    None => eval.VInt(0),
+  }
+}
+
+fn zero_values(data: map<string, typed.Data>, ps: seq<typed.TParam>, k: nat) -> seq<eval.Value>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [zero_value(data, ps[k].ty)] + zero_values(data, ps, k + 1) }
+}
+
+// A value drawn, and the generator after it.
+struct RV {
+  value: eval.Value,
+  rnd: Rnd,
+}
+
+struct RVs {
+  values: seq<eval.Value>,
+  rnd: Rnd,
+}
+
+fn char_choice(k: int) -> int {
+  if k == 0 { 97 } else if k == 1 { 98 } else if k == 2 { 65 } else if k == 3 { 48 } else if k == 4 { 57 }
+  else if k == 5 { 32 } else if k == 6 { 44 } else if k == 7 { 233 } else if k == 8 { 945 } else { 128512 }
+}
+
+// A random small value of a type (ints in -6..6, sequences of length 0..5); deeper than 3, a value
+// of a data type is its simplest one.
+fn random_value(data: map<string, typed.Data>, r: Rnd, t: typed.Ty, depth: nat, fuel: nat) -> RV
+  decreases fuel, 1
+{
+  if fuel == 0 { RV(zero_value(data, t), r) }
+  else {
+    match t {
+      TData(n) =>
+        if depth >= 3 || !(n in data) || len(data[n].cases) == 0 { RV(zero_value(data, t), r) }
+        else { data_drawn(data[n], below(r, len(data[n].cases)).value, randoms(data, below(r, len(data[n].cases)).rnd, case_tys(data[n], below(r, len(data[n].cases)).value), depth + 1, fuel - 1, 0, [])) },
+      TNat => RV(eval.VInt(between(r, 0, 7).value), between(r, 0, 7).rnd),
+      TI32 => bounded_drawn(t, r),
+      TI64 => bounded_drawn(t, r),
+      TBool => RV(eval.VBool(below(r, 2).value == 0), below(r, 2).rnd),
+      TChar => RV(eval.VChar(char_choice(below(r, 10).value)), below(r, 10).rnd),
+      TSeq(e) => seq_drawn(randoms(data, between(r, 0, 6).rnd, repeated(e, between(r, 0, 6).value), depth + 1, fuel - 1, 0, [])),
+      TSet(e) => set_drawn(randoms(data, between(r, 0, 5).rnd, repeated(e, between(r, 0, 5).value), depth + 1, fuel - 1, 0, [])),
+      TMap(kt, vt) => map_drawn(randoms(data, between(r, 0, 5).rnd, pairs_tys(kt, vt, between(r, 0, 5).value), depth + 1, fuel - 1, 0, [])),
+      TTuple(ts) => tuple_drawn(randoms(data, r, ts, depth + 1, fuel - 1, 0, [])),
+      _ => RV(eval.VInt(between(r, -6, 7).value), between(r, -6, 7).rnd),
+    }
+  }
+}
+
+fn randoms(data: map<string, typed.Data>, r: Rnd, ts: seq<typed.Ty>, depth: nat, fuel: nat, k: nat, acc: seq<eval.Value>) -> RVs
+  decreases fuel, 0, len(ts) - k
+{
+  if k >= len(ts) { RVs(acc, r) }
+  else { randoms_next(data, ts, depth, fuel, k, acc, random_value(data, r, ts[k], depth, fuel)) }
+}
+
+fn randoms_next(data: map<string, typed.Data>, ts: seq<typed.Ty>, depth: nat, fuel: nat, k: nat, acc: seq<eval.Value>, d: RV) -> RVs
+  requires k < len(ts)
+  decreases fuel, 0, len(ts) - k
+{
+  randoms(data, d.rnd, ts, depth, fuel, k + 1, acc + [d.value])
+}
+
+// Small, and one time in six the extreme values: where an overflow shows.
+fn bounded_drawn(t: typed.Ty, r: Rnd) -> RV {
+  if below(r, 12).value == 0 { RV(eval.VInt(eval.bounds_lo(t)), below(r, 12).rnd) }
+  else if below(r, 12).value == 1 { RV(eval.VInt(eval.bounds_hi(t)), below(r, 12).rnd) }
+  else { RV(eval.VInt(between(below(r, 12).rnd, -6, 7).value), between(below(r, 12).rnd, -6, 7).rnd) }
+}
+
+fn repeated(t: typed.Ty, n: int) -> seq<typed.Ty>
+  decreases if n > 0 { n } else { 0 }
+{
+  if n <= 0 { [] } else { [t] + repeated(t, n - 1) }
+}
+
+// For a map of n entries: the type of each key, then of its value.
+fn pairs_tys(kt: typed.Ty, vt: typed.Ty, n: int) -> seq<typed.Ty>
+  decreases if n > 0 { n } else { 0 }
+{
+  if n <= 0 { [] } else { [kt, vt] + pairs_tys(kt, vt, n - 1) }
+}
+
+fn case_tys(d: typed.Data, k: int) -> seq<typed.Ty> {
+  if 0 <= k && k < len(d.cases) { eval.field_tys(d.cases[k].fields, 0) } else { [] }
+}
+
+fn data_drawn(d: typed.Data, k: int, vs: RVs) -> RV {
+  RV(eval.VData(if 0 <= k && k < len(d.cases) { d.cases[k].name } else { "" }, vs.values), vs.rnd)
+}
+
+fn seq_drawn(vs: RVs) -> RV {
+  RV(eval.VSeq(vs.values), vs.rnd)
+}
+
+fn tuple_drawn(vs: RVs) -> RV {
+  RV(eval.VTuple(vs.values), vs.rnd)
+}
+
+fn set_drawn(vs: RVs) -> RV {
+  RV(eval.VSet(eval.added(vs.values, 0, [])), vs.rnd)
+}
+
+fn map_drawn(vs: RVs) -> RV {
+  RV(entries(vs.values, 0, eval.VMap([], [])), vs.rnd)
+}
+
+fn entries(kvs: seq<eval.Value>, k: nat, m: eval.Value) -> eval.Value
+  decreases len(kvs) - k
+{
+  if k + 1 >= len(kvs) { m } else { entries(kvs, k + 2, eval.put_entry(m, kvs[k], kvs[k + 1])) }
+}
+
+// A random input: like random_value, but an int is one of the program's constants one time in
+// three (when there are any), and the length of a sequence one time in three.
+fn input_value(data: map<string, typed.Data>, r: Rnd, pool: seq<int>, t: typed.Ty, depth: nat, fuel: nat) -> RV
+  decreases fuel, 1
+{
+  if fuel == 0 { RV(zero_value(data, t), r) }
+  else {
+    match t {
+      TData(n) =>
+        if depth >= 3 || !(n in data) || len(data[n].cases) == 0 { RV(zero_value(data, t), r) }
+        else { data_drawn(data[n], below(r, len(data[n].cases)).value, inputs(data, below(r, len(data[n].cases)).rnd, pool, case_tys(data[n], below(r, len(data[n].cases)).value), depth + 1, fuel - 1, 0, [])) },
+      TInt => from_pool(data, r, ints_where(pool, false, 0), t, depth),
+      TError => from_pool(data, r, ints_where(pool, false, 0), t, depth),
+      TNat => from_pool(data, r, ints_where(pool, true, 0), t, depth),
+      TSeq(e) => seq_drawn(inputs(data, seq_length(r, lengths(pool, 0)).rnd, pool, repeated(e, seq_length(r, lengths(pool, 0)).value), depth + 1, fuel - 1, 0, [])),
+      TSet(e) => set_drawn(inputs(data, between(r, 0, 5).rnd, pool, repeated(e, between(r, 0, 5).value), depth + 1, fuel - 1, 0, [])),
+      TMap(kt, vt) => map_drawn(inputs(data, between(r, 0, 5).rnd, pool, pairs_tys(kt, vt, between(r, 0, 5).value), depth + 1, fuel - 1, 0, [])),
+      TTuple(ts) => tuple_drawn(inputs(data, r, pool, ts, depth + 1, fuel - 1, 0, [])),
+      _ => random_value(data, r, t, depth, fuel),
+    }
+  }
+}
+
+fn inputs(data: map<string, typed.Data>, r: Rnd, pool: seq<int>, ts: seq<typed.Ty>, depth: nat, fuel: nat, k: nat, acc: seq<eval.Value>) -> RVs
+  decreases fuel, 0, len(ts) - k
+{
+  if k >= len(ts) { RVs(acc, r) }
+  else { inputs_next(data, pool, ts, depth, fuel, k, acc, input_value(data, r, pool, ts[k], depth, fuel)) }
+}
+
+fn inputs_next(data: map<string, typed.Data>, pool: seq<int>, ts: seq<typed.Ty>, depth: nat, fuel: nat, k: nat, acc: seq<eval.Value>, d: RV) -> RVs
+  requires k < len(ts)
+  decreases fuel, 0, len(ts) - k
+{
+  inputs(data, d.rnd, pool, ts, depth, fuel, k + 1, acc + [d.value])
+}
+
+// The constants of the pool an int may take (`nats`: those >= 0).
+fn ints_where(pool: seq<int>, nats: bool, k: nat) -> seq<int>
+  decreases len(pool) - k
+{
+  if k >= len(pool) { [] } else { (if !nats || pool[k] >= 0 { [pool[k]] } else { [] }) + ints_where(pool, nats, k + 1) }
+}
+
+fn from_pool(data: map<string, typed.Data>, r: Rnd, cs: seq<int>, t: typed.Ty, depth: nat) -> RV {
+  if len(cs) > 0 && below(r, 3).value == 0 { RV(eval.VInt(cs[pool_index(below(below(r, 3).rnd, len(cs)).value, len(cs))]), below(below(r, 3).rnd, len(cs)).rnd) }
+  else if len(cs) > 0 { random_value(data, below(r, 3).rnd, t, depth, 100) }
+  else { random_value(data, r, t, depth, 100) }
+}
+
+fn pool_index(k: int, n: nat) -> nat {
+  if 0 <= k && k < n { k } else { 0 }
+}
+
+// The lengths of the pool a sequence may take: 1..50.
+fn lengths(pool: seq<int>, k: nat) -> seq<int>
+  decreases len(pool) - k
+{
+  if k >= len(pool) { [] } else { (if pool[k] > 0 && pool[k] <= 50 { [pool[k]] } else { [] }) + lengths(pool, k + 1) }
+}
+
+fn seq_length(r: Rnd, ls: seq<int>) -> Drawn {
+  if len(ls) > 0 && below(r, 3).value == 0 { Drawn(ls[pool_index(below(below(r, 3).rnd, len(ls)).value, len(ls))], below(below(r, 3).rnd, len(ls)).rnd) }
+  else if len(ls) > 0 { between(below(r, 3).rnd, 0, 6) }
+  else { between(r, 0, 6) }
+}
+
+// --- parameters the requires define ----------------------------------------------------------------
+
+// `p == E` (or `E == p`): p is E, computed from the other parameters.
+struct Direct {
+  name: string,
+  value: typed.TExpr,
+}
+
+// `forall k in lo..hi: p[k] == E`: p is the sequence of the E for k in 0..hi.
+struct Elementwise {
+  name: string,
+  index: string,
+  lo: typed.TExpr,
+  hi: typed.TExpr,
+  value: typed.TExpr,
+}
+
+struct Defined {
+  direct: seq<Direct>,
+  elementwise: seq<Elementwise>,
+}
+
+fn conjuncts(e: typed.TExpr) -> seq<typed.TExpr>
+  decreases e
+{
+  match e.kind {
+    KLogic(op, a, b) => if op == "&&" { conjuncts(a) + conjuncts(b) } else { [e] },
+    _ => [e],
+  }
+}
+
+fn all_conjuncts(es: seq<typed.TExpr>, k: nat) -> seq<typed.TExpr>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] } else { conjuncts(es[k]) + all_conjuncts(es, k + 1) }
+}
+
+fn is_param(ps: seq<typed.TParam>, n: string, k: nat) -> bool
+  decreases len(ps) - k
+{
+  k < len(ps) && (ps[k].name == n || is_param(ps, n, k + 1))
+}
+
+fn word_char(c: char) -> bool {
+  strings.is_letter(c) || strings.is_digit(c) || c == '_'
+}
+
+// Does the text of e mention `name` as a whole word?
+fn mentions(data: map<string, typed.Data>, name: string, e: typed.TExpr) -> bool {
+  word_in(typecheck.etext(data, e), name, 0)
+}
+
+fn word_in(s: string, w: string, i: nat) -> bool
+  decreases len(s) - i
+{
+  if i >= len(s) || len(w) == 0 { false }
+  else if strings.occurs_at(s, w, i) && (i == 0 || !word_char(s[i - 1])) && (i + len(w) >= len(s) || !word_char(s[i + len(w)])) { true }
+  else { word_in(s, w, i + 1) }
+}
+
+fn var_name(e: typed.TExpr) -> string {
+  match e.kind {
+    KVar(n) => n,
+    _ => "",
+  }
+}
+
+fn directs(data: map<string, typed.Data>, ps: seq<typed.TParam>, cs: seq<typed.TExpr>, k: nat) -> seq<Direct>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] }
+  else { direct_of(data, ps, cs[k]) + directs(data, ps, cs, k + 1) }
+}
+
+fn direct_of(data: map<string, typed.Data>, ps: seq<typed.TParam>, c: typed.TExpr) -> seq<Direct> {
+  match c.kind {
+    KEq(a, b) =>
+      if is_param(ps, var_name(a), 0) && !mentions(data, var_name(a), b) { [Direct(var_name(a), b)] }
+      else if is_param(ps, var_name(b), 0) && !mentions(data, var_name(b), a) { [Direct(var_name(b), a)] }
+      else { [] },
+    _ => [],
+  }
+}
+
+fn elementwises(data: map<string, typed.Data>, ps: seq<typed.TParam>, cs: seq<typed.TExpr>, k: nat) -> seq<Elementwise>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] }
+  else { elementwise_of(data, ps, cs[k]) + elementwises(data, ps, cs, k + 1) }
+}
+
+fn elementwise_of(data: map<string, typed.Data>, ps: seq<typed.TParam>, c: typed.TExpr) -> seq<Elementwise> {
+  match c.kind {
+    KQuant(is_all, k, lo, hi, body) =>
+      if !is_all { [] }
+      else {
+        match body.kind {
+          KEq(a, b) =>
+            if indexed_by(a, k) != "" && is_param(ps, indexed_by(a, k), 0) && !mentions(data, indexed_by(a, k), b) && !mentions(data, indexed_by(a, k), hi) {
+              [Elementwise(indexed_by(a, k), k, lo, hi, b)]
+            }
+            else if indexed_by(b, k) != "" && is_param(ps, indexed_by(b, k), 0) && !mentions(data, indexed_by(b, k), a) && !mentions(data, indexed_by(b, k), hi) {
+              [Elementwise(indexed_by(b, k), k, lo, hi, a)]
+            }
+            else { [] },
+          _ => [],
+        }
+      },
+    _ => [],
+  }
+}
+
+// p when e is p[k] for a parameter p, else "".
+fn indexed_by(e: typed.TExpr, k: string) -> string {
+  match e.kind {
+    KIndex(s, i) => if var_name(i) == k { var_name(s) } else { "" },
+    _ => "",
+  }
+}
+
+fn defined(data: map<string, typed.Data>, f: typed.TFn) -> Defined {
+  Defined(directs(data, f.params, all_conjuncts(f.pre, 0), 0), elementwises(data, f.params, all_conjuncts(f.pre, 0), 0))
+}
+
+// The values of the parameters, those the requires define computed from the others (by the plain
+// evaluator, whose work is counted in `ev`).
+struct Env {
+  env: map<string, eval.Value>,
+  ev: eval.Ev,
+}
+
+fn define(cx: eval.Cx, d: Defined, env: map<string, eval.Value>, ev: eval.Ev) -> Env {
+  elementwise_values(cx, d.elementwise, 0, direct_values(cx, d.direct, 0, Env(env, ev)))
+}
+
+fn direct_values(cx: eval.Cx, ds: seq<Direct>, k: nat, en: Env) -> Env
+  decreases len(ds) - k
+{
+  if k >= len(ds) { en }
+  else {
+    match eval.expr(cx, 1000000000, ds[k].value, en.env, en.ev) {
+      Ok(v, ev1) => direct_values(cx, ds, k + 1, Env(put(en.env, ds[k].name, v), ev1)),
+      Broken(_, _, _, ev1) => direct_values(cx, ds, k + 1, Env(en.env, ev1)),
+      Cannot(_, ev1) => direct_values(cx, ds, k + 1, Env(en.env, ev1)),
+      Returned(_, _, _, ev1) => direct_values(cx, ds, k + 1, Env(en.env, ev1)),
+    }
+  }
+}
+
+fn elementwise_values(cx: eval.Cx, es: seq<Elementwise>, k: nat, en: Env) -> Env
+  decreases len(es) - k
+{
+  if k >= len(es) { en }
+  else { elementwise_values(cx, es, k + 1, elementwise_value(cx, es[k], en, eval.expr(cx, 1000000000, es[k].lo, en.env, en.ev))) }
+}
+
+fn elementwise_value(cx: eval.Cx, e: Elementwise, en: Env, lo: eval.R) -> Env {
+  match lo {
+    Ok(l, ev1) =>
+      match eval.expr(cx, 1000000000, e.hi, en.env, ev1) {
+        Ok(h, ev2) =>
+          match h {
+            VInt(n) => if l == eval.VInt(0) && n >= 0 && n <= 50 { elements_of(cx, e, en.env, 0, n, [], ev2) } else { Env(en.env, ev2) },
+            _ => Env(en.env, ev2),
+          },
+        Broken(_, _, _, ev2) => Env(en.env, ev2),
+        Cannot(_, ev2) => Env(en.env, ev2),
+        Returned(_, _, _, ev2) => Env(en.env, ev2),
+      },
+    Broken(_, _, _, ev1) => Env(en.env, ev1),
+    Cannot(_, ev1) => Env(en.env, ev1),
+    Returned(_, _, _, ev1) => Env(en.env, ev1),
+  }
+}
+
+fn elements_of(cx: eval.Cx, e: Elementwise, env: map<string, eval.Value>, i: nat, n: nat, acc: seq<eval.Value>, ev: eval.Ev) -> Env
+  decreases n - i
+{
+  if i >= n { Env(put(env, e.name, eval.VSeq(acc)), ev) }
+  else {
+    match eval.expr(cx, 1000000000, e.value, put(env, e.index, eval.VInt(i)), ev) {
+      Ok(v, ev1) => elements_of(cx, e, env, i + 1, n, acc + [v], ev1),
+      Broken(_, _, _, ev1) => Env(env, ev1),
+      Cannot(_, ev1) => Env(env, ev1),
+      Returned(_, _, _, ev1) => Env(env, ev1),
+    }
+  }
+}
+
+// --- runs ------------------------------------------------------------------------------------------
+
+// An obligation a run broke: its label and place, and the inputs of the run.
+struct Hit {
+  label: string,
+  start: nat,
+  stop: nat,
+  names: seq<string>,
+  values: seq<string>,
+}
+
+// The runs of a function so far.
+struct Runs {
+  runs: nat,
+  tries: nat,
+  hits: seq<Hit>,
+  // the plain evaluator (requires, defined parameters), its work counted across runs
+  plain: eval.Ev,
+  // the branches taken by the runs (the steps are those of one run)
+  taken: set<string>,
+  // the work left for the inputs made of constants, and for the others
+  const_work: int,
+  other_work: int,
+  // is the last input one made of constants?
+  is_const: bool,
+  rnd: Rnd,
+}
+
+struct Ctx {
+  data: map<string, typed.Data>,
+  fns: map<string, typed.TFn>,
+  f: typed.TFn,
+  defined: Defined,
+  consts: seq<int>,
+}
+
+fn plain_cx(c: Ctx) -> eval.Cx {
+  eval.Cx(c.data, c.fns, false, 0, [], 1000000)
+}
+
+fn check_cx(c: Ctx) -> eval.Cx {
+  eval.Cx(c.data, c.fns, true, 0, [], 100000)
+}
+
+fn names_of(ps: seq<typed.TParam>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k].name] + names_of(ps, k + 1) }
+}
+
+fn values_in(env: map<string, eval.Value>, ps: seq<typed.TParam>, k: nat) -> seq<eval.Value>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [if ps[k].name in env { env[ps[k].name] } else { eval.VInt(0) }] + values_in(env, ps, k + 1) }
+}
+
+fn texts_of(vs: seq<eval.Value>, k: nat) -> seq<string>
+  decreases len(vs) - k
+{
+  if k >= len(vs) { [] } else { [eval.text(vs[k])] + texts_of(vs, k + 1) }
+}
+
+// Do the requires hold (plain evaluator; None, a value that cannot be computed, is not true)?
+struct Held {
+  holds: bool,
+  ev: eval.Ev,
+}
+
+fn requires_true(cx: eval.Cx, es: seq<typed.TExpr>, k: nat, env: map<string, eval.Value>, ev: eval.Ev) -> Held
+  decreases len(es) - k
+{
+  if k >= len(es) { Held(true, ev) }
+  else {
+    match eval.expr(cx, 1000000000, es[k], env, ev) {
+      Ok(v, ev1) => if v == eval.VBool(true) { requires_true(cx, es, k + 1, env, ev1) } else { Held(false, ev1) },
+      Broken(_, _, _, ev1) => Held(false, ev1),
+      Cannot(_, ev1) => Held(false, ev1),
+      Returned(_, _, _, ev1) => Held(false, ev1),
+    }
+  }
+}
+
+fn has_hit(hs: seq<Hit>, label: string, start: nat, stop: nat, k: nat) -> bool
+  decreases len(hs) - k
+{
+  k < len(hs) && ((hs[k].label == label && hs[k].start == start && hs[k].stop == stop) || has_hit(hs, label, start, stop, k + 1))
+}
+
+// Run the function on an input whose parameters the requires do not define yet.
+fn run_input(c: Ctx, st: Runs, input: seq<eval.Value>) -> Runs {
+  run_defined(c, st with { tries: st.tries + 1 }, define(plain_cx(c), c.defined, eval.param_env(c.f.params, input, 0, map_of([])), st.plain))
+}
+
+fn run_defined(c: Ctx, st: Runs, en: Env) -> Runs {
+  match requires_true(plain_cx(c), c.f.pre, 0, en.env, en.ev) {
+    Held(ok, ev) =>
+      if !ok { st with { plain: ev } }
+      else {
+        ran(c, st with { plain: ev, runs: st.runs + 1 }, values_in(en.env, c.f.params, 0),
+            eval.run(check_cx(c), 1000000000, c.f, values_in(en.env, c.f.params, 0), eval.Ev(0, st.taken)))
+      },
+  }
+}
+
+fn ran(c: Ctx, st: Runs, values: seq<eval.Value>, r: eval.R) -> Runs {
+  worked(st with {
+    taken: eval.ev_of(r).taken,
+    hits: match r {
+      Broken(label, start, stop, _) =>
+        if has_hit(st.hits, label, start, stop, 0) { st.hits } else { st.hits + [Hit(label, start, stop, names_of(c.f.params, 0), texts_of(values, 0))] },
+      _ => st.hits,
+    },
+  }, eval.ev_of(r).steps)
+}
+
+fn worked(st: Runs, steps: nat) -> Runs {
+  if st.is_const { st with { const_work: st.const_work - steps } } else { st with { other_work: st.other_work - steps } }
+}
+
+// Is this the type of an integer parameter a constant can be (int, nat, i32, i64)?
+fn int_ty(t: typed.Ty) -> bool {
+  t == typed.TInt || t == typed.TNat || t == typed.TI32 || t == typed.TI64
+}
+
+// Each constant of the program in each int parameter, the others zero.
+fn const_inputs(c: Ctx, zero: seq<eval.Value>, k: nat) -> seq<seq<eval.Value>>
+  decreases len(c.f.params) - k
+{
+  if k >= len(c.f.params) { [] }
+  else if int_ty(c.f.params[k].ty) { consts_at(c, zero, k, 0) + const_inputs(c, zero, k + 1) }
+  else { const_inputs(c, zero, k + 1) }
+}
+
+fn consts_at(c: Ctx, zero: seq<eval.Value>, k: nat, j: nat) -> seq<seq<eval.Value>>
+  requires k < len(c.f.params)
+  decreases len(c.consts) - j
+{
+  if j >= len(c.consts) { [] }
+  else if (c.f.params[k].ty == typed.TInt || c.consts[j] >= 0)
+          && (!eval.is_bounded(c.f.params[k].ty) || (eval.bounds_lo(c.f.params[k].ty) <= c.consts[j] && c.consts[j] <= eval.bounds_hi(c.f.params[k].ty))) {
+    [with_at(zero, k, eval.VInt(c.consts[j]))] + consts_at(c, zero, k, j + 1)
+  }
+  else { consts_at(c, zero, k, j + 1) }
+}
+
+fn with_at(xs: seq<eval.Value>, k: nat, v: eval.Value) -> seq<eval.Value> {
+  if k < len(xs) { xs[..k] + [v] + xs[k + 1..] } else { xs }
+}
+
+fn more(st: Runs) -> bool {
+  st.runs < 200 && st.other_work > 0
+}
+
+// The inputs made of constants, from the j-th on: skipped once their work is spent.
+fn run_consts(c: Ctx, st: Runs, ins: seq<seq<eval.Value>>, j: nat) -> Runs
+  decreases len(ins) - j
+{
+  if j >= len(ins) || !more(st) { st }
+  else if st.const_work <= 0 { run_consts(c, st with { is_const: true }, ins, j + 1) }
+  else { run_consts(c, run_input(c, st with { is_const: true }, ins[j]), ins, j + 1) }
+}
+
+fn param_tys(ps: seq<typed.TParam>, k: nat) -> seq<typed.Ty>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k].ty] + param_tys(ps, k + 1) }
+}
+
+// Random inputs, the i-th of 4000 on.
+fn run_random(c: Ctx, st: Runs, i: nat) -> Runs
+  decreases 4001 - i
+{
+  if i > 4000 || !more(st) { st }
+  else { run_random(c, random_run(c, st, inputs(c.data, st.rnd, c.consts, param_tys(c.f.params, 0), 0, 100, 0, [])), i + 1) }
+}
+
+fn random_run(c: Ctx, st: Runs, d: RVs) -> Runs {
+  run_input(c, st with { is_const: false, rnd: d.rnd }, d.values)
+}
+
+// The runs of a function on the zero input, the constants of the program and random inputs,
+// before the solver is asked for inputs.
+fn first_runs(data: map<string, typed.Data>, fns: map<string, typed.TFn>, consts: seq<int>, f: typed.TFn) -> Runs {
+  run_random(ctx_of(data, fns, consts, f),
+             run_consts(ctx_of(data, fns, consts, f),
+                        run_input(ctx_of(data, fns, consts, f), Runs(0, 0, [], eval.Ev(0, set_of([])), set_of([]), 600000, 1400000, false, new_rnd(7)), zero_values(data, f.params, 0)),
+                        const_inputs(ctx_of(data, fns, consts, f), zero_values(data, f.params, 0), 0), 0),
+             1)
+}
+
+fn ctx_of(data: map<string, typed.Data>, fns: map<string, typed.TFn>, consts: seq<int>, f: typed.TFn) -> Ctx {
+  Ctx(data, fns, f, defined(data, f), consts)
+}
+
+// The runs on inputs the solver found.
+fn run_all(data: map<string, typed.Data>, fns: map<string, typed.TFn>, consts: seq<int>, f: typed.TFn, st: Runs, ins: seq<seq<eval.Value>>, k: nat) -> Runs
+  decreases len(ins) - k
+{
+  if k >= len(ins) { st } else { run_all(data, fns, consts, f, run_input(ctx_of(data, fns, consts, f), st, ins[k]), ins, k + 1) }
+}
+
+// --- what the runs say --------------------------------------------------------------------------
+
+fn line_of(text: string, offset: nat) -> nat {
+  1 + newlines(text, if offset < len(text) { offset } else { len(text) }, 0)
+}
+
+fn newlines(text: string, upto: nat, k: nat) -> nat
+  requires upto <= len(text)
+  decreases upto - k
+{
+  if k >= upto { 0 } else { (if text[k] == '\n' { 1 } else { 0 }) + newlines(text, upto, k + 1) }
+}
+
+// The branches of f that no valid run took (at most three), from the source of its module.
+fn untaken(f: typed.TFn, st: Runs, text: string) -> seq<string> {
+  if st.runs == 0 { [] } else { first_strings(untaken_from(if_spans(f), st.taken, text, 0), 3, 0) }
+}
+
+fn untaken_from(spans: seq<typed.TExpr>, taken: set<string>, text: string, k: nat) -> seq<string>
+  decreases len(spans) - k
+{
+  if k >= len(spans) { [] }
+  else {
+    (if eval.taken_key(spans[k].start, spans[k].stop, true) in taken { [] } else { ["the 'if' at line " + strings.int_to_string(line_of(text, spans[k].start)) + " (condition true)"] })
+    + (if eval.taken_key(spans[k].start, spans[k].stop, false) in taken { [] } else { ["the 'if' at line " + strings.int_to_string(line_of(text, spans[k].start)) + " (condition false)"] })
+    + untaken_from(spans, taken, text, k + 1)
+  }
+}
+
+fn first_strings(xs: seq<string>, n: nat, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) || k >= n { [] } else { [xs[k]] + first_strings(xs, n, k + 1) }
+}
+
+// What the solver's failure without a counterexample adds: the facts of the runs only.
+fn no_counterexample(st: Runs, untaken_ifs: seq<string>) -> string {
+  if st.tries == 0 { "" }
+  else if st.runs == 0 {
+    " (the function was not run: none of the " + strings.int_to_string(st.tries)
+    + " small inputs tried satisfies its requires, so there is no counterexample either way)"
+  }
+  else {
+    " (no counterexample in " + strings.int_to_string(st.runs) + " runs of the function on small inputs that satisfy its requires"
+    + (if st.runs < 200 { ", out of " + strings.int_to_string(st.tries) + " tried" } else { "" })
+    + (if len(untaken_ifs) == 0 { "" } else { "; no run took " + strings.join(untaken_ifs, ", ") })
+    + ": a bug may need other inputs; if the property holds, the proof needs a hint, an assert or a lemma; "
+    + "in a long body, moving part of it into a function with a contract often helps more: see 'Hints and lemmas' in quod reference)"
+  }
+}
+
+// --- inputs from the solver, at a fixed length ----------------------------------------------------
+
+// Few random inputs satisfy a quantified requires (four strictly increasing values from 10 up). For
+// each length 0..6 of the sequence parameters, a sequence is that many unknowns, so the requires
+// unfolds into a formula without quantifiers, easy for the solver; a random bound on one unknown
+// varies the inputs from one try to the next. The commands go to the shared session, with its
+// counter of fresh names: the host runs them, and gives back the solver's answers.
+
+// A value in a bounded problem: sequences have a known length, so a quantifier over a known range
+// unfolds into a conjunction and `len` is a number. Scalars are SMT terms, or numbers and booleans
+// when known (so that ranges and lengths stay known).
+enum BVal {
+  BInt(int),
+  BBool(bool),
+  BTerm(string),
+  BSeq(seq<BVal>),
+  BTup(seq<BVal>),
+}
+
+// A bounded value, or Unbounded: what the bounded translation does not cover (a call, a slice with
+// unknown bounds...), whose conjunct is left out.
+enum BR {
+  B(BVal),
+  Unbounded,
+}
+
+fn int_lit(v: int) -> string {
+  if v < 0 { "(- " + strings.int_to_string(-v) + ")" } else { strings.int_to_string(v) }
+}
+
+fn scalar_fact(term: string) -> string {
+  "(and (<= 0 " + term + ") (<= " + term + " 1114111) (not (and (<= 55296 " + term + ") (<= " + term + " 57343))))"
+}
+
+fn bound_fact(t: typed.Ty, term: string) -> string {
+  match t {
+    TI64 => "(and (<= (- 9223372036854775808) " + term + ") (<= " + term + " 9223372036854775807))",
+    _ => "(and (<= (- 2147483648) " + term + ") (<= " + term + " 2147483647))",
+  }
+}
+
+// The term of a scalar ("" for a sequence or a tuple: Unbounded).
+fn bterm(b: BVal) -> string {
+  match b {
+    BInt(n) => int_lit(n),
+    BBool(v) => if v { "true" } else { "false" },
+    BTerm(t) => t,
+    _ => "",
+  }
+}
+
+fn is_scalar_b(b: BVal) -> bool {
+  match b {
+    BSeq(_) => false,
+    BTup(_) => false,
+    _ => true,
+  }
+}
+
+fn all_scalar_b(bs: seq<BVal>, k: nat) -> bool
+  decreases len(bs) - k
+{
+  k >= len(bs) || (is_scalar_b(bs[k]) && all_scalar_b(bs, k + 1))
+}
+
+fn bterms(bs: seq<BVal>, k: nat) -> seq<string>
+  decreases len(bs) - k
+{
+  if k >= len(bs) { [] } else { [bterm(bs[k])] + bterms(bs, k + 1) }
+}
+
+fn has_b(bs: seq<BVal>, x: BVal, k: nat) -> bool
+  decreases len(bs) - k
+{
+  k < len(bs) && (bs[k] == x || has_b(bs, x, k + 1))
+}
+
+fn without_b(bs: seq<BVal>, x: BVal, k: nat) -> seq<BVal>
+  decreases len(bs) - k
+{
+  if k >= len(bs) { [] } else { (if bs[k] == x { [] } else { [bs[k]] }) + without_b(bs, x, k + 1) }
+}
+
+fn conj_b(parts: seq<BVal>) -> BR {
+  if has_b(parts, BBool(false), 0) { B(BBool(false)) }
+  else if len(without_b(parts, BBool(true), 0)) == 0 { B(BBool(true)) }
+  else if len(without_b(parts, BBool(true), 0)) == 1 { B(without_b(parts, BBool(true), 0)[0]) }
+  else if !all_scalar_b(without_b(parts, BBool(true), 0), 0) { Unbounded }
+  else { B(BTerm("(and " + strings.join(bterms(without_b(parts, BBool(true), 0), 0), " ") + ")")) }
+}
+
+fn disj_b(parts: seq<BVal>) -> BR {
+  if has_b(parts, BBool(true), 0) { B(BBool(true)) }
+  else if len(without_b(parts, BBool(false), 0)) == 0 { B(BBool(false)) }
+  else if len(without_b(parts, BBool(false), 0)) == 1 { B(without_b(parts, BBool(false), 0)[0]) }
+  else if !all_scalar_b(without_b(parts, BBool(false), 0), 0) { Unbounded }
+  else { B(BTerm("(or " + strings.join(bterms(without_b(parts, BBool(false), 0), 0), " ") + ")")) }
+}
+
+// a == b, element by element for sequences and tuples.
+fn equal_b(a: BVal, b: BVal, fuel: nat) -> BR
+  decreases fuel, 1
+{
+  if fuel == 0 { Unbounded }
+  else {
+    match a {
+      BSeq(l1) => match b { BSeq(l2) => if len(l1) != len(l2) { B(BBool(false)) } else { equal_parts(l1, l2, 0, [], fuel - 1) }, _ => term_eq(a, b) },
+      BTup(l1) => match b { BTup(l2) => equal_parts(l1, l2, 0, [], fuel - 1), _ => term_eq(a, b) },
+      BInt(x) => match b { BInt(y) => B(BBool(x == y)), _ => term_eq(a, b) },
+      BBool(x) => match b { BBool(y) => B(BBool(x == y)), _ => term_eq(a, b) },
+      _ => term_eq(a, b),
+    }
+  }
+}
+
+fn term_eq(a: BVal, b: BVal) -> BR {
+  if is_scalar_b(a) && is_scalar_b(b) { B(BTerm("(= " + bterm(a) + " " + bterm(b) + ")")) } else { Unbounded }
+}
+
+fn equal_parts(l1: seq<BVal>, l2: seq<BVal>, k: nat, acc: seq<BVal>, fuel: nat) -> BR
+  decreases fuel, 0, len(l1) - k
+{
+  if k >= len(l1) || k >= len(l2) { conj_b(acc) }
+  else {
+    match equal_b(l1[k], l2[k], fuel) {
+      B(x) => equal_parts(l1, l2, k + 1, acc + [x], fuel),
+      Unbounded => Unbounded,
+    }
+  }
+}
+
+fn b_items(b: BR) -> option.Option<seq<BVal>> {
+  match b {
+    B(v) => match v { BSeq(l) => option.Some(l), _ => option.None },
+    Unbounded => option.None,
+  }
+}
+
+fn b_known(b: BR) -> option.Option<int> {
+  match b {
+    B(v) => match v { BInt(n) => option.Some(n), _ => option.None },
+    Unbounded => option.None,
+  }
+}
+
+fn b_scalar(b: BR) -> BR {
+  match b {
+    B(v) => if is_scalar_b(v) { b } else { Unbounded },
+    Unbounded => Unbounded,
+  }
+}
+
+// e in a bounded problem.
+fn bexpr(env: map<string, BVal>, e: typed.TExpr, fuel: nat) -> BR
+  decreases fuel, e, 1
+{
+  match e.kind {
+    KInt(n) => B(BInt(n)),
+    KBool(b) => B(BBool(b)),
+    KVar(n) => if n in env { B(env[n]) } else { Unbounded },
+    KSeq(_) => b_list(env, e, fuel, true),
+    KTuple(_) => b_list(env, e, fuel, false),
+    KLen(_) => match b_items(bexpr(env, eval.part(e, 0), fuel)) { Some(l) => B(BInt(len(l))), None => Unbounded },
+    KIndex(_, _) => b_index(env, e, fuel),
+    KSlice(_, _, _) => b_slice(env, e, fuel),
+    KProj(_, k) => match bexpr(env, eval.part(e, 0), fuel) { B(v) => match v { BTup(l) => if k < len(l) { B(l[k]) } else { Unbounded }, _ => Unbounded }, Unbounded => Unbounded },
+    KNeg(_) =>
+      match b_scalar(bexpr(env, eval.part(e, 0), fuel)) {
+        B(v) => match v { BInt(n) => B(BInt(-n)), _ => B(BTerm("(- " + bterm(v) + ")")) },
+        Unbounded => Unbounded,
+      },
+    KNot(_) =>
+      match b_scalar(bexpr(env, eval.part(e, 0), fuel)) {
+        B(v) => match v { BBool(x) => B(BBool(!x)), _ => B(BTerm("(not " + bterm(v) + ")")) },
+        Unbounded => Unbounded,
+      },
+    KArith(_, _, _) => b_binary(env, e, fuel),
+    KCmp(_, _, _) => b_binary(env, e, fuel),
+    KEq(_, _) => b_binary(env, e, fuel),
+    KConcat(_, _) => b_binary(env, e, fuel),
+    KLogic(_, _, _) => b_logic(env, e, fuel),
+    KIf(_, _, _) => b_if(env, e, fuel),
+    KQuant(_, _, _, _, _) => b_quant(env, e, fuel),
+    KToNat(_) => bexpr(env, eval.part(e, 0), fuel),
+    KConvert(_) => bexpr(env, eval.part(e, 0), fuel),
+    _ => Unbounded,
+  }
+}
+
+fn b_parts(env: map<string, BVal>, e: typed.TExpr, fuel: nat, k: nat, acc: seq<BVal>) -> option.Option<seq<BVal>>
+  decreases fuel, e, 0, eval.parts(e) - k
+{
+  if k >= eval.parts(e) { option.Some(acc) }
+  else {
+    match bexpr(env, eval.part(e, k), fuel) {
+      B(v) => b_parts(env, e, fuel, k + 1, acc + [v]),
+      Unbounded => option.None,
+    }
+  }
+}
+
+fn b_list(env: map<string, BVal>, e: typed.TExpr, fuel: nat, is_seq: bool) -> BR
+  decreases fuel, e, 0, eval.parts(e) + 3
+{
+  match b_parts(env, e, fuel, 0, []) {
+    Some(vs) => B(if is_seq { BSeq(vs) } else { BTup(vs) }),
+    None => Unbounded,
+  }
+}
+
+fn b_index(env: map<string, BVal>, e: typed.TExpr, fuel: nat) -> BR
+  decreases fuel, e, 0, eval.parts(e) + 3
+{
+  match b_items(bexpr(env, eval.part(e, 0), fuel)) {
+    Some(l) =>
+      match bexpr(env, eval.part(e, 1), fuel) {
+        B(i) =>
+          match i {
+            BInt(k) => if k >= 0 && k < len(l) { B(l[k]) } else { Unbounded },
+            _ =>
+              if len(l) > 0 && all_scalar_b(l, 0) && is_scalar_b(i) { B(BTerm(picked(bterm(i), l, 0))) }
+              else { Unbounded },
+          },
+        Unbounded => Unbounded,
+      },
+    None => Unbounded,
+  }
+}
+
+// The element an unknown index picks (out of bounds, the last one: such an input fails the
+// evaluator's check of the requires).
+fn picked(t: string, l: seq<BVal>, k: nat) -> string
+  decreases len(l) - k
+{
+  if k + 1 >= len(l) { if k < len(l) { bterm(l[k]) } else { "" } }
+  else { "(ite (= " + t + " " + strings.int_to_string(k) + ") " + bterm(l[k]) + " " + picked(t, l, k + 1) + ")" }
+}
+
+fn b_slice(env: map<string, BVal>, e: typed.TExpr, fuel: nat) -> BR
+  decreases fuel, e, 0, eval.parts(e) + 3
+{
+  match e.kind {
+    KSlice(_, lo, hi) =>
+      match b_parts(env, e, fuel, 0, []) {
+        Some(vs) =>
+          match vs[0] {
+            BSeq(l) =>
+              slice_b(l, if option.is_some(lo) { known_of(vs[1]) } else { option.Some(0) },
+                      if option.is_some(hi) { known_of(vs[len(vs) - 1]) } else { option.Some(len(l)) }),
+            _ => Unbounded,
+          },
+        None => Unbounded,
+      },
+    _ => Unbounded,
+  }
+}
+
+fn known_of(b: BVal) -> option.Option<int> {
+  match b {
+    BInt(n) => option.Some(n),
+    _ => option.None,
+  }
+}
+
+fn slice_b(l: seq<BVal>, lo: option.Option<int>, hi: option.Option<int>) -> BR {
+  match lo {
+    Some(a) => match hi { Some(b) => if a < 0 || a > b || b > len(l) { Unbounded } else { B(BSeq(l[a..b])) }, None => Unbounded },
+    None => Unbounded,
+  }
+}
+
+fn arith_op(op: string) -> string {
+  if op == "/" { "div" } else if op == "%" { "mod" } else { op }
+}
+
+fn b_binary(env: map<string, BVal>, e: typed.TExpr, fuel: nat) -> BR
+  decreases fuel, e, 0, eval.parts(e) + 3
+{
+  match b_parts(env, e, fuel, 0, []) {
+    Some(vs) =>
+      match e.kind {
+        KArith(op, _, _) => arith_b(op, vs[0], vs[1]),
+        KCmp(op, _, _) =>
+          match vs[0] {
+            BInt(x) => match vs[1] { BInt(y) => B(BBool(if op == "<" { x < y } else if op == "<=" { x <= y } else if op == ">" { x > y } else { x >= y })), _ => op_term(op, vs[0], vs[1]) },
+            _ => op_term(op, vs[0], vs[1]),
+          },
+        KEq(_, _) => equal_b(vs[0], vs[1], 100),
+        KConcat(_, _) =>
+          match vs[0] { BSeq(a) => match vs[1] { BSeq(b) => B(BSeq(a + b)), _ => Unbounded }, _ => Unbounded },
+        _ => Unbounded,
+      },
+    None => Unbounded,
+  }
+}
+
+fn op_term(op: string, x: BVal, y: BVal) -> BR {
+  if is_scalar_b(x) && is_scalar_b(y) { B(BTerm("(" + op + " " + bterm(x) + " " + bterm(y) + ")")) } else { Unbounded }
+}
+
+fn arith_b(op: string, x: BVal, y: BVal) -> BR {
+  match x {
+    BInt(a) =>
+      match y {
+        BInt(b) =>
+          if op == "+" { B(BInt(a + b)) }
+          else if op == "-" { B(BInt(a - b)) }
+          else if op == "*" { B(BInt(a * b)) }
+          else if b != 0 { B(BInt(if op == "/" { a / b } else { a % b })) }
+          else { op_term(arith_op(op), x, y) },
+        _ => op_term(arith_op(op), x, y),
+      },
+    _ => op_term(arith_op(op), x, y),
+  }
+}
+
+fn b_logic(env: map<string, BVal>, e: typed.TExpr, fuel: nat) -> BR
+  decreases fuel, e, 0, eval.parts(e) + 3
+{
+  match e.kind {
+    KLogic(op, _, _) =>
+      if op == "==>" {
+        match bexpr(env, eval.part(e, 0), fuel) {
+          B(a) =>
+            if a == BBool(false) { B(BBool(true)) }
+            else if a == BBool(true) { bexpr(env, eval.part(e, 1), fuel) }
+            else {
+              match b_scalar(bexpr(env, eval.part(e, 1), fuel)) {
+                B(b) => if is_scalar_b(a) { B(BTerm("(=> " + bterm(a) + " " + bterm(b) + ")")) } else { Unbounded },
+                Unbounded => Unbounded,
+              }
+            },
+          Unbounded => Unbounded,
+        }
+      }
+      else {
+        match b_parts(env, e, fuel, 0, []) {
+          Some(vs) => if op == "&&" { conj_b(vs) } else if op == "||" { disj_b(vs) } else { equal_b(vs[0], vs[1], 100) },
+          None => Unbounded,
+        }
+      },
+    _ => Unbounded,
+  }
+}
+
+fn b_if(env: map<string, BVal>, e: typed.TExpr, fuel: nat) -> BR
+  decreases fuel, e, 0, eval.parts(e) + 3
+{
+  match bexpr(env, eval.part(e, 0), fuel) {
+    B(c) =>
+      if c == BBool(true) { bexpr(env, eval.part(e, 1), fuel) }
+      else if c == BBool(false) { bexpr(env, eval.part(e, 2), fuel) }
+      else {
+        match b_scalar(bexpr(env, eval.part(e, 1), fuel)) {
+          B(a) =>
+            match b_scalar(bexpr(env, eval.part(e, 2), fuel)) {
+              B(b) => if is_scalar_b(c) { B(BTerm("(ite " + bterm(c) + " " + bterm(a) + " " + bterm(b) + ")")) } else { Unbounded },
+              Unbounded => Unbounded,
+            },
+          Unbounded => Unbounded,
+        }
+      },
+    Unbounded => Unbounded,
+  }
+}
+
+fn b_quant(env: map<string, BVal>, e: typed.TExpr, fuel: nat) -> BR
+  decreases fuel, e, 0, eval.parts(e) + 3
+{
+  match e.kind {
+    KQuant(is_all, name, _, _, _) =>
+      match b_known(bexpr(env, eval.part(e, 0), fuel)) {
+        Some(a) =>
+          match b_known(bexpr(env, eval.part(e, 1), fuel)) {
+            Some(b) => if b - a > 60 { Unbounded } else { b_unfold(env, e, fuel, is_all, name, a, b, []) },
+            None => Unbounded,
+          },
+        None => Unbounded,
+      },
+    _ => Unbounded,
+  }
+}
+
+fn b_unfold(env: map<string, BVal>, e: typed.TExpr, fuel: nat, is_all: bool, name: string, i: int, hi: int, acc: seq<BVal>) -> BR
+  requires eval.parts(e) == 3
+  decreases fuel, e, 0, if i < hi { hi - i } else { 0 }
+{
+  if i >= hi { if is_all { conj_b(acc) } else { disj_b(acc) } }
+  else {
+    match bexpr(put(env, name, BInt(i)), eval.part(e, 2), fuel) {
+      B(v) => b_unfold(env, e, fuel, is_all, name, i + 1, hi, acc + [v]),
+      Unbounded => Unbounded,
+    }
+  }
+}
+
+// --- the dialogue with the solver ------------------------------------------------------------------
+
+// An unknown of a try: its constant, and the type of its value.
+struct Unknown {
+  name: string,
+  ty: typed.Ty,
+}
+
+// The search for inputs: the lengths to try and where it is, the inputs found, the generator, the
+// counter of fresh names of the shared session, and the try waiting for the solver's answer.
+struct Search {
+  c: Ctx,
+  lengths: seq<int>,
+  li: nat,
+  attempt: nat,
+  feasible: bool,
+  found: seq<seq<eval.Value>>,
+  seen: set<string>,
+  rnd: Rnd,
+  n: nat,
+  timeout: nat,
+  unknowns: seq<Unknown>,
+  env: map<string, BVal>,
+}
+
+// What the host does next: send `lines`; then, unless done, a check-sat when `check` (else the
+// answer is "unsat"), and when the answer is not "unsat", a get-value of `asks`.
+struct Step {
+  search: Search,
+  lines: seq<string>,
+  check: bool,
+  asks: seq<string>,
+  done: bool,
+}
+
+fn limits(ms: nat) -> seq<string> {
+  ["(set-option :rlimit " + strings.int_to_string(ms * 4000) + ")", "(set-option :timeout " + strings.int_to_string(ms * 16) + ")"]
+}
+
+fn scalar_ty(t: typed.Ty) -> bool {
+  t == typed.TInt || t == typed.TNat || t == typed.TBool || t == typed.TChar || t == typed.TI32 || t == typed.TI64
+}
+
+fn all_scalar_tys(ts: seq<typed.Ty>, k: nat) -> bool
+  decreases len(ts) - k
+{
+  k >= len(ts) || (scalar_ty(ts[k]) && all_scalar_tys(ts, k + 1))
+}
+
+fn supported(t: typed.Ty) -> bool {
+  match t {
+    TTuple(ts) => all_scalar_tys(ts, 0),
+    TSeq(e) => match e { TTuple(ts) => all_scalar_tys(ts, 0), _ => scalar_ty(e) },
+    _ => scalar_ty(t),
+  }
+}
+
+fn all_supported(ps: seq<typed.TParam>, k: nat) -> bool
+  decreases len(ps) - k
+{
+  k >= len(ps) || (supported(ps[k].ty) && all_supported(ps, k + 1))
+}
+
+fn small_lengths(cs: seq<int>, k: nat, acc: seq<int>) -> seq<int>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { acc }
+  else if cs[k] > 6 && cs[k] <= 50 && !int_in(acc, cs[k], 0) { small_lengths(cs, k + 1, acc + [cs[k]]) }
+  else { small_lengths(cs, k + 1, acc) }
+}
+
+fn int_in(xs: seq<int>, x: int, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == x || int_in(xs, x, k + 1))
+}
+
+// The start of the search, after the first runs (`st`): nothing when the function has no requires,
+// or a parameter of a type the bounded problem does not cover.
+fn search_start(c: Ctx, st: Runs, n: nat, timeout: nat) -> Step {
+  if len(c.f.pre) == 0 || !all_supported(c.f.params, 0) {
+    Step(Search(c, [], 0, 0, true, [], set_of([]), st.rnd, n, timeout, [], map_of([])), [], false, [], true)
+  }
+  else {
+    next_try(Search(c, small_lengths(c.consts, 0, [0, 1, 2, 3, 4, 5, 6]), 0, 0, true, [], set_of([]), st.rnd, n, timeout, [], map_of([])),
+             limits(if timeout < 300 { timeout } else { 300 }), 800)
+  }
+}
+
+// The next try that runs (at most 40 inputs; a length the requires rules out is not tried again).
+fn next_try(s: Search, lines: seq<string>, fuel: nat) -> Step
+  decreases fuel
+{
+  if s.li >= len(s.lengths) || fuel == 0 { Step(s, lines + limits(s.timeout), false, [], true) }
+  else if s.attempt >= 12 { next_try(s with { li: s.li + 1, attempt: 0, feasible: true }, lines, fuel - 1) }
+  else if len(s.found) >= 40 || !s.feasible { next_try(s with { attempt: s.attempt + 1 }, lines, fuel - 1) }
+  else { try_of(s, lines, unknowns_of(s.c.f.params, 0, s.lengths[s.li], Fresh([], map_of([]), [], s.n))) }
+}
+
+// The unknowns of the parameters, and their declarations.
+struct Fresh {
+  unknowns: seq<Unknown>,
+  env: map<string, BVal>,
+  lines: seq<string>,
+  n: nat,
+}
+
+fn fresh_one(fr: Fresh, t: typed.Ty) -> Fresh {
+  Fresh(fr.unknowns + [Unknown("in@" + strings.int_to_string(fr.n + 1), t)], fr.env,
+        fr.lines + ["(declare-const in@" + strings.int_to_string(fr.n + 1) + (if t == typed.TBool { " Bool)" } else { " Int)" })]
+        + (if t == typed.TNat { ["(assert (>= in@" + strings.int_to_string(fr.n + 1) + " 0))"] } else { [] })
+        + (if t == typed.TChar { ["(assert " + scalar_fact("in@" + strings.int_to_string(fr.n + 1)) + ")"] } else { [] })
+        + (if eval.is_bounded(t) { ["(assert " + bound_fact(t, "in@" + strings.int_to_string(fr.n + 1)) + ")"] } else { [] }),
+        fr.n + 1)
+}
+
+fn last_term(fr: Fresh) -> BVal {
+  if len(fr.unknowns) > 0 { BTerm(fr.unknowns[len(fr.unknowns) - 1].name) } else { BBool(false) }
+}
+
+// One value of type t: a tuple is an unknown per component.
+struct One {
+  fr: Fresh,
+  value: BVal,
+}
+
+fn one(fr: Fresh, t: typed.Ty) -> One {
+  match t {
+    TTuple(ts) => tuple_one(ts, 0, fr, []),
+    _ => One(fresh_one(fr, t), last_term(fresh_one(fr, t))),
+  }
+}
+
+fn tuple_one(ts: seq<typed.Ty>, k: nat, fr: Fresh, acc: seq<BVal>) -> One
+  decreases len(ts) - k
+{
+  if k >= len(ts) { One(fr, BTup(acc)) } else { tuple_one(ts, k + 1, fresh_one(fr, ts[k]), acc + [last_term(fresh_one(fr, ts[k]))]) }
+}
+
+fn many(fr: Fresh, t: typed.Ty, n: int, acc: seq<BVal>) -> One
+  decreases if n > 0 { n } else { 0 }
+{
+  if n <= 0 { One(fr, BSeq(acc)) } else { many_next(t, n, acc, one(fr, t)) }
+}
+
+fn many_next(t: typed.Ty, n: int, acc: seq<BVal>, o: One) -> One
+  requires n > 0
+  decreases n, 0
+{
+  many(o.fr, t, n - 1, acc + [o.value])
+}
+
+fn unknowns_of(ps: seq<typed.TParam>, k: nat, length: int, fr: Fresh) -> Fresh
+  decreases len(ps) - k
+{
+  if k >= len(ps) { fr }
+  else {
+    match ps[k].ty {
+      TSeq(e) => unknowns_of(ps, k + 1, length, bound_param(ps[k].name, many(fr, e, length, []))),
+      _ => unknowns_of(ps, k + 1, length, bound_param(ps[k].name, one(fr, ps[k].ty))),
+    }
+  }
+}
+
+fn bound_param(name: string, o: One) -> Fresh {
+  o.fr with { env: put(o.fr.env, name, o.value) }
+}
+
+// The requires, each conjunct the bounded problem covers.
+fn stated(env: map<string, BVal>, rs: seq<typed.TExpr>, k: nat) -> seq<string>
+  decreases len(rs) - k
+{
+  if k >= len(rs) { [] }
+  else {
+    (match bexpr(env, rs[k], 1000) {
+      B(v) => if is_scalar_b(v) { ["(assert " + bterm(v) + ")"] } else { [] },
+      Unbounded => [],
+    }) + stated(env, rs, k + 1)
+  }
+}
+
+// The elements of the sequence parameters that are unknowns, in order.
+fn elements(ps: seq<typed.TParam>, env: map<string, BVal>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] }
+  else {
+    (if ps[k].name in env { match env[ps[k].name] { BSeq(items) => term_names(items, 0), _ => [] } } else { [] }) + elements(ps, env, k + 1)
+  }
+}
+
+fn term_names(bs: seq<BVal>, k: nat) -> seq<string>
+  decreases len(bs) - k
+{
+  if k >= len(bs) { [] } else { (match bs[k] { BTerm(c) => [c], _ => [] }) + term_names(bs, k + 1) }
+}
+
+fn int_unknowns(us: seq<Unknown>, k: nat) -> seq<string>
+  decreases len(us) - k
+{
+  if k >= len(us) { [] } else { (if us[k].ty != typed.TBool { [us[k].name] } else { [] }) + int_unknowns(us, k + 1) }
+}
+
+// Commands drawn with the generator.
+struct Drawn2 {
+  lines: seq<string>,
+  rnd: Rnd,
+}
+
+// A random bound on an unknown: one of the bounds, or a number in -100..100.
+fn bound_on(c: string, bounds: seq<int>, r: Rnd) -> Drawn2 {
+  if below(r, 2).value == 0 { bound_line(c, bounds[pool_index(below(below(r, 2).rnd, len(bounds)).value, len(bounds))], below(below(r, 2).rnd, len(bounds)).rnd) }
+  else { bound_line(c, between(below(r, 2).rnd, -100, 101).value, between(below(r, 2).rnd, -100, 101).rnd) }
+}
+
+fn bound_line(c: string, b: int, r: Rnd) -> Drawn2 {
+  Drawn2(["(assert (" + (if below(r, 2).value == 0 { ">=" } else { "<=" }) + " " + c + " " + int_lit(b) + "))"], below(r, 2).rnd)
+}
+
+fn against(c: string, op: string, els: seq<string>, k: nat) -> seq<string>
+  decreases len(els) - k
+{
+  if k >= len(els) { [] } else { ["(assert (" + op + " " + c + " " + els[k] + "))"] + against(c, op, els, k + 1) }
+}
+
+// After the first try: on each int parameter one time in two a threshold against the elements
+// (at an element, above all, below all) or else one time in two a bound; then a bound on one unknown.
+fn varied(ps: seq<typed.TParam>, env: map<string, BVal>, els: seq<string>, bounds: seq<int>, k: nat, d: Drawn2) -> Drawn2
+  decreases len(ps) - k
+{
+  if k >= len(ps) { d }
+  else if (ps[k].ty == typed.TInt || ps[k].ty == typed.TNat) && ps[k].name in env && term_of(env[ps[k].name]) != "" {
+    varied(ps, env, els, bounds, k + 1, vary_one(term_of(env[ps[k].name]), els, bounds, d))
+  }
+  else { varied(ps, env, els, bounds, k + 1, d) }
+}
+
+fn term_of(b: BVal) -> string {
+  match b {
+    BTerm(c) => c,
+    _ => "",
+  }
+}
+
+fn vary_one(c: string, els: seq<string>, bounds: seq<int>, d: Drawn2) -> Drawn2 {
+  if len(els) > 0 && below(d.rnd, 2).value == 0 { threshold(c, els, Drawn2(d.lines, below(d.rnd, 2).rnd)) }
+  else if len(els) > 0 { maybe_bound(c, bounds, Drawn2(d.lines, below(d.rnd, 2).rnd)) }
+  else { maybe_bound(c, bounds, d) }
+}
+
+fn threshold(c: string, els: seq<string>, d: Drawn2) -> Drawn2 {
+  if below(d.rnd, 3).value == 0 {
+    Drawn2(d.lines + ["(assert (= " + c + " " + els[pool_index(below(below(d.rnd, 3).rnd, len(els)).value, len(els))] + "))"], below(below(d.rnd, 3).rnd, len(els)).rnd)
+  }
+  else if below(d.rnd, 3).value == 1 { Drawn2(d.lines + against(c, ">", els, 0), below(d.rnd, 3).rnd) }
+  else { Drawn2(d.lines + against(c, "<", els, 0), below(d.rnd, 3).rnd) }
+}
+
+fn maybe_bound(c: string, bounds: seq<int>, d: Drawn2) -> Drawn2 {
+  if below(d.rnd, 2).value == 0 { appended(d.lines, bound_on(c, bounds, below(d.rnd, 2).rnd)) } else { Drawn2(d.lines, below(d.rnd, 2).rnd) }
+}
+
+fn appended(lines: seq<string>, d: Drawn2) -> Drawn2 {
+  Drawn2(lines + d.lines, d.rnd)
+}
+
+fn try_of(s: Search, lines: seq<string>, fr: Fresh) -> Step {
+  try_with(s with { n: fr.n, unknowns: fr.unknowns, env: fr.env }, lines + ["(push 1)"] + fr.lines + stated(fr.env, s.c.f.pre, 0),
+           len(stated(fr.env, s.c.f.pre, 0)) > 0,
+           if s.attempt > 0 && len(int_unknowns(fr.unknowns, 0)) > 0 {
+             last_bound(int_unknowns(fr.unknowns, 0), s.c.consts + [-10, 0, 10, 50, 100],
+                        varied(s.c.f.params, fr.env, elements(s.c.f.params, fr.env, 0), s.c.consts + [-10, 0, 10, 50, 100], 0, Drawn2([], s.rnd)))
+           } else { Drawn2([], s.rnd) })
+}
+
+fn last_bound(ints: seq<string>, bounds: seq<int>, d: Drawn2) -> Drawn2 {
+  appended(d.lines, bound_on(ints[pool_index(below(d.rnd, len(ints)).value, len(ints))], bounds, below(d.rnd, len(ints)).rnd))
+}
+
+fn try_with(s: Search, lines: seq<string>, is_stated: bool, d: Drawn2) -> Step {
+  Step(s with { rnd: d.rnd }, lines + d.lines, is_stated, unknown_names(s.unknowns, 0), false)
+}
+
+fn unknown_names(us: seq<Unknown>, k: nat) -> seq<string>
+  decreases len(us) - k
+{
+  if k >= len(us) { [] } else { [us[k].name] + unknown_names(us, k + 1) }
+}
+
+// The solver's answer to the try, and the values of its unknowns when it is not "unsat".
+fn search_answer(s: Search, answer: string, values: string) -> Step {
+  next_try(found_from(s with { feasible: !(s.attempt == 0 && answer == "unsat") }, answer, values) with { attempt: s.attempt + 1 }, ["(pop 1)"], 800)
+}
+
+fn found_from(s: Search, answer: string, values: string) -> Search {
+  if answer == "unsat" { s }
+  else { found_input(s, input_of(s.c.f.params, s.env, model(s.unknowns, list_items(values), 0, map_of([])), 0, [])) }
+}
+
+fn found_input(s: Search, input: option.Option<seq<eval.Value>>) -> Search {
+  match input {
+    Some(vs) => if strings.join(texts_of(vs, 0), "|") in s.seen { s } else { s with { found: s.found + [vs], seen: add(s.seen, strings.join(texts_of(vs, 0), "|")) } },
+    None => s,
+  }
+}
+
+// The values of the unknowns the solver gave, by name (those it gave and that are understood).
+fn model(us: seq<Unknown>, items: seq<string>, k: nat, acc: map<string, eval.Value>) -> map<string, eval.Value>
+  decreases len(us) - k
+{
+  if k >= len(us) || k >= len(items) || len(us) != len(items) { acc }
+  else {
+    match model_value(us[k].ty, second(list_items(items[k]))) {
+      Some(v) => model(us, items, k + 1, put(acc, us[k].name, v)),
+      None => model(us, items, k + 1, acc),
+    }
+  }
+}
+
+fn second(xs: seq<string>) -> string {
+  if len(xs) == 2 { xs[1] } else { "" }
+}
+
+// A value of the model as a Quod value (None if not understood).
+fn model_value(t: typed.Ty, v: string) -> option.Option<eval.Value> {
+  if t == typed.TBool { if strings.trim(v) == "true" { option.Some(eval.VBool(true)) } else if strings.trim(v) == "false" { option.Some(eval.VBool(false)) } else { option.None } }
+  else if t == typed.TChar {
+    if len(strings.trim(v)) >= 1 && strings.all_digits(strings.trim(v)) && eval.is_scalar(strings.parse_int(strings.trim(v))) { option.Some(eval.VChar(strings.parse_int(strings.trim(v)))) } else { option.None }
+  }
+  else {
+    match int_value(v) {
+      Some(n) => option.Some(eval.VInt(n)),
+      None => option.None,
+    }
+  }
+}
+
+fn input_of(ps: seq<typed.TParam>, env: map<string, BVal>, m: map<string, eval.Value>, k: nat, acc: seq<eval.Value>) -> option.Option<seq<eval.Value>>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { option.Some(acc) }
+  else if !(ps[k].name in env) { option.None }
+  else {
+    match value_of(env[ps[k].name], m, 100) {
+      Some(v) => input_of(ps, env, m, k + 1, acc + [v]),
+      None => option.None,
+    }
+  }
+}
+
+fn value_of(b: BVal, m: map<string, eval.Value>, fuel: nat) -> option.Option<eval.Value>
+  decreases fuel, 1
+{
+  if fuel == 0 { option.None }
+  else {
+    match b {
+      BTerm(c) => if c in m { option.Some(m[c]) } else { option.None },
+      BInt(n) => option.Some(eval.VInt(n)),
+      BBool(x) => option.Some(eval.VBool(x)),
+      BSeq(l) => match values_of(l, m, fuel - 1, 0, []) { Some(vs) => option.Some(eval.VSeq(vs)), None => option.None },
+      BTup(l) => match values_of(l, m, fuel - 1, 0, []) { Some(vs) => option.Some(eval.VTuple(vs)), None => option.None },
+    }
+  }
+}
+
+fn values_of(l: seq<BVal>, m: map<string, eval.Value>, fuel: nat, k: nat, acc: seq<eval.Value>) -> option.Option<seq<eval.Value>>
+  decreases fuel, 0, len(l) - k
+{
+  if k >= len(l) { option.Some(acc) }
+  else {
+    match value_of(l[k], m, fuel) {
+      Some(v) => values_of(l, m, fuel, k + 1, acc + [v]),
+      None => option.None,
+    }
+  }
+}
+
+// --- S-expressions of the solver's answers -----------------------------------------------------------
+
+// The items of an S-expression list, "(a (b c) d)": "a", "(b c)", "d"; [] when s is not a list.
+fn list_items(s: string) -> seq<string> {
+  if len(strings.trim(s)) >= 2 && strings.trim(s)[0] == '(' && strings.trim(s)[len(strings.trim(s)) - 1] == ')' {
+    items_from(strings.trim(s)[1..len(strings.trim(s)) - 1], 0, 0, 0)
+  } else {
+    []
+  }
+}
+
+// The items of s from position i on, the current one starting at start, at this depth of parentheses.
+fn items_from(s: string, i: nat, start: nat, depth: nat) -> seq<string>
+  requires start <= i && i <= len(s)
+  decreases len(s) - i
+{
+  if i >= len(s) { if start < len(s) { [s[start..]] } else { [] } }
+  else if depth == 0 && strings.is_space(s[i]) { (if start < i { [s[start..i]] } else { [] }) + items_from(s, i + 1, i + 1, 0) }
+  else if s[i] == '(' { items_from(s, i + 1, start, depth + 1) }
+  else if s[i] == ')' { items_from(s, i + 1, start, if depth > 0 { depth - 1 } else { 0 }) }
+  else { items_from(s, i + 1, start, depth) }
+}
+
+// An integer of the model: "5" or "(- 5)".
+fn int_value(v: string) -> option.Option<int> {
+  if len(strings.trim(v)) >= 1 && strings.all_digits(strings.trim(v)) { option.Some(strings.parse_int(strings.trim(v))) }
+  else { negative(list_items(v)) }
+}
+
+fn negative(items: seq<string>) -> option.Option<int> {
+  if len(items) == 2 && items[0] == "-" && len(items[1]) >= 1 && strings.all_digits(items[1]) { option.Some(-strings.parse_int(items[1])) }
+  else { option.None }
+}
+
+// --- running the function on the solver's counterexample ----------------------------------------
+
+// The value a text shows (as eval.value_text writes it), of type t; None when it does not read as
+// one.
+fn read_value(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, s: string) -> option.Option<eval.Value>
+  decreases fuel, 0
+{
+  if fuel == 0 { option.None }
+  else {
+    match t {
+      TInt => read_int(strings.trim(s)),
+      TNat => read_int(strings.trim(s)),
+      TI32 => read_int(strings.trim(s)),
+      TI64 => read_int(strings.trim(s)),
+      TBool =>
+        if strings.trim(s) == "true" { option.Some(eval.VBool(true)) }
+        else if strings.trim(s) == "false" { option.Some(eval.VBool(false)) }
+        else { option.None },
+      TChar => read_char(strings.trim(s)),
+      TSeq(e) =>
+        if e == typed.TChar && enclosed(strings.trim(s), '"', '"') { seq_value(string_chars(inner(strings.trim(s)), 0)) }
+        else if enclosed(strings.trim(s), '[', ']') { seq_value(read_all(data, fuel - 1, e, shown_items(inner(strings.trim(s))), 0, [])) }
+        else { option.None },
+      TTuple(ts) =>
+        if enclosed(strings.trim(s), '(', ')') { tuple_value(read_each(data, fuel - 1, ts, shown_items(inner(strings.trim(s))), 0, [])) }
+        else { option.None },
+      TSet(e) =>
+        if enclosed(strings.trim(s), '{', '}') { set_value(read_all(data, fuel - 1, e, shown_items(inner(strings.trim(s))), 0, [])) }
+        else { option.None },
+      TMap(kt, vt) =>
+        if enclosed(strings.trim(s), '{', '}') { read_entries(data, fuel - 1, kt, vt, shown_items(inner(strings.trim(s))), 0, eval.VMap([], [])) }
+        else { option.None },
+      TData(n) => if n in data { read_data(data, fuel - 1, data[n], strings.trim(s)) } else { option.None },
+      TError => option.None,
+    }
+  }
+}
+
+fn read_all(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, items: seq<string>, k: nat, acc: seq<eval.Value>) -> option.Option<seq<eval.Value>>
+  decreases fuel, 1, len(items) - k
+{
+  if k >= len(items) { option.Some(acc) }
+  else {
+    match read_value(data, fuel, t, items[k]) {
+      Some(x) => read_all(data, fuel, t, items, k + 1, acc + [x]),
+      None => option.None,
+    }
+  }
+}
+
+fn read_each(data: map<string, typed.Data>, fuel: nat, ts: seq<typed.Ty>, items: seq<string>, k: nat, acc: seq<eval.Value>) -> option.Option<seq<eval.Value>>
+  decreases fuel, 1, len(items) - k
+{
+  if k >= len(items) { if k == len(ts) { option.Some(acc) } else { option.None } }
+  else if k >= len(ts) { option.None }
+  else {
+    match read_value(data, fuel, ts[k], items[k]) {
+      Some(x) => read_each(data, fuel, ts, items, k + 1, acc + [x]),
+      None => option.None,
+    }
+  }
+}
+
+fn read_entries(data: map<string, typed.Data>, fuel: nat, kt: typed.Ty, vt: typed.Ty, items: seq<string>, k: nat, m: eval.Value) -> option.Option<eval.Value>
+  decreases fuel, 1, len(items) - k
+{
+  if k >= len(items) { option.Some(m) }
+  else if top_at(items[k], ':', 0, 0, false, false) < 0 { option.None }
+  else {
+    match read_value(data, fuel, kt, items[k][..top_at(items[k], ':', 0, 0, false, false)]) {
+      Some(key) =>
+        match read_value(data, fuel, vt, items[k][top_at(items[k], ':', 0, 0, false, false) + 1..]) {
+          Some(x) => read_entries(data, fuel, kt, vt, items, k + 1, eval.put_entry(m, key, x)),
+          None => option.None,
+        },
+      None => option.None,
+    }
+  }
+}
+
+// A struct or an enum value: its case, and its fields in parentheses (named for a capability).
+fn read_data(data: map<string, typed.Data>, fuel: nat, d: typed.Data, s: string) -> option.Option<eval.Value>
+  decreases fuel, 1, 0
+{
+  if strings.find(s, "(") < 0 {
+    if eval.case_index(d, s, 0) < len(d.cases) && len(d.cases[eval.case_index(d, s, 0)].fields) == 0 { option.Some(eval.VData(s, [])) } else { option.None }
+  }
+  else if strings.find(s, "(") >= len(s) - 1 || s[len(s) - 1] != ')' { option.None }
+  else {
+    data_of(strings.trim(s[..strings.find(s, "(")]),
+            read_case(data, fuel, d, strings.trim(s[..strings.find(s, "(")]), unnamed(shown_items(s[strings.find(s, "(") + 1..len(s) - 1]), 0)))
+  }
+}
+
+fn read_case(data: map<string, typed.Data>, fuel: nat, d: typed.Data, name: string, items: seq<string>) -> option.Option<seq<eval.Value>>
+  decreases fuel, 1, 0
+{
+  if eval.case_index(d, name, 0) < len(d.cases) {
+    read_each(data, fuel, eval.field_tys(d.cases[eval.case_index(d, name, 0)].fields, 0), items, 0, [])
+  } else { option.None }
+}
+
+// The fields of a capability are shown with their names, "written=[...]".
+fn unnamed(items: seq<string>, k: nat) -> seq<string>
+  decreases len(items) - k
+{
+  if k >= len(items) { [] }
+  else if top_at(items[k], '=', 0, 0, false, false) >= 0 && strings.is_letter(items[k][0]) { [items[k][top_at(items[k], '=', 0, 0, false, false) + 1..]] + unnamed(items, k + 1) }
+  else { [items[k]] + unnamed(items, k + 1) }
+}
+
+fn data_of(name: string, xs: option.Option<seq<eval.Value>>) -> option.Option<eval.Value> {
+  match xs {
+    Some(vs) => option.Some(eval.VData(name, vs)),
+    None => option.None,
+  }
+}
+
+fn seq_value(xs: option.Option<seq<eval.Value>>) -> option.Option<eval.Value> {
+  match xs {
+    Some(vs) => option.Some(eval.VSeq(vs)),
+    None => option.None,
+  }
+}
+
+fn tuple_value(xs: option.Option<seq<eval.Value>>) -> option.Option<eval.Value> {
+  match xs {
+    Some(vs) => option.Some(eval.VTuple(vs)),
+    None => option.None,
+  }
+}
+
+fn set_value(xs: option.Option<seq<eval.Value>>) -> option.Option<eval.Value> {
+  match xs {
+    Some(vs) => option.Some(eval.VSet(added_all(vs, 0, []))),
+    None => option.None,
+  }
+}
+
+fn added_all(vs: seq<eval.Value>, k: nat, acc: seq<eval.Value>) -> seq<eval.Value>
+  decreases len(vs) - k
+{
+  if k >= len(vs) { acc } else { added_all(vs, k + 1, eval.add_element(acc, vs[k])) }
+}
+
+fn enclosed(s: string, a: char, b: char) -> bool {
+  len(s) >= 2 && s[0] == a && s[len(s) - 1] == b
+}
+
+fn inner(s: string) -> string {
+  if len(s) >= 2 { s[1..len(s) - 1] } else { "" }
+}
+
+fn read_int(s: string) -> option.Option<eval.Value> {
+  if strings.is_int(s) { option.Some(eval.VInt(strings.parse_int(s))) } else { option.None }
+}
+
+// 'a', or '\u{1F}' for a control character.
+fn read_char(s: string) -> option.Option<eval.Value> {
+  if !enclosed(s, '\'', '\'') || len(s) < 3 { option.None }
+  else if len(s) == 3 { option.Some(eval.VChar(code(s[1]))) }
+  else if strings.starts_with(inner(s), [char_of(92)] + "u{") && strings.ends_with(inner(s), "}") && len(inner(s)) > 4 {
+    char_value(hex_value(inner(s)[3..len(inner(s)) - 1], 0, 0))
+  }
+  else { option.None }
+}
+
+fn char_value(n: int) -> option.Option<eval.Value> {
+  if n >= 0 { option.Some(eval.VChar(n)) } else { option.None }
+}
+
+// The number written in hexadecimal, -1 if it is not one.
+fn hex_value(s: string, k: nat, acc: int) -> int
+  decreases len(s) - k
+{
+  if k >= len(s) { if len(s) == 0 { -1 } else { acc } }
+  else if hex_digit(s[k]) < 0 { -1 }
+  else { hex_value(s, k + 1, acc * 16 + hex_digit(s[k])) }
+}
+
+fn hex_digit(c: char) -> int {
+  if '0' <= c && c <= '9' { code(c) - 48 }
+  else if 'A' <= c && c <= 'F' { code(c) - 55 }
+  else if 'a' <= c && c <= 'f' { code(c) - 87 }
+  else { -1 }
+}
+
+// The characters of a string shown between quotes: a control character as \u{1F}.
+fn string_chars(s: string, i: nat) -> option.Option<seq<eval.Value>>
+  decreases len(s) - i
+{
+  if i >= len(s) { option.Some([]) }
+  else if s[i] == char_of(92) && i + 3 < len(s) && s[i + 1] == 'u' && s[i + 2] == '{' && close_at(s, i + 3) < len(s) {
+    chars_cons(char_value(hex_value(s[i + 3..close_at(s, i + 3)], 0, 0)), string_chars(s, close_at(s, i + 3) + 1))
+  }
+  else { chars_cons(option.Some(eval.VChar(code(s[i]))), string_chars(s, i + 1)) }
+}
+
+fn chars_cons(c: option.Option<eval.Value>, rest: option.Option<seq<eval.Value>>) -> option.Option<seq<eval.Value>> {
+  match c {
+    Some(x) =>
+      match rest {
+        Some(xs) => option.Some([x] + xs),
+        None => option.None,
+      },
+    None => option.None,
+  }
+}
+
+// The position of the first '}' from i on, len(s) if none.
+fn close_at(s: string, i: nat) -> nat
+  requires i <= len(s)
+  property i <= result && result <= len(s)
+  decreases len(s) - i
+{
+  if i >= len(s) { len(s) } else if s[i] == '}' { i } else { close_at(s, i + 1) }
+}
+
+// The items of a list shown by Quod, "1, (2, 3), \"a,b\"": split at the commas outside brackets
+// and quotes.
+fn shown_items(s: string) -> seq<string>
+  decreases len(s)
+{
+  if strings.trim(s) == "" { [] }
+  else if top_at(s, ',', 0, 0, false, false) < 0 { [strings.trim(s)] }
+  else { [strings.trim(s[..top_at(s, ',', 0, 0, false, false)])] + shown_items(s[top_at(s, ',', 0, 0, false, false) + 1..]) }
+}
+
+// The position of the first c from i on, outside brackets and quotes; -1 if none.
+fn top_at(s: string, c: char, i: nat, depth: int, in_string: bool, in_char: bool) -> int
+  requires i <= len(s)
+  property result == -1 || (i <= result && result < len(s))
+  decreases len(s) - i
+{
+  if i >= len(s) { -1 }
+  else if in_string { top_at(s, c, i + 1, depth, s[i] != '"', false) }
+  else if in_char { top_at(s, c, i + 1, depth, false, s[i] != '\'') }
+  else if s[i] == '"' { top_at(s, c, i + 1, depth, true, false) }
+  else if s[i] == '\'' { top_at(s, c, i + 1, depth, false, true) }
+  else if s[i] == c && depth == 0 { i }
+  else if s[i] == '(' || s[i] == '[' || s[i] == '{' { top_at(s, c, i + 1, depth + 1, false, false) }
+  else if s[i] == ')' || s[i] == ']' || s[i] == '}' { top_at(s, c, i + 1, depth - 1, false, false) }
+  else { top_at(s, c, i + 1, depth, false, false) }
+}
+
+// Run the function on the solver's counterexample (names and values as shown; a parameter it does
+// not give takes its zero value): "yes" when the run breaks the obligation, "no" when it breaks
+// nothing there (a state the code does not reach), "" when the run cannot tell.
+fn replay(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, label: string, start: nat, stop: nat, names: seq<string>, shown: seq<string>) -> string {
+  if len(names) == 0 { "" }
+  else {
+    match model_inputs(data, f.params, names, shown, 0, []) {
+      Some(vs) => replayed(data, fns, f, label, start, stop, vs),
+      None => "",
+    }
+  }
+}
+
+fn model_inputs(data: map<string, typed.Data>, ps: seq<typed.TParam>, names: seq<string>, shown: seq<string>, k: nat, acc: seq<eval.Value>) -> option.Option<seq<eval.Value>>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { option.Some(acc) }
+  else if shown_at(names, ps[k].name, 0) < len(names) && shown_at(names, ps[k].name, 0) < len(shown) {
+    match read_value(data, 100, ps[k].ty, shown[shown_at(names, ps[k].name, 0)]) {
+      Some(x) => if eval.fits(data, 100, ps[k].ty, x) { model_inputs(data, ps, names, shown, k + 1, acc + [x]) } else { option.None },
+      None => option.None,
+    }
+  }
+  else { model_inputs(data, ps, names, shown, k + 1, acc + [zero_value(data, ps[k].ty)]) }
+}
+
+fn shown_at(names: seq<string>, name: string, k: nat) -> nat
+  requires k <= len(names)
+  property k <= result && result <= len(names)
+  decreases len(names) - k
+{
+  if k >= len(names) { len(names) } else if names[k] == name { k } else { shown_at(names, name, k + 1) }
+}
+
+fn replayed(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, label: string, start: nat, stop: nat, vs: seq<eval.Value>) -> string {
+  match requires_true(eval.Cx(data, fns, false, 0, [], 1000000), f.pre, 0, eval.param_env(f.params, vs, 0, map_of([])), eval.Ev(0, set_of([]))) {
+    Held(ok, _) =>
+      if !ok { "" }
+      else {
+        match eval.run(eval.Cx(data, fns, true, 0, [], 1000000), 1000000000, f, vs, eval.Ev(0, set_of([]))) {
+          Ok(_, _) => "no",
+          Broken(l, a, b, _) => if l == label && a == start && b == stop { "yes" } else { "no" },
+          Cannot(_, _) => "",
+          Returned(_, _, _, _) => "no",
+        }
+      }
+  }
+}
+
+// --- completeness: two results the contract accepts ----------------------------------------------
+
+// A candidate of the solver (the inputs, then two results, as shown) confirmed by evaluation: the
+// inputs satisfy the requires, both results the ensures, and they differ (with accepted_only) or
+// the 'loose' relation does not hold of them. The witness as shown, [] if it is not one.
+fn confirm(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, shown: seq<string>, accepted_only: bool) -> seq<string> {
+  if len(shown) != len(f.params) + 2 { [] }
+  else {
+    match read_all_tys(data, param_tys(f.params, 0) + [f.ret, f.ret], shown, 0, []) {
+      Some(vs) => confirm_values(data, fns, f, vs, accepted_only),
+      None => [],
+    }
+  }
+}
+
+fn read_all_tys(data: map<string, typed.Data>, ts: seq<typed.Ty>, shown: seq<string>, k: nat, acc: seq<eval.Value>) -> option.Option<seq<eval.Value>>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { option.Some(acc) }
+  else if k >= len(shown) { option.None }
+  else {
+    match read_value(data, 100, ts[k], shown[k]) {
+      Some(x) => read_all_tys(data, ts, shown, k + 1, acc + [x]),
+      None => option.None,
+    }
+  }
+}
+
+fn confirm_values(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, vs: seq<eval.Value>, accepted_only: bool) -> seq<string> {
+  if len(vs) != len(f.params) + 2 { [] }
+  else if !all_fit_params(data, f.params, vs, 0) || !eval.fits(data, 100, f.ret, vs[len(f.params)]) || !eval.fits(data, 100, f.ret, vs[len(f.params) + 1]) { [] }
+  else {
+    match requires_true(eval.Cx(data, fns, false, 0, [], 1000000), f.pre, 0, eval.param_env(f.params, vs, 0, map_of([])), eval.Ev(0, set_of([]))) {
+      Held(ok, ev1) =>
+        if !ok { [] }
+        else {
+          match ensures_both(eval.Cx(data, fns, false, 0, [], 1000000), f.post, 0, eval.param_env(f.params, vs, 0, map_of([])), vs[len(f.params)], vs[len(f.params) + 1], ev1) {
+            Held(ok2, _) =>
+              if ok2 && paired(data, fns, f, eval.param_env(f.params, vs, 0, map_of([])), vs[len(f.params)], vs[len(f.params) + 1], accepted_only) { texts_of(vs, 0) }
+              else { [] },
+          }
+        }
+    }
+  }
+}
+
+fn all_fit_params(data: map<string, typed.Data>, ps: seq<typed.TParam>, vs: seq<eval.Value>, k: nat) -> bool
+  decreases len(ps) - k
+{
+  k >= len(ps) || (k < len(vs) && eval.fits(data, 100, ps[k].ty, vs[k]) && all_fit_params(data, ps, vs, k + 1))
+}
+
+// Each ensures, of the result a then of the result b.
+fn ensures_both(cx: eval.Cx, es: seq<typed.TExpr>, k: nat, env: map<string, eval.Value>, a: eval.Value, b: eval.Value, ev: eval.Ev) -> Held
+  decreases len(es) - k
+{
+  if k >= len(es) { Held(true, ev) }
+  else {
+    match requires_true(cx, [es[k]], 0, put(env, "result", a), ev) {
+      Held(ok, ev1) =>
+        if !ok { Held(false, ev1) }
+        else {
+          match requires_true(cx, [es[k]], 0, put(env, "result", b), ev1) {
+            Held(ok2, ev2) => if !ok2 { Held(false, ev2) } else { ensures_both(cx, es, k + 1, env, a, b, ev2) },
+          }
+        }
+    }
+  }
+}
+
+fn paired(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, env: map<string, eval.Value>, a: eval.Value, b: eval.Value, accepted_only: bool) -> bool {
+  if accepted_only { a != b }
+  else {
+    match f.relax {
+      Some(l) =>
+        match eval.expr(eval.Cx(data, fns, false, 0, [], 1000000), 1000000000, l.relation, put(put(env, l.left, a), l.right, b), eval.Ev(0, set_of([]))) {
+          Ok(x, _) => x == eval.VBool(false),
+          Broken(_, _, _, _) => false,
+          Cannot(_, _) => false,
+          Returned(_, _, _, _) => false,
+        },
+      None => a != b,
+    }
+  }
+}
+
+// When the solver gives no usable model: small random inputs that satisfy the requires (seed 5),
+// small candidate results (and the parameters of the result type), two of them accepted by the
+// ensures and confirmed. The witness as shown, [] if none.
+fn comp_search(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, accepted_only: bool) -> seq<string> {
+  search_loop(data, fns, f, accepted_only, new_rnd(5), eval.Ev(0, set_of([])), 0, 0)
+}
+
+fn search_loop(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, accepted_only: bool, r: Rnd, ev: eval.Ev, tries: nat, ins: nat) -> seq<string>
+  decreases 3000 - tries
+{
+  if tries >= 3000 || ins >= 60 { [] }
+  else {
+    match randoms(data, r, param_tys(f.params, 0), 0, 100, 0, []) {
+      RVs(values, r1) =>
+        match requires_true(eval.Cx(data, fns, false, 0, [], 1000000), f.pre, 0, eval.param_env(f.params, values, 0, map_of([])), ev) {
+          Held(ok, ev1) =>
+            if !ok { search_loop(data, fns, f, accepted_only, r1, ev1, tries + 1, ins) }
+            else {
+              match accepted_results(data, fns, f, distinct_values(same_type(f.params, values, f.ret, 0) + small_values(data, 100, 0, f.ret), 0, []), 0, eval.param_env(f.params, values, 0, map_of([])), [], ev1) {
+                Accepted(xs, ev2) =>
+                  if len(first_pair(data, fns, f, accepted_only, values, xs, 0)) > 0 { first_pair(data, fns, f, accepted_only, values, xs, 0) }
+                  else { search_loop(data, fns, f, accepted_only, r1, ev2, tries + 1, ins + 1) },
+              }
+            }
+        },
+    }
+  }
+}
+
+struct Accepted {
+  values: seq<eval.Value>,
+  ev: eval.Ev,
+}
+
+fn accepted_results(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, cands: seq<eval.Value>, k: nat, env: map<string, eval.Value>, acc: seq<eval.Value>, ev: eval.Ev) -> Accepted
+  decreases len(cands) - k
+{
+  if k >= len(cands) { Accepted(acc, ev) }
+  else if !eval.fits(data, 100, f.ret, cands[k]) { accepted_results(data, fns, f, cands, k + 1, env, acc, ev) }
+  else {
+    match requires_true(eval.Cx(data, fns, false, 0, [], 1000000), f.post, 0, put(env, "result", cands[k]), ev) {
+      Held(ok, ev1) => accepted_results(data, fns, f, cands, k + 1, env, if ok { acc + [cands[k]] } else { acc }, ev1),
+    }
+  }
+}
+
+fn first_pair(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, accepted_only: bool, values: seq<eval.Value>, xs: seq<eval.Value>, k: nat) -> seq<string>
+  decreases len(xs) * len(xs) - k
+{
+  if k >= len(xs) * len(xs) || len(xs) == 0 { [] }
+  else if xs[k / len(xs)] == xs[k % len(xs)] { first_pair(data, fns, f, accepted_only, values, xs, k + 1) }
+  else if len(confirm_values(data, fns, f, values + [xs[k / len(xs)], xs[k % len(xs)]], accepted_only)) > 0 {
+    confirm_values(data, fns, f, values + [xs[k / len(xs)], xs[k % len(xs)]], accepted_only)
+  }
+  else { first_pair(data, fns, f, accepted_only, values, xs, k + 1) }
+}
+
+fn same_type(ps: seq<typed.TParam>, vs: seq<eval.Value>, t: typed.Ty, k: nat) -> seq<eval.Value>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(vs) { [] }
+  else if ps[k].ty == t { [vs[k]] + same_type(ps, vs, t, k + 1) }
+  else { same_type(ps, vs, t, k + 1) }
+}
+
+fn distinct_values(xs: seq<eval.Value>, k: nat, acc: seq<eval.Value>) -> seq<eval.Value>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc }
+  else if value_listed(acc, xs[k], 0) { distinct_values(xs, k + 1, acc) }
+  else { distinct_values(xs, k + 1, acc + [xs[k]]) }
+}
+
+fn value_listed(xs: seq<eval.Value>, x: eval.Value, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == x || value_listed(xs, x, k + 1))
+}
+
+// A few small values of a type: each case of a data with small fields, short sequences.
+fn small_values(data: map<string, typed.Data>, fuel: nat, depth: nat, t: typed.Ty) -> seq<eval.Value>
+  decreases fuel, 2
+{
+  if fuel == 0 { [] }
+  else {
+    match t {
+      TInt => ints_of([0, 1, -1, 2, 3], 0),
+      TI32 => ints_of([0, 1, -1, 2, 3], 0),
+      TI64 => ints_of([0, 1, -1, 2, 3], 0),
+      TError => ints_of([0, 1, -1, 2, 3], 0),
+      TNat => ints_of([0, 1, 2, 3], 0),
+      TBool => [eval.VBool(false), eval.VBool(true)],
+      TChar => [eval.VChar(97), eval.VChar(98), eval.VChar(65), eval.VChar(48), eval.VChar(32)],
+      TData(n) =>
+        if depth >= 3 {
+          match simplest(data, set_of([]), t, 100) {
+            Some(x) => [x],
+            None => [],
+          }
+        }
+        else if n in data { small_cases(data, fuel - 1, depth, data[n].cases, 0) }
+        else { [] },
+      TTuple(ts) => tuples_of(take_seqs(products(data, fuel - 1, depth, ts, 0, 1000, [[]]), 30, 0)),
+      TSeq(e) =>
+        [eval.VSeq([])] + singles(take_values(small_values(data, fuel - 1, depth + 1, e), 12, 0), 0)
+        + take_values(seq_pairs(take_values(small_values(data, fuel - 1, depth + 1, e), 12, 0), 0), 20, 0),
+      TSet(e) =>
+        [eval.VSet([])] + single_sets(take_values(small_values(data, fuel - 1, depth + 1, e), 6, 0), 0)
+        + take_values(set_pairs(take_values(small_values(data, fuel - 1, depth + 1, e), 6, 0), 0), 10, 0),
+      TMap(kt, vt) =>
+        take_values([eval.VMap([], [])] + map_pairs(take_values(small_values(data, fuel - 1, depth + 1, kt), 4, 0), take_values(small_values(data, fuel - 1, depth + 1, vt), 3, 0), 0), 12, 0),
+    }
+  }
+}
+
+fn small_cases(data: map<string, typed.Data>, fuel: nat, depth: nat, cs: seq<typed.DCase>, k: nat) -> seq<eval.Value>
+  decreases fuel, 1, len(cs) - k
+{
+  if k >= len(cs) { [] }
+  else { datas_of(cs[k].name, take_seqs(products(data, fuel, depth, eval.field_tys(cs[k].fields, 0), 0, 3, [[]]), 6, 0), 0) + small_cases(data, fuel, depth, cs, k + 1) }
+}
+
+// The fold of F#'s smallValues over the types: each prefix, with each of the first `most` small
+// values of the next type.
+fn products(data: map<string, typed.Data>, fuel: nat, depth: nat, ts: seq<typed.Ty>, k: nat, most: nat, acc: seq<seq<eval.Value>>) -> seq<seq<eval.Value>>
+  decreases fuel, 0, len(ts) - k
+{
+  if k >= len(ts) { acc }
+  else { products(data, fuel, depth, ts, k + 1, most, extended(acc, take_values(small_values(data, fuel, depth + 1, ts[k]), most, 0), 0)) }
+}
+
+fn extended(acc: seq<seq<eval.Value>>, vs: seq<eval.Value>, k: nat) -> seq<seq<eval.Value>>
+  decreases len(acc) * len(vs) - k
+{
+  if len(vs) == 0 || k >= len(acc) * len(vs) { [] }
+  else { [acc[k / len(vs)] + [vs[k % len(vs)]]] + extended(acc, vs, k + 1) }
+}
+
+fn ints_of(ns: seq<int>, k: nat) -> seq<eval.Value>
+  decreases len(ns) - k
+{
+  if k >= len(ns) { [] } else { [eval.VInt(ns[k])] + ints_of(ns, k + 1) }
+}
+
+fn datas_of(name: string, xss: seq<seq<eval.Value>>, k: nat) -> seq<eval.Value>
+  decreases len(xss) - k
+{
+  if k >= len(xss) { [] } else { [eval.VData(name, xss[k])] + datas_of(name, xss, k + 1) }
+}
+
+fn tuples_of(xss: seq<seq<eval.Value>>) -> seq<eval.Value> {
+  tuples_from(xss, 0)
+}
+
+fn tuples_from(xss: seq<seq<eval.Value>>, k: nat) -> seq<eval.Value>
+  decreases len(xss) - k
+{
+  if k >= len(xss) { [] } else { [eval.VTuple(xss[k])] + tuples_from(xss, k + 1) }
+}
+
+fn singles(xs: seq<eval.Value>, k: nat) -> seq<eval.Value>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [eval.VSeq([xs[k]])] + singles(xs, k + 1) }
+}
+
+fn single_sets(xs: seq<eval.Value>, k: nat) -> seq<eval.Value>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [eval.VSet([xs[k]])] + single_sets(xs, k + 1) }
+}
+
+fn seq_pairs(xs: seq<eval.Value>, k: nat) -> seq<eval.Value>
+  decreases len(xs) * len(xs) - k
+{
+  if len(xs) == 0 || k >= len(xs) * len(xs) { [] }
+  else { [eval.VSeq([xs[k / len(xs)], xs[k % len(xs)]])] + seq_pairs(xs, k + 1) }
+}
+
+fn set_pairs(xs: seq<eval.Value>, k: nat) -> seq<eval.Value>
+  decreases len(xs) * len(xs) - k
+{
+  if len(xs) == 0 || k >= len(xs) * len(xs) { [] }
+  else if eval.compare_value(1000, xs[k / len(xs)], xs[k % len(xs)]) < 0 { [eval.VSet([xs[k / len(xs)], xs[k % len(xs)]])] + set_pairs(xs, k + 1) }
+  else { set_pairs(xs, k + 1) }
+}
+
+fn map_pairs(ks: seq<eval.Value>, vs: seq<eval.Value>, k: nat) -> seq<eval.Value>
+  decreases len(ks) * len(vs) - k
+{
+  if len(vs) == 0 || k >= len(ks) * len(vs) { [] }
+  else { [eval.VMap([ks[k / len(vs)]], [vs[k % len(vs)]])] + map_pairs(ks, vs, k + 1) }
+}
+
+fn take_values(xs: seq<eval.Value>, n: nat, k: nat) -> seq<eval.Value>
+  decreases len(xs) - k
+{
+  if k >= len(xs) || k >= n { [] } else { [xs[k]] + take_values(xs, n, k + 1) }
+}
+
+fn take_seqs(xs: seq<seq<eval.Value>>, n: nat, k: nat) -> seq<seq<eval.Value>>
+  decreases len(xs) - k
+{
+  if k >= len(xs) || k >= n { [] } else { [xs[k]] + take_seqs(xs, n, k + 1) }
+}

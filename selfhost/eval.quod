@@ -1,0 +1,1448 @@
+// The evaluator of Quod, written in Quod: the sixth piece of a compiler of Quod in Quod, as
+// src/Quod/Eval.fs does for the verifier. It runs a function on concrete values to confirm what
+// the solver proposes (a counterexample) without trusting the solver, and to look for inputs
+// that break an obligation. In checking mode, running a function checks every obligation of its
+// body on the way and its postconditions at the return: a broken one is a Violation, with the
+// label and the place of the obligation in the verifier.
+
+import option
+import strings
+import typecheck
+import typed
+
+// --- values --------------------------------------------------------------------------------------
+
+enum Value {
+  VInt(int),
+  VBool(bool),
+  VChar(int),
+  // a value of a struct or a case of an enum: its name, and its fields
+  VData(string, seq<Value>),
+  VSeq(seq<Value>),
+  VTuple(seq<Value>),
+  // a map: its keys in ascending order, without duplicates, and the value of each
+  VMap(seq<Value>, seq<Value>),
+  // a set: its elements in ascending order, without duplicates
+  VSet(seq<Value>),
+}
+
+fn items_of(v: Value) -> seq<Value> {
+  match v {
+    VData(_, xs) => xs,
+    VSeq(xs) => xs,
+    VTuple(xs) => xs,
+    VSet(xs) => xs,
+    _ => [],
+  }
+}
+
+fn is_scalar(n: int) -> bool {
+  0 <= n && n <= 1114111 && !(55296 <= n && n <= 57343)
+}
+
+// The order of keys: numbers, chars and booleans by value, sequences one element after the other,
+// tuples and structs by their parts in turn, two cases of an enum by name.
+fn compare_value(fuel: nat, a: Value, b: Value) -> int
+  decreases fuel, 1
+{
+  if fuel == 0 { 0 }
+  else {
+    match a {
+      VInt(x) => match b { VInt(y) => sign(x - y), _ => 0 },
+      VChar(x) => match b { VChar(y) => sign(x - y), _ => 0 },
+      VBool(x) => match b { VBool(y) => if x == y { 0 } else if y { -1 } else { 1 }, _ => 0 },
+      VSeq(xs) => match b { VSeq(ys) => compare_items(fuel, xs, ys, 0, true), _ => 0 },
+      VTuple(xs) => match b { VTuple(ys) => compare_items(fuel, xs, ys, 0, false), _ => 0 },
+      VData(n, xs) => match b { VData(m, ys) => if n == m { compare_items(fuel, xs, ys, 0, false) } else { compare_text(n, m) }, _ => 0 },
+      _ => 0,
+    }
+  }
+}
+
+fn sign(x: int) -> int {
+  if x < 0 { -1 } else if x > 0 { 1 } else { 0 }
+}
+
+// Two lists, element by element; `by_length`: the shorter one first when one is a prefix of the other.
+fn compare_items(fuel: nat, xs: seq<Value>, ys: seq<Value>, k: nat, by_length: bool) -> int
+  requires fuel > 0
+  decreases fuel, 0, len(xs) - k
+{
+  if k >= len(xs) && k >= len(ys) { 0 }
+  else if k >= len(xs) { if by_length { -1 } else { 0 } }
+  else if k >= len(ys) { if by_length { 1 } else { 0 } }
+  else if compare_value(fuel - 1, xs[k], ys[k]) != 0 { compare_value(fuel - 1, xs[k], ys[k]) }
+  else { compare_items(fuel, xs, ys, k + 1, by_length) }
+}
+
+// Strings by their characters' codes (ordinal, as F# compares them): the names of cases are only a
+// canonical order.
+fn compare_text(a: string, b: string) -> int {
+  compare_chars(a, b, 0)
+}
+
+fn compare_chars(a: string, b: string, k: nat) -> int
+  decreases len(a) - k
+{
+  if k >= len(a) && k >= len(b) { 0 }
+  else if k >= len(a) { -1 }
+  else if k >= len(b) { 1 }
+  else if code(a[k]) != code(b[k]) { sign(code(a[k]) - code(b[k])) }
+  else { compare_chars(a, b, k + 1) }
+}
+
+// Where x goes among the ascending items: the first position whose item is not below it.
+fn position(xs: seq<Value>, x: Value, k: nat) -> nat
+  decreases len(xs) - k
+{
+  if k >= len(xs) || compare_value(1000, xs[k], x) >= 0 { if k > len(xs) { len(xs) } else { k } }
+  else { position(xs, x, k + 1) }
+}
+
+fn has_at(xs: seq<Value>, x: Value, p: nat) -> bool {
+  p < len(xs) && compare_value(1000, xs[p], x) == 0
+}
+
+fn add_element(xs: seq<Value>, x: Value) -> seq<Value> {
+  if has_at(xs, x, position(xs, x, 0)) { xs }
+  else if position(xs, x, 0) <= len(xs) { xs[..position(xs, x, 0)] + [x] + xs[position(xs, x, 0)..] }
+  else { xs + [x] }
+}
+
+fn put_key(ks: seq<Value>, k: Value) -> seq<Value> {
+  add_element(ks, k)
+}
+
+fn put_value(ks: seq<Value>, vs: seq<Value>, k: Value, v: Value) -> seq<Value> {
+  if position(ks, k, 0) > len(vs) { vs + [v] }
+  else if has_at(ks, k, position(ks, k, 0)) && position(ks, k, 0) < len(vs) { vs[..position(ks, k, 0)] + [v] + vs[position(ks, k, 0) + 1..] }
+  else { vs[..position(ks, k, 0)] + [v] + vs[position(ks, k, 0)..] }
+}
+
+fn put_entry(m: Value, k: Value, v: Value) -> Value {
+  match m {
+    VMap(ks, vs) => VMap(put_key(ks, k), put_value(ks, vs, k, v)),
+    _ => m,
+  }
+}
+
+fn index_of(xs: seq<Value>, x: Value, k: nat) -> int
+  decreases len(xs) - k
+{
+  if k >= len(xs) { -1 } else if compare_value(1000, xs[k], x) == 0 { k } else { index_of(xs, x, k + 1) }
+}
+
+// The number of struct and enum values in a value, itself included.
+fn size_of(fuel: nat, v: Value) -> int
+  decreases fuel, 0
+{
+  if fuel == 0 { 0 }
+  else {
+    match v {
+      VData(_, xs) => 1 + sizes(fuel - 1, xs, 0),
+      VSeq(xs) => sizes(fuel - 1, xs, 0),
+      VTuple(xs) => sizes(fuel - 1, xs, 0),
+      VSet(xs) => sizes(fuel - 1, xs, 0),
+      VMap(ks, vs) => sizes(fuel - 1, ks, 0) + sizes(fuel - 1, vs, 0),
+      _ => 0,
+    }
+  }
+}
+
+fn sizes(fuel: nat, xs: seq<Value>, k: nat) -> int
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { 0 } else { size_of(fuel, xs[k]) + sizes(fuel, xs, k + 1) }
+}
+
+// A measure below another, as the verifier compares them: parts in order, the caller's >= 0
+// where it decreases, and a caller with fewer parts larger when those in common are equal.
+fn measure_below(callee: Value, caller: Value) -> bool {
+  below_from(measure_items(callee), measure_items(caller), 0)
+}
+
+fn measure_items(v: Value) -> seq<Value> {
+  match v {
+    VTuple(xs) => xs,
+    _ => [v],
+  }
+}
+
+fn below_from(c1: seq<Value>, c0: seq<Value>, k: nat) -> bool
+  decreases len(c1) - k
+{
+  if k >= len(c1) { false }
+  else if k >= len(c0) { true }
+  else {
+    match c1[k] {
+      VInt(a) => match c0[k] { VInt(b) => if a == b { below_from(c1, c0, k + 1) } else { b >= 0 && a < b }, _ => false },
+      _ => false,
+    }
+  }
+}
+
+fn upper_hex(n: nat) -> string
+  decreases n
+{
+  if n < 16 { [char_of(if n < 10 { 48 + n } else { 55 + n })] } else { upper_hex(n / 16) + upper_hex(n % 16) }
+}
+
+fn char_text(c: int) -> string {
+  if 0 <= c && (c < 32 || c == 127) { [char_of(92)] + "u{" + upper_hex(c) + "}" }
+  else if is_scalar(c) { [char_of(c)] }
+  else { "?" }
+}
+
+// The fields of the capabilities, by name, to show a value with them.
+fn capability_fields(name: string) -> seq<string> {
+  if name == "console.Console" { ["written", "pending"] }
+  else if name == "files.Files" { ["files"] }
+  else if name == "clock.Clock" { ["last"] }
+  else if name == "rand.Rand" { ["state"] }
+  else if name == "net.Net" { ["sent", "replies"] }
+  else { [] }
+}
+
+// A value as Quod shows it.
+fn value_text(fuel: nat, v: Value) -> string
+  decreases fuel, 0
+{
+  if fuel == 0 { "..." }
+  else {
+    match v {
+      VInt(n) => strings.int_to_string(n),
+      VBool(b) => if b { "true" } else { "false" },
+      VChar(c) => "'" + char_text(c) + "'",
+      VData(name, xs) =>
+        if len(xs) == 0 { name }
+        else if len(capability_fields(name)) == len(xs) { name + "(" + strings.join(named(fuel - 1, capability_fields(name), xs, 0), ", ") + ")" }
+        else { name + "(" + strings.join(texts(fuel - 1, xs, 0), ", ") + ")" },
+      VSeq(xs) =>
+        if len(xs) > 0 && all_chars(xs, 0) { [char_of(34)] + chars_text(xs, 0) + [char_of(34)] }
+        else { "[" + strings.join(texts(fuel - 1, xs, 0), ", ") + "]" },
+      VTuple(xs) => "(" + strings.join(texts(fuel - 1, xs, 0), ", ") + ")",
+      VMap(ks, vs) => "{" + strings.join(entries_text(fuel - 1, ks, vs, 0), ", ") + "}",
+      VSet(xs) => "{" + strings.join(texts(fuel - 1, xs, 0), ", ") + "}",
+    }
+  }
+}
+
+fn texts(fuel: nat, xs: seq<Value>, k: nat) -> seq<string>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] } else { [value_text(fuel, xs[k])] + texts(fuel, xs, k + 1) }
+}
+
+fn named(fuel: nat, names: seq<string>, xs: seq<Value>, k: nat) -> seq<string>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) || k >= len(names) { [] } else { [names[k] + "=" + value_text(fuel, xs[k])] + named(fuel, names, xs, k + 1) }
+}
+
+fn entries_text(fuel: nat, ks: seq<Value>, vs: seq<Value>, k: nat) -> seq<string>
+  decreases fuel, 1, len(ks) - k
+{
+  if k >= len(ks) || k >= len(vs) { [] }
+  else { [value_text(fuel, ks[k]) + ": " + value_text(fuel, vs[k])] + entries_text(fuel, ks, vs, k + 1) }
+}
+
+fn all_chars(xs: seq<Value>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  if k >= len(xs) { true } else { match xs[k] { VChar(_) => all_chars(xs, k + 1), _ => false } }
+}
+
+fn chars_text(xs: seq<Value>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" } else { (match xs[k] { VChar(c) => char_text(c), _ => "" }) + chars_text(xs, k + 1) }
+}
+
+fn text(v: Value) -> string {
+  value_text(1000, v)
+}
+
+// --- types ---------------------------------------------------------------------------------------
+
+fn bounds_lo(t: typed.Ty) -> int {
+  if t == typed.TI64 { -9223372036854775808 } else { -2147483648 }
+}
+
+fn bounds_hi(t: typed.Ty) -> int {
+  if t == typed.TI64 { 9223372036854775807 } else { 2147483647 }
+}
+
+fn is_bounded(t: typed.Ty) -> bool {
+  t == typed.TI32 || t == typed.TI64
+}
+
+fn ty_text(t: typed.Ty) -> string {
+  if t == typed.TI64 { "i64" } else { "i32" }
+}
+
+// Is the value of the type (a nat is >= 0, recursively)?
+fn fits(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, v: Value) -> bool
+  decreases fuel, 0
+{
+  if fuel == 0 { false }
+  else {
+    match t {
+      TNat => match v { VInt(n) => n >= 0, _ => false },
+      TChar => match v { VChar(c) => is_scalar(c), _ => false },
+      TInt => match v { VInt(_) => true, _ => false },
+      TI32 => match v { VInt(n) => bounds_lo(t) <= n && n <= bounds_hi(t), _ => false },
+      TI64 => match v { VInt(n) => bounds_lo(t) <= n && n <= bounds_hi(t), _ => false },
+      TBool => match v { VBool(_) => true, _ => false },
+      TSeq(e) => match v { VSeq(xs) => all_fit(data, fuel - 1, e, xs, 0), _ => false },
+      TSet(e) => match v { VSet(xs) => all_fit(data, fuel - 1, e, xs, 0), _ => false },
+      TMap(kt, vt) => match v { VMap(ks, vs) => all_fit(data, fuel - 1, kt, ks, 0) && all_fit(data, fuel - 1, vt, vs, 0), _ => false },
+      TTuple(ts) => match v { VTuple(xs) => len(ts) == len(xs) && each_fits(data, fuel - 1, ts, xs, 0), _ => false },
+      TData(n) => match v { VData(name, xs) => n in data && case_fits(data, fuel - 1, data[n], name, xs, 0), _ => false },
+      _ => false,
+    }
+  }
+}
+
+fn all_fit(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, xs: seq<Value>, k: nat) -> bool
+  decreases fuel, 1, len(xs) - k
+{
+  k >= len(xs) || (fits(data, fuel, t, xs[k]) && all_fit(data, fuel, t, xs, k + 1))
+}
+
+fn each_fits(data: map<string, typed.Data>, fuel: nat, ts: seq<typed.Ty>, xs: seq<Value>, k: nat) -> bool
+  decreases fuel, 1, len(xs) - k
+{
+  k >= len(xs) || (k < len(ts) && fits(data, fuel, ts[k], xs[k]) && each_fits(data, fuel, ts, xs, k + 1))
+}
+
+fn case_fits(data: map<string, typed.Data>, fuel: nat, d: typed.Data, name: string, xs: seq<Value>, k: nat) -> bool
+  decreases fuel, 2, len(d.cases) - k
+{
+  if k >= len(d.cases) { false }
+  else if d.cases[k].name == name && len(d.cases[k].fields) == len(xs) && each_fits(data, fuel, field_tys(d.cases[k].fields, 0), xs, 0) { true }
+  else { case_fits(data, fuel, d, name, xs, k + 1) }
+}
+
+fn field_tys(fs: seq<typed.DField>, k: nat) -> seq<typed.Ty>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k].ty] + field_tys(fs, k + 1) }
+}
+
+fn case_index(d: typed.Data, name: string, k: nat) -> nat
+  decreases len(d.cases) - k
+{
+  if k >= len(d.cases) { len(d.cases) } else if d.cases[k].name == name { k } else { case_index(d, name, k + 1) }
+}
+
+// --- the parts of an expression, for measures (as in smt.quod) ----------------------------------
+
+fn parts(e: typed.TExpr) -> nat {
+  match e.kind {
+    KSeq(xs) => len(xs),
+    KTuple(xs) => len(xs),
+    KIndex(_, _) => 2,
+    KSlice(_, lo, hi) => 1 + (if option.is_some(lo) { 1 } else { 0 }) + (if option.is_some(hi) { 1 } else { 0 }),
+    KProj(_, _) => 1,
+    KCons(_, xs) => len(xs),
+    KField(_, _, _) => 1,
+    KMatch(_, arms) => 1 + len(arms),
+    KLen(_) => 1,
+    KCol(_, xs) => len(xs),
+    KQuantIn(_, _, _, _) => 2,
+    KCall(_, xs) => len(xs),
+    KNeg(_) => 1,
+    KNot(_) => 1,
+    KArith(_, _, _) => 2,
+    KConcat(_, _) => 2,
+    KCmp(_, _, _) => 2,
+    KEq(_, _) => 2,
+    KLogic(_, _, _) => 2,
+    KIf(_, _, _) => 3,
+    KQuant(_, _, _, _, _) => 3,
+    KToNat(_) => 1,
+    KConvert(_) => 1,
+    _ => 0,
+  }
+}
+
+fn part(e: typed.TExpr, k: nat) -> typed.TExpr
+  requires k < parts(e)
+{
+  match e.kind {
+    KSeq(xs) => xs[k],
+    KTuple(xs) => xs[k],
+    KIndex(a, b) => if k == 0 { a } else { b },
+    KSlice(s, lo, hi) =>
+      if k == 0 { s }
+      else {
+        match lo {
+          Some(x) => if k == 1 { x } else { match hi { Some(y) => y, None => s } },
+          None => match hi { Some(y) => y, None => s },
+        }
+      },
+    KProj(a, _) => a,
+    KCons(_, xs) => xs[k],
+    KField(a, _, _) => a,
+    KMatch(s, arms) => if k == 0 { s } else { arms[k - 1].body },
+    KLen(a) => a,
+    KCol(_, xs) => xs[k],
+    KQuantIn(_, _, c, b) => if k == 0 { c } else { b },
+    KCall(_, xs) => xs[k],
+    KNeg(a) => a,
+    KNot(a) => a,
+    KArith(_, a, b) => if k == 0 { a } else { b },
+    KConcat(a, b) => if k == 0 { a } else { b },
+    KCmp(_, a, b) => if k == 0 { a } else { b },
+    KEq(a, b) => if k == 0 { a } else { b },
+    KLogic(_, a, b) => if k == 0 { a } else { b },
+    KIf(c, a, b) => if k == 0 { c } else if k == 1 { a } else { b },
+    KQuant(_, _, lo, hi, b) => if k == 0 { lo } else if k == 1 { hi } else { b },
+    KToNat(a) => a,
+    KConvert(a) => a,
+    _ => e,
+  }
+}
+
+// --- running -------------------------------------------------------------------------------------
+
+// What a run keeps from one step to the next: the work done (statements, and work on collections),
+// and the branches taken ("start:stop:t" for an `if` whose condition was true).
+struct Ev {
+  steps: nat,
+  taken: set<string>,
+}
+
+// The outcome of an evaluation.
+enum R {
+  Ok(Value, Ev),
+  // an obligation broken by the run (checking mode): its label and its place
+  Broken(string, nat, nat, Ev),
+  // the value cannot be computed: why
+  Cannot(string, Ev),
+  // a `return` in a statement body, with its place
+  Returned(Value, nat, nat, Ev),
+}
+
+// The outcome of statements: the variables after them, or an outcome that stops them.
+enum SR {
+  Done(map<string, Value>, Ev),
+  Stop(R),
+}
+
+// A function being run (checking mode), with its measure on entry.
+struct Frame {
+  name: string,
+  cycle: seq<string>,
+  measure: option.Option<Value>,
+}
+
+struct Cx {
+  data: map<string, typed.Data>,
+  fns: map<string, typed.TFn>,
+  // checking mode: a broken obligation is a Violation (Broken); otherwise it cannot be computed
+  checking: bool,
+  depth: nat,
+  // the functions being run, innermost first
+  running: seq<Frame>,
+  // the most steps one run may take
+  limit: nat,
+}
+
+fn ev_of(r: R) -> Ev {
+  match r {
+    Ok(_, ev) => ev,
+    Broken(_, _, _, ev) => ev,
+    Cannot(_, ev) => ev,
+    Returned(_, _, _, ev) => ev,
+  }
+}
+
+// A broken obligation in checking mode, else a value that cannot be computed.
+fn fail(cx: Cx, label: string, start: nat, stop: nat, reason: string, ev: Ev) -> R {
+  if cx.checking { Broken(label, start, stop, ev) } else { Cannot(reason, ev) }
+}
+
+fn taken_key(start: nat, stop: nat, v: bool) -> string {
+  strings.int_to_string(start) + ":" + strings.int_to_string(stop) + ":" + (if v { "t" } else { "f" })
+}
+
+fn took(ev: Ev, start: nat, stop: nat, v: bool) -> Ev {
+  ev with { taken: add(ev.taken, taken_key(start, stop, v)) }
+}
+
+fn too_deep(name: string) -> string {
+  "recursion too deep: more than 400 nested calls, in '" + name + "'"
+}
+
+fn param_env(ps: seq<typed.TParam>, vs: seq<Value>, k: nat, env: map<string, Value>) -> map<string, Value>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(vs) { env } else { param_env(ps, vs, k + 1, put(env, ps[k].name, vs[k])) }
+}
+
+// The value of an expression.
+fn expr(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
+  decreases fuel, e, 1
+{
+  match e.kind {
+    KInt(n) => Ok(if e.ty == typed.TChar { VChar(n) } else { VInt(n) }, ev),
+    KBool(b) => Ok(VBool(b), ev),
+    KVar(n) => if n in env { Ok(env[n], ev) } else { Cannot("unbound " + n, ev) },
+    KResult => if "result" in env { Ok(env["result"], ev) } else { Cannot("no result", ev) },
+    KSeq(_) => ev_list(cx, fuel, e, env, ev),
+    KTuple(_) => ev_list(cx, fuel, e, env, ev),
+    KCons(_, _) => ev_list(cx, fuel, e, env, ev),
+    KCall(_, _) => ev_list(cx, fuel, e, env, ev),
+    KCol(_, _) => ev_col(cx, fuel, e, env, ev),
+    KIndex(_, _) => ev_access(cx, fuel, e, env, ev),
+    KSlice(_, _, _) => ev_access(cx, fuel, e, env, ev),
+    KProj(_, _) => ev_access(cx, fuel, e, env, ev),
+    KLen(_) => ev_access(cx, fuel, e, env, ev),
+    KField(_, _, _) => ev_access(cx, fuel, e, env, ev),
+    KNeg(_) => ev_num(cx, fuel, e, env, ev),
+    KNot(_) => ev_num(cx, fuel, e, env, ev),
+    KArith(_, _, _) => ev_num(cx, fuel, e, env, ev),
+    KToNat(_) => ev_num(cx, fuel, e, env, ev),
+    KConvert(_) => ev_num(cx, fuel, e, env, ev),
+    KConcat(_, _) => ev_binary(cx, fuel, e, env, ev),
+    KCmp(_, _, _) => ev_binary(cx, fuel, e, env, ev),
+    KEq(_, _) => ev_binary(cx, fuel, e, env, ev),
+    KLogic(op, _, _) => ev_logic(cx, fuel, e, op, env, ev),
+    KIf(_, _, _) => ev_branch(cx, fuel, e, env, ev),
+    KMatch(_, _) => ev_branch(cx, fuel, e, env, ev),
+    KQuant(_, _, _, _, _) => ev_quant(cx, fuel, e, env, ev),
+    KQuantIn(_, _, _, _) => ev_quant(cx, fuel, e, env, ev),
+  }
+}
+
+// The values of the parts k.. of e, in a VSeq.
+fn ev_parts(cx: Cx, fuel: nat, e: typed.TExpr, k: nat, env: map<string, Value>, ev: Ev, acc: seq<Value>) -> R
+  decreases fuel, e, 0, parts(e) - k
+{
+  if k >= parts(e) { Ok(VSeq(acc), ev) }
+  else {
+    match expr(cx, fuel, part(e, k), env, ev) {
+      Ok(v, ev1) => ev_parts(cx, fuel, e, k + 1, env, ev1, acc + [v]),
+      Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+      Cannot(w_, e_) => Cannot(w_, e_),
+      Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+    }
+  }
+}
+
+fn ev_list(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
+  decreases fuel, e, 0, parts(e) + 3
+{
+  match ev_parts(cx, fuel, e, 0, env, ev, []) {
+    Ok(vs, ev1) =>
+      match e.kind {
+        KSeq(_) => Ok(VSeq(items_of(vs)), ev1),
+        KTuple(_) => Ok(VTuple(items_of(vs)), ev1),
+        KCons(k, _) =>
+          match e.ty {
+            TData(n) => if n in cx.data && k < len(cx.data[n].cases) { Ok(VData(cx.data[n].cases[k].name, items_of(vs)), ev1) } else { Cannot("a value of no data type", ev1) },
+            _ => Cannot("a value of no data type", ev1),
+          },
+        KCall(name, _) => call(cx, fuel, e, name, items_of(vs), ev1),
+        _ => Cannot("not a list", ev1),
+      },
+    Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+    Cannot(w_, e_) => Cannot(w_, e_),
+    Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+  }
+}
+
+// A call: in checking mode, the callee's precondition and the measure of a recursive call are the
+// caller's obligations; the callee's own obligations are its own (a failure inside it is not the
+// caller's).
+fn call(cx: Cx, fuel: nat, e: typed.TExpr, name: string, vs: seq<Value>, ev: Ev) -> R
+  decreases fuel, e, 0, 0
+{
+  if !(name in cx.fns) { Cannot("unknown function " + name, ev) }
+  else if fuel == 0 { Cannot(too_deep(name), ev) }
+  else if cx.checking {
+    match requires_hold(cx, fuel - 1, cx.fns[name], param_env(cx.fns[name].params, vs, 0, map_of([])), 0, e, ev) {
+      Ok(_, ev1) =>
+        match call_measure(cx, fuel - 1, cx.fns[name], param_env(cx.fns[name].params, vs, 0, map_of([])), e, ev1) {
+          Ok(_, ev2) =>
+            match run(cx, fuel - 1, cx.fns[name], vs, ev2) {
+              Broken(_, _, _, ev3) => Cannot("'" + name + "' fails", ev3),
+              Ok(v_, e_) => Ok(v_, e_),
+              Cannot(w_, e_) => Cannot(w_, e_),
+              Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+            },
+          Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+          Cannot(w_, e_) => Cannot(w_, e_),
+          Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+        },
+      Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+      Cannot(w_, e_) => Cannot(w_, e_),
+      Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+    }
+  }
+  else {
+    match cx.fns[name].body {
+      TExprBody(body) =>
+        if cx.depth + 1 > 400 { Cannot(too_deep(name), ev) }
+        else { expr(cx with { depth: cx.depth + 1 }, fuel - 1, body, param_env(cx.fns[name].params, vs, 0, map_of([])), ev) },
+      TStmtBody(_) => Cannot("'" + name + "' is a statement function", ev),
+    }
+  }
+}
+
+// Does each requires of f hold on the arguments? A broken one is the caller's: at the call.
+fn requires_hold(cx: Cx, fuel: nat, f: typed.TFn, env: map<string, Value>, k: nat, at: typed.TExpr, ev: Ev) -> R
+  decreases fuel, 0, len(f.pre) - k
+{
+  if k >= len(f.pre) { Ok(VBool(true), ev) }
+  else if fuel == 0 { Cannot(too_deep(f.name), ev) }
+  else {
+    match expr(cx, fuel - 1, f.pre[k], env, ev) {
+      Ok(v, ev1) =>
+        if v == VBool(false) {
+          Broken("precondition of '" + f.name + "'" + (if len(f.pre) > 1 { " (requires #" + strings.int_to_string(k + 1) + ")" } else { "" }), at.start, at.stop, ev1)
+        } else { requires_hold(cx, fuel, f, env, k + 1, at, ev1) },
+      Cannot(_, ev1) => requires_hold(cx, fuel, f, env, k + 1, at, ev1),
+      Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+      Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+    }
+  }
+}
+
+// A call in the caller's cycle of calls makes the measure smaller.
+fn call_measure(cx: Cx, fuel: nat, f: typed.TFn, env: map<string, Value>, at: typed.TExpr, ev: Ev) -> R
+  decreases fuel, 0, 0
+{
+  if len(cx.running) == 0 || len(cx.running[0].cycle) == 0 || cx.running[0].cycle != f.cycle { Ok(VBool(true), ev) }
+  else {
+    match cx.running[0].measure {
+      None => Ok(VBool(true), ev),
+      Some(m0) =>
+        match f.measure {
+          None => Ok(VBool(true), ev),
+          Some(d) => if fuel == 0 { Cannot(too_deep(f.name), ev) } else { measured(m0, expr(cx, fuel - 1, d, env, ev), at) },
+        },
+    }
+  }
+}
+
+// Run a function on arguments (in checking mode: every obligation of its body is checked on the
+// way, and its postconditions at the return). Its requires are the caller's business.
+fn run(cx: Cx, fuel: nat, f: typed.TFn, vs: seq<Value>, ev: Ev) -> R
+  decreases fuel, 3
+{
+  if fuel == 0 || cx.depth + 1 > 400 { Cannot(too_deep(f.name), ev) }
+  else if !cx.checking { run_body(cx with { depth: cx.depth + 1 }, fuel - 1, f, param_env(f.params, vs, 0, map_of([])), ev) }
+  else {
+    match f.measure {
+      Some(d) =>
+        match expr(cx with { depth: cx.depth + 1 }, fuel - 1, d, param_env(f.params, vs, 0, map_of([])), ev) {
+          Ok(m, ev1) => run_body(cx with { depth: cx.depth + 1, running: [Frame(f.name, f.cycle, measure_of(m))] + cx.running }, fuel - 1, f, param_env(f.params, vs, 0, map_of([])), ev1),
+          Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+          Cannot(w_, e_) => Cannot(w_, e_),
+          Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+        },
+      None => run_body(cx with { depth: cx.depth + 1, running: [Frame(f.name, f.cycle, option.None)] + cx.running }, fuel - 1, f, param_env(f.params, vs, 0, map_of([])), ev),
+    }
+  }
+}
+
+fn measured(m0: Value, r: R, at: typed.TExpr) -> R {
+  match r {
+    Ok(m, ev1) => if measure_below(m, m0) { Ok(VBool(true), ev1) } else { Broken("recursive call decreases the measure (and it stays >= 0)", at.start, at.stop, ev1) },
+    Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+    Cannot(w_, e_) => Cannot(w_, e_),
+    Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+  }
+}
+
+fn measure_of(m: Value) -> option.Option<Value> {
+  match m {
+    VInt(_) => option.Some(m),
+    VTuple(_) => option.Some(m),
+    _ => option.None,
+  }
+}
+
+fn run_body(cx: Cx, fuel: nat, f: typed.TFn, env: map<string, Value>, ev: Ev) -> R
+  decreases fuel, 2
+{
+  if fuel == 0 { Cannot(too_deep(f.name), ev) }
+  else {
+  match f.body {
+    TExprBody(body) =>
+      match expr(cx, fuel - 1, body, env, ev) {
+        Ok(v, ev1) => post(cx, fuel, f, put(env, "result", v), v, body.start, body.stop, ev1),
+        Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+        Cannot(w_, e_) => Cannot(w_, e_),
+        Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+      },
+    TStmtBody(ss) =>
+      match stmts(cx, fuel - 1, ss, 0, env, ev) {
+        Done(_, ev1) => Cannot("no return", ev1),
+        Stop(r) =>
+          match r {
+            Returned(v, start, stop, ev1) => post(cx, fuel, f, put(env, "result", v), v, start, stop, ev1),
+            Ok(v_, e_) => Ok(v_, e_),
+            Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+            Cannot(w_, e_) => Cannot(w_, e_),
+          },
+      },
+  }
+  }
+}
+
+// In checking mode, the ensures and the properties of f hold of its result.
+fn post(cx: Cx, fuel: nat, f: typed.TFn, env: map<string, Value>, v: Value, start: nat, stop: nat, ev: Ev) -> R
+  decreases fuel, 1
+{
+  if !cx.checking { Ok(v, ev) }
+  else {
+    match all_hold(cx, fuel, f.post, "postcondition (ensures #", env, start, stop, 0, ev) {
+      Ok(_, ev1) =>
+        match all_hold(cx, fuel, f.props, "property #", env, start, stop, 0, ev1) {
+          Ok(_, ev2) => Ok(v, ev2),
+          Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+          Cannot(w_, e_) => Cannot(w_, e_),
+          Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+        },
+      Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+      Cannot(w_, e_) => Cannot(w_, e_),
+      Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+    }
+  }
+}
+
+fn all_hold(cx: Cx, fuel: nat, es: seq<typed.TExpr>, label: string, env: map<string, Value>, start: nat, stop: nat, k: nat, ev: Ev) -> R
+  decreases fuel, 0, len(es) - k
+{
+  if k >= len(es) { Ok(VBool(true), ev) }
+  else {
+    match require(cx, fuel, es[k], env, label + strings.int_to_string(k + 1) + (if label == "property #" { "" } else { ")" }), start, stop, ev) {
+      Ok(_, ev1) => all_hold(cx, fuel, es, label, env, start, stop, k + 1, ev1),
+      Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+      Cannot(w_, e_) => Cannot(w_, e_),
+      Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+    }
+  }
+}
+
+// A property checked while running: false is a broken obligation; not computable stops the run.
+fn require(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, label: string, start: nat, stop: nat, ev: Ev) -> R
+  decreases fuel, 0, 0
+{
+  if fuel == 0 { Cannot("could not check that " + label + " (not decided either way): too deep", ev) }
+  else { required(expr(cx, fuel - 1, e, env, ev), label, start, stop) }
+}
+
+fn required(r: R, label: string, start: nat, stop: nat) -> R {
+  match r {
+    Ok(v, ev1) =>
+      match v {
+        VBool(b) => if b { Ok(v, ev1) } else { Broken(label, start, stop, ev1) },
+        _ => Cannot("could not check that " + label + ": it is not a bool here", ev1),
+      },
+    Cannot(why, ev1) => Cannot("could not check that " + label + " (not decided either way): " + why, ev1),
+    Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+    Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+  }
+}
+
+// --- expressions ---------------------------------------------------------------------------------
+
+fn as_int(v: Value) -> option.Option<int> {
+  match v {
+    VInt(n) => option.Some(n),
+    _ => option.None,
+  }
+}
+
+fn at(xs: seq<Value>, k: nat) -> Value {
+  if k < len(xs) { xs[k] } else { VBool(false) }
+}
+
+// Indexes, slices, projections, lengths, fields.
+fn ev_access(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
+  decreases fuel, e, 0, parts(e) + 3
+{
+  match ev_parts(cx, fuel, e, 0, env, ev, []) {
+    Ok(vs, ev1) => access(cx, e, items_of(vs), ev1),
+    Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+    Cannot(w_, e_) => Cannot(w_, e_),
+    Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+  }
+}
+
+fn access(cx: Cx, e: typed.TExpr, vs: seq<Value>, ev: Ev) -> R {
+  match e.kind {
+    KIndex(_, _) =>
+      match at(vs, 0) {
+        VSeq(xs) =>
+          match at(vs, 1) {
+            VInt(k) => if k < 0 || k >= len(xs) { fail(cx, "index in bounds", e.start, e.stop, "index out of bounds", ev) } else { Ok(xs[k], ev) },
+            _ => Cannot("not an int", ev),
+          },
+        _ => Cannot("not a sequence", ev),
+      },
+    KSlice(_, lo, hi) =>
+      match at(vs, 0) {
+        VSeq(xs) => sliced(cx, e, xs, if option.is_some(lo) { as_int(at(vs, 1)) } else { option.Some(0) },
+                           if option.is_some(hi) { as_int(at(vs, len(vs) - 1)) } else { option.Some(len(xs)) }, ev),
+        _ => Cannot("not a sequence", ev),
+      },
+    KProj(_, k) =>
+      match at(vs, 0) {
+        VTuple(xs) => if k < len(xs) { Ok(xs[k], ev) } else { Cannot("not a tuple", ev) },
+        _ => Cannot("not a tuple", ev),
+      },
+    KLen(_) =>
+      match at(vs, 0) {
+        VSeq(xs) => Ok(VInt(len(xs)), ev),
+        VSet(xs) => Ok(VInt(len(xs)), ev),
+        VMap(ks, _) => Ok(VInt(len(ks)), ev),
+        _ => Cannot("not a sequence, a map or a set", ev),
+      },
+    KField(_, _, i) =>
+      match at(vs, 0) {
+        VData(_, xs) => if i < len(xs) { Ok(xs[i], ev) } else { Cannot("not a struct", ev) },
+        _ => Cannot("not a struct", ev),
+      },
+    _ => Cannot("not an access", ev),
+  }
+}
+
+fn sliced(cx: Cx, e: typed.TExpr, xs: seq<Value>, lo: option.Option<int>, hi: option.Option<int>, ev: Ev) -> R {
+  match lo {
+    Some(l) =>
+      match hi {
+        Some(h) =>
+          if l < 0 || l > h || h > len(xs) { fail(cx, "slice bounds (0 <= lo <= hi <= len)", e.start, e.stop, "slice out of bounds", ev) }
+          else { Ok(VSeq(xs[l..h]), ev) },
+        None => Cannot("not an int", ev),
+      },
+    None => Cannot("not an int", ev),
+  }
+}
+
+// A result in code of a bounded type must fit.
+fn fitting(cx: Cx, e: typed.TExpr, n: int, ev: Ev) -> R {
+  if is_bounded(e.ty) && (n < bounds_lo(e.ty) || n > bounds_hi(e.ty)) {
+    if cx.checking { Broken((match e.kind { KConvert(_) => "the value", _ => "the result" }) + " fits in " + ty_text(e.ty), e.start, e.stop, ev) }
+    else { Cannot("a result out of its bounds", ev) }
+  }
+  else { Ok(VInt(n), ev) }
+}
+
+// Arithmetic, negation, conversions.
+fn ev_num(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
+  decreases fuel, e, 0, parts(e) + 3
+{
+  match ev_parts(cx, fuel, e, 0, env, ev, []) {
+    Ok(vs, ev1) => num(cx, e, items_of(vs), ev1),
+    Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+    Cannot(w_, e_) => Cannot(w_, e_),
+    Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+  }
+}
+
+fn num(cx: Cx, e: typed.TExpr, vs: seq<Value>, ev: Ev) -> R {
+  match e.kind {
+    KNeg(_) => match at(vs, 0) { VInt(n) => fitting(cx, e, -n, ev), _ => Cannot("not an int", ev) },
+    KNot(_) => match at(vs, 0) { VBool(b) => Ok(VBool(!b), ev), _ => Cannot("not a bool", ev) },
+    KArith(op, _, b) =>
+      match at(vs, 0) {
+        VInt(x) =>
+          match at(vs, 1) {
+            VInt(y) =>
+              if op == "+" { fitting(cx, e, x + y, ev) }
+              else if op == "-" { fitting(cx, e, x - y, ev) }
+              else if op == "*" { fitting(cx, e, x * y, ev) }
+              else if y == 0 { fail(cx, "divisor is not zero", b.start, b.stop, "division by zero", ev) }
+              else if op == "/" { fitting(cx, e, x / y, ev) }
+              else { fitting(cx, e, x % y, ev) },
+            _ => Cannot("not an int", ev),
+          },
+        _ => Cannot("not an int", ev),
+      },
+    KToNat(_) =>
+      match at(vs, 0) {
+        VInt(n) => if cx.checking && n < 0 { Broken("value is a nat (>= 0)", e.start, e.stop, ev) } else { Ok(at(vs, 0), ev) },
+        _ => Ok(at(vs, 0), ev),
+      },
+    KConvert(_) =>
+      if is_bounded(e.ty) { match at(vs, 0) { VInt(n) => fitting(cx, e, n, ev), _ => Cannot("not an int", ev) } }
+      else {
+        match at(vs, 0) {
+          VChar(c) => Ok(VInt(c), ev),
+          VInt(n) =>
+            if is_scalar(n) { Ok(VChar(n), ev) }
+            else if cx.checking { Broken("the argument of char_of is a Unicode scalar value", e.start, e.stop, ev) }
+            else { Cannot("char_of of a value that is not a scalar value", ev) },
+          _ => Cannot("char_of of a value that is not a scalar value", ev),
+        }
+      },
+    _ => Cannot("not a number", ev),
+  }
+}
+
+fn number(v: Value) -> option.Option<int> {
+  match v {
+    VInt(n) => option.Some(n),
+    VChar(c) => option.Some(c),
+    _ => option.None,
+  }
+}
+
+fn compared(op: string, a: option.Option<int>, b: option.Option<int>, ev: Ev) -> R {
+  match a {
+    Some(x) =>
+      match b {
+        Some(y) => Ok(VBool(if op == "<" { x < y } else if op == "<=" { x <= y } else if op == ">" { x > y } else { x >= y }), ev),
+        None => Cannot("not a number", ev),
+      },
+    None => Cannot("not a number", ev),
+  }
+}
+
+fn bool_of(r: R) -> R {
+  match r {
+    Ok(v, ev) => match v { VBool(_) => r, _ => Cannot("not a bool", ev) },
+    Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+    Cannot(w_, e_) => Cannot(w_, e_),
+    Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+  }
+}
+
+// Concatenation, comparisons, equality, and the logic operators, which short-circuit as guards do
+// in proofs.
+fn ev_binary(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
+  decreases fuel, e, 0, parts(e) + 3
+{
+  match ev_parts(cx, fuel, e, 0, env, ev, []) {
+    Ok(vs, ev1) => binary_of(e, items_of(vs), ev1),
+    Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+    Cannot(w_, e_) => Cannot(w_, e_),
+    Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+  }
+}
+
+fn binary_of(e: typed.TExpr, vs: seq<Value>, ev: Ev) -> R {
+  match e.kind {
+    KConcat(_, _) => Ok(VSeq(items_of(at(vs, 0)) + items_of(at(vs, 1))), ev),
+    KCmp(op, _, _) => compared(op, number(at(vs, 0)), number(at(vs, 1)), ev),
+    KEq(_, _) => Ok(VBool(at(vs, 0) == at(vs, 1)), ev),
+    _ => Cannot("not a binary operation", ev),
+  }
+}
+
+// The logic operators, which short-circuit as guards do in proofs.
+fn ev_logic(cx: Cx, fuel: nat, e: typed.TExpr, op: string, env: map<string, Value>, ev: Ev) -> R
+  requires parts(e) == 2
+  decreases fuel, e, 0, 1
+{
+  match bool_of(expr(cx, fuel, part(e, 0), env, ev)) {
+    Ok(a, ev1) =>
+      if op == "&&" && a == VBool(false) { Ok(VBool(false), ev1) }
+      else if op == "||" && a == VBool(true) { Ok(VBool(true), ev1) }
+      else if op == "==>" && a == VBool(false) { Ok(VBool(true), ev1) }
+      else if op == "<==>" {
+        match bool_of(expr(cx, fuel, part(e, 1), env, ev1)) {
+          Ok(b, ev2) => Ok(VBool(a == b), ev2),
+          Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+          Cannot(w_, e_) => Cannot(w_, e_),
+          Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+        }
+      }
+      else { bool_of(expr(cx, fuel, part(e, 1), env, ev1)) },
+    Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+    Cannot(w_, e_) => Cannot(w_, e_),
+    Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+  }
+}
+
+// `if` and `match`.
+fn ev_branch(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
+  decreases fuel, e, 0, parts(e) + 3
+{
+  match e.kind {
+    KIf(_, _, _) =>
+      match bool_of(expr(cx, fuel, part(e, 0), env, ev)) {
+        Ok(c, ev1) =>
+          if c == VBool(true) { expr(cx, fuel, part(e, 1), env, took(ev1, e.start, e.stop, true)) }
+          else { expr(cx, fuel, part(e, 2), env, took(ev1, e.start, e.stop, false)) },
+        Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+        Cannot(w_, e_) => Cannot(w_, e_),
+        Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+      },
+    KMatch(s, arms) =>
+      match expr(cx, fuel, part(e, 0), env, ev) {
+        Ok(v, ev1) =>
+          match v {
+            VData(name, xs) => ev_arm(cx, fuel, e, arms, arm_of(cx, s.ty, name, arms), xs, env, ev1),
+            _ => Cannot("not an enum", ev1),
+          },
+        Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+        Cannot(w_, e_) => Cannot(w_, e_),
+        Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+      },
+    _ => Cannot("not a branch", ev),
+  }
+}
+
+// The arm k of a match, its names bound to the fields of the value.
+fn ev_arm(cx: Cx, fuel: nat, e: typed.TExpr, arms: seq<typed.TArm>, k: nat, xs: seq<Value>, env: map<string, Value>, ev: Ev) -> R
+  requires parts(e) == 1 + len(arms)
+  decreases fuel, e, 0, 1
+{
+  if k < len(arms) { expr(cx, fuel, part(e, k + 1), bind_names(env, arms[k].names, xs, 0), ev) } else { Cannot("not an enum", ev) }
+}
+
+// The arm of a match for the case named so (len(arms) if none).
+fn arm_of(cx: Cx, t: typed.Ty, name: string, arms: seq<typed.TArm>) -> nat {
+  match t {
+    TData(n) => if n in cx.data { arm_index(arms, case_index(cx.data[n], name, 0), 0) } else { len(arms) },
+    _ => len(arms),
+  }
+}
+
+fn arm_index(arms: seq<typed.TArm>, k: nat, i: nat) -> nat
+  decreases len(arms) - i
+{
+  if i >= len(arms) { len(arms) } else if arms[i].case == k { i } else { arm_index(arms, k, i + 1) }
+}
+
+fn bind_names(env: map<string, Value>, names: seq<string>, xs: seq<Value>, k: nat) -> map<string, Value>
+  decreases len(names) - k
+{
+  if k >= len(names) || k >= len(xs) { env }
+  else { bind_names(if names[k] == "_" { env } else { put(env, names[k], xs[k]) }, names, xs, k + 1) }
+}
+
+// Quantifiers: over a range, or over the elements of a set.
+fn ev_quant(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
+  decreases fuel, e, 0, parts(e) + 3
+{
+  match e.kind {
+    KQuant(is_all, name, _, _, _) =>
+      match expr(cx, fuel, part(e, 0), env, ev) {
+        Ok(lo, ev1) =>
+          match expr(cx, fuel, part(e, 1), env, ev1) {
+            Ok(hi, ev2) =>
+              match lo {
+                VInt(l) =>
+                  match hi {
+                    VInt(h) => if h - l > 100000 { Cannot("quantifier range too large", ev2) } else { over_range(cx, fuel, e, is_all, name, l, h, env, ev2) },
+                    _ => Cannot("not an int", ev2),
+                  },
+                _ => Cannot("not an int", ev2),
+              },
+            Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+            Cannot(w_, e_) => Cannot(w_, e_),
+            Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+          },
+        Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+        Cannot(w_, e_) => Cannot(w_, e_),
+        Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+      },
+    KQuantIn(is_all, name, _, _) =>
+      match expr(cx, fuel, part(e, 0), env, ev) {
+        Ok(c, ev1) =>
+          match c {
+            VSet(xs) => if len(xs) > 100000 { Cannot("a quantifier over too many values", ev1) } else { over_items(cx, fuel, e, is_all, name, xs, 0, env, ev1) },
+            _ => Cannot("not a set", ev1),
+          },
+        Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+        Cannot(w_, e_) => Cannot(w_, e_),
+        Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+      },
+    _ => Cannot("not a quantifier", ev),
+  }
+}
+
+fn over_range(cx: Cx, fuel: nat, e: typed.TExpr, is_all: bool, name: string, i: int, h: int, env: map<string, Value>, ev: Ev) -> R
+  requires parts(e) == 3
+  decreases fuel, e, 0, 0, if i < h { h - i } else { 0 }
+{
+  if i >= h { Ok(VBool(is_all), ev) }
+  else {
+    match expr(cx, fuel, part(e, 2), put(env, name, VInt(i)), ev) {
+      Ok(v, ev1) =>
+        if is_all && v != VBool(true) { Ok(VBool(false), ev1) }
+        else if !is_all && v == VBool(true) { Ok(VBool(true), ev1) }
+        else { over_range(cx, fuel, e, is_all, name, i + 1, h, env, ev1) },
+      Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+      Cannot(w_, e_) => Cannot(w_, e_),
+      Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+    }
+  }
+}
+
+fn over_items(cx: Cx, fuel: nat, e: typed.TExpr, is_all: bool, name: string, xs: seq<Value>, k: nat, env: map<string, Value>, ev: Ev) -> R
+  requires parts(e) == 2
+  decreases fuel, e, 0, 0, len(xs) - k
+{
+  if k >= len(xs) { Ok(VBool(is_all), ev) }
+  else {
+    match bool_of(expr(cx, fuel, part(e, 1), put(env, name, xs[k]), ev)) {
+      Ok(v, ev1) =>
+        if is_all && v == VBool(false) { Ok(VBool(false), ev1) }
+        else if !is_all && v == VBool(true) { Ok(VBool(true), ev1) }
+        else { over_items(cx, fuel, e, is_all, name, xs, k + 1, env, ev1) },
+      Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+      Cannot(w_, e_) => Cannot(w_, e_),
+      Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+    }
+  }
+}
+
+// --- maps and sets -------------------------------------------------------------------------------
+
+fn ev_col(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
+  decreases fuel, e, 0, parts(e) + 3
+{
+  match ev_parts(cx, fuel, e, 0, env, ev, []) {
+    Ok(vs, ev1) =>
+      match e.kind {
+        KCol(op, _) => col(cx, e, op, items_of(vs), ev1),
+        _ => Cannot("not a collection", ev1),
+      },
+    Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+    Cannot(w_, e_) => Cannot(w_, e_),
+    Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+  }
+}
+
+// A change walks the collection: it costs one step in eight entries.
+fn charged(cx: Cx, ev: Ev, n: nat) -> Ev {
+  ev with { steps: ev.steps + n / 8 }
+}
+
+fn entry_count(v: Value) -> nat {
+  match v {
+    VMap(ks, _) => len(ks),
+    VSet(xs) => len(xs),
+    _ => 0,
+  }
+}
+
+fn col(cx: Cx, e: typed.TExpr, op: string, vs: seq<Value>, ev: Ev) -> R {
+  if (op == "Put" || op == "MapRemove" || op == "SetAdd" || op == "SetRemove" || op == "Keys" || op == "Sorted" || op == "Get")
+     && charged(cx, ev, entry_count(at(vs, 0))).steps > cx.limit {
+    Cannot("too many steps", charged(cx, ev, entry_count(at(vs, 0))))
+  }
+  else if (op == "Union" || op == "Inter" || op == "Diff" || op == "Subset")
+          && charged(cx, charged(cx, ev, entry_count(at(vs, 1))), entry_count(at(vs, 0))).steps > cx.limit {
+    Cannot("too many steps", charged(cx, charged(cx, ev, entry_count(at(vs, 1))), entry_count(at(vs, 0))))
+  }
+  else if op == "Put" || op == "MapRemove" || op == "SetAdd" || op == "SetRemove" || op == "Keys" || op == "Sorted" || op == "Get" {
+    col_op(cx, e, op, vs, charged(cx, ev, entry_count(at(vs, 0))))
+  }
+  else if op == "Union" || op == "Inter" || op == "Diff" || op == "Subset" {
+    col_op(cx, e, op, vs, charged(cx, charged(cx, ev, entry_count(at(vs, 1))), entry_count(at(vs, 0))))
+  }
+  else { col_op(cx, e, op, vs, ev) }
+}
+
+fn col_op(cx: Cx, e: typed.TExpr, op: string, vs: seq<Value>, ev: Ev) -> R {
+  if op == "MapOf" { match at(vs, 0) { VSeq(ps) => pairs_map(ps, 0, VMap([], []), ev), _ => Cannot("not a sequence", ev) } }
+  else if op == "SetOf" { match at(vs, 0) { VSeq(xs) => Ok(VSet(added(xs, 0, [])), ev), _ => Cannot("not a sequence", ev) } }
+  else if op == "Put" { match at(vs, 0) { VMap(_, _) => Ok(put_entry(at(vs, 0), at(vs, 1), at(vs, 2)), ev), _ => Cannot("not a map", ev) } }
+  else if op == "MapRemove" { match at(vs, 0) { VMap(ks, xs) => Ok(VMap(without(ks, at(vs, 1), 0), without_at(ks, xs, at(vs, 1), 0)), ev), _ => Cannot("not a map", ev) } }
+  else if op == "SetAdd" { match at(vs, 0) { VSet(xs) => Ok(VSet(add_element(xs, at(vs, 1))), ev), _ => Cannot("not a set", ev) } }
+  else if op == "SetRemove" { match at(vs, 0) { VSet(xs) => Ok(VSet(without(xs, at(vs, 1), 0)), ev), _ => Cannot("not a set", ev) } }
+  else if op == "Keys" { match at(vs, 0) { VMap(ks, _) => Ok(VSet(ks), ev), _ => Cannot("not a map", ev) } }
+  else if op == "Sorted" { match at(vs, 0) { VSet(xs) => Ok(VSeq(xs), ev), _ => Cannot("not a set", ev) } }
+  else if op == "Size" { Ok(VInt(size_of(1000, at(vs, 0))), ev) }
+  else if op == "Has" {
+    match at(vs, 0) {
+      VMap(ks, _) => Ok(VBool(index_of(ks, at(vs, 1), 0) >= 0), ev),
+      VSet(xs) => Ok(VBool(index_of(xs, at(vs, 1), 0) >= 0), ev),
+      _ => Cannot("not a map or a set", ev),
+    }
+  }
+  else if op == "Get" {
+    match at(vs, 0) {
+      VMap(ks, xs) =>
+        if index_of(ks, at(vs, 1), 0) >= 0 && index_of(ks, at(vs, 1), 0) < len(xs) { Ok(xs[index_of(ks, at(vs, 1), 0)], ev) }
+        else { fail(cx, "key in map", e.start, e.stop, "key not in map", ev) },
+      _ => Cannot("not a map", ev),
+    }
+  }
+  else {
+    match at(vs, 0) {
+      VSet(a) =>
+        match at(vs, 1) {
+          VSet(b) =>
+            if op == "Union" { Ok(VSet(added(b, 0, a)), ev) }
+            else if op == "Inter" { Ok(VSet(kept(a, b, true, 0)), ev) }
+            else if op == "Diff" { Ok(VSet(kept(a, b, false, 0)), ev) }
+            else { Ok(VBool(len(kept(a, b, true, 0)) == len(a)), ev) },
+          _ => Cannot("not a set", ev),
+        },
+      _ => Cannot("an operation on a map or a set that does not fit", ev),
+    }
+  }
+}
+
+fn pairs_map(ps: seq<Value>, k: nat, m: Value, ev: Ev) -> R
+  decreases len(ps) - k
+{
+  if k >= len(ps) { Ok(m, ev) }
+  else {
+    match ps[k] {
+      VTuple(kv) => if len(kv) == 2 { pairs_map(ps, k + 1, put_entry(m, kv[0], kv[1]), ev) } else { Cannot("not a pair", ev) },
+      _ => Cannot("not a pair", ev),
+    }
+  }
+}
+
+fn added(xs: seq<Value>, k: nat, acc: seq<Value>) -> seq<Value>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { added(xs, k + 1, add_element(acc, xs[k])) }
+}
+
+fn without(xs: seq<Value>, x: Value, k: nat) -> seq<Value>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { (if compare_value(1000, xs[k], x) == 0 { [] } else { [xs[k]] }) + without(xs, x, k + 1) }
+}
+
+fn without_at(ks: seq<Value>, xs: seq<Value>, x: Value, k: nat) -> seq<Value>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { (if k < len(ks) && compare_value(1000, ks[k], x) == 0 { [] } else { [xs[k]] }) + without_at(ks, xs, x, k + 1) }
+}
+
+// The elements of a that are in b (`inside`), or that are not.
+fn kept(a: seq<Value>, b: seq<Value>, inside: bool, k: nat) -> seq<Value>
+  decreases len(a) - k
+{
+  if k >= len(a) { [] } else { (if (index_of(b, a[k], 0) >= 0) == inside { [a[k]] } else { [] }) + kept(a, b, inside, k + 1) }
+}
+
+// --- statements ----------------------------------------------------------------------------------
+
+fn block_of(s: typed.TStmt, which: nat) -> seq<typed.TStmt> {
+  match s.kind {
+    TIf(_, a, b) => if which == 0 { a } else { b },
+    TWhile(_, _, _, b) => if which == 0 { b } else { [] },
+    _ => [],
+  }
+}
+
+fn block_len(s: typed.TStmt, which: nat) -> nat {
+  len(block_of(s, which))
+}
+
+fn block_at(s: typed.TStmt, which: nat, k: nat) -> typed.TStmt
+  requires k < block_len(s, which)
+{
+  match s.kind {
+    TIf(_, a, b) => if which == 0 { a[k] } else { b[k] },
+    TWhile(_, _, _, b) => if which == 0 { b[k] } else { s },
+    _ => s,
+  }
+}
+
+fn stepped(ev: Ev) -> Ev {
+  ev with { steps: ev.steps + 1 }
+}
+
+// The statements of a function body, from the k-th on.
+fn stmts(cx: Cx, fuel: nat, ss: seq<typed.TStmt>, k: nat, env: map<string, Value>, ev: Ev) -> SR
+  decreases fuel, len(ss) - k
+{
+  if k >= len(ss) { Done(env, ev) }
+  else if fuel == 0 { Stop(Cannot("too deep", ev)) }
+  else {
+    match stmt(cx, fuel - 1, ss[k], env, ev) {
+      Done(env1, ev1) => stmts(cx, fuel, ss, k + 1, env1, ev1),
+      Stop(r_) => Stop(r_),
+    }
+  }
+}
+
+fn bound(name: string, env: map<string, Value>, r: R) -> SR {
+  match r {
+    Ok(v, ev) => Done(put(env, name, v), ev),
+    Broken(l_, a_, b_, e_) => Stop(Broken(l_, a_, b_, e_)),
+    Cannot(w_, e_) => Stop(Cannot(w_, e_)),
+    Returned(v_, a_, b_, e_) => Stop(Returned(v_, a_, b_, e_)),
+  }
+}
+
+fn returned(r: R, s: typed.TStmt) -> SR {
+  match r {
+    Ok(v, ev) => Stop(Returned(v, s.start, s.stop, ev)),
+    Broken(l_, a_, b_, e_) => Stop(Broken(l_, a_, b_, e_)),
+    Cannot(w_, e_) => Stop(Cannot(w_, e_)),
+    Returned(v_, a_, b_, e_) => Stop(Returned(v_, a_, b_, e_)),
+  }
+}
+
+fn kept_env(env: map<string, Value>, r: R) -> SR {
+  match r {
+    Ok(_, ev) => Done(env, ev),
+    Broken(l_, a_, b_, e_) => Stop(Broken(l_, a_, b_, e_)),
+    Cannot(w_, e_) => Stop(Cannot(w_, e_)),
+    Returned(v_, a_, b_, e_) => Stop(Returned(v_, a_, b_, e_)),
+  }
+}
+
+// After a block, the variables it declared end with it; the assignments it made stay.
+fn restricted(env: map<string, Value>, sr: SR) -> SR {
+  match sr {
+    Done(after, ev) => Done(restrict(env, after, sorted(keys(env)), 0), ev),
+    Stop(r_) => Stop(r_),
+  }
+}
+
+fn restrict(env: map<string, Value>, after: map<string, Value>, ks: seq<string>, k: nat) -> map<string, Value>
+  decreases len(ks) - k
+{
+  if k >= len(ks) { env } else { restrict(if ks[k] in after { put(env, ks[k], after[ks[k]]) } else { env }, after, ks, k + 1) }
+}
+
+fn stmt(cx: Cx, fuel: nat, s: typed.TStmt, env: map<string, Value>, ev: Ev) -> SR
+  decreases fuel, s, 2
+{
+  if ev.steps + 1 > cx.limit { Stop(Cannot("too many steps", stepped(ev))) }
+  else if fuel == 0 { Stop(Cannot("too deep", ev)) }
+  else {
+    match s.kind {
+      TLet(_, name, _, value) => bound(name, env, expr(cx, fuel - 1, value, env, stepped(ev))),
+      TAssign(name, value) => bound(name, env, expr(cx, fuel - 1, value, env, stepped(ev))),
+      TAssert(e) => kept_env(env, require(cx, fuel - 1, e, env, "assertion", s.start, s.stop, stepped(ev))),
+      TReturn(e) => returned(expr(cx, fuel - 1, e, env, stepped(ev)), s),
+      TIf(c, _, _) =>
+        match bool_of(expr(cx, fuel - 1, c, env, stepped(ev))) {
+          Ok(v, ev1) =>
+            if v == VBool(true) { restricted(env, block(cx, fuel, s, 0, 0, env, took(ev1, s.start, s.stop, true))) }
+            else { restricted(env, block(cx, fuel, s, 1, 0, env, took(ev1, s.start, s.stop, false))) },
+          Broken(l_, a_, b_, e_) => Stop(Broken(l_, a_, b_, e_)),
+          Cannot(w_, e_) => Stop(Cannot(w_, e_)),
+          Returned(v_, a_, b_, e_) => Stop(Returned(v_, a_, b_, e_)),
+        },
+      TWhile(_, invs, _, _) =>
+        match invs_hold(cx, fuel - 1, invs, "holds on entry to the loop", 0, env, stepped(ev)) {
+          Ok(_, ev1) => loop(cx, fuel, s, env, ev1),
+          Broken(l_, a_, b_, e_) => Stop(Broken(l_, a_, b_, e_)),
+          Cannot(w_, e_) => Stop(Cannot(w_, e_)),
+          Returned(v_, a_, b_, e_) => Stop(Returned(v_, a_, b_, e_)),
+        },
+    }
+  }
+}
+
+fn block(cx: Cx, fuel: nat, s: typed.TStmt, which: nat, k: nat, env: map<string, Value>, ev: Ev) -> SR
+  decreases fuel, s, 0, block_len(s, which) - k
+{
+  if k >= block_len(s, which) { Done(env, ev) }
+  else {
+    match stmt(cx, fuel, block_at(s, which, k), env, ev) {
+      Done(env1, ev1) => block(cx, fuel, s, which, k + 1, env1, ev1),
+      Stop(r_) => Stop(r_),
+    }
+  }
+}
+
+fn invs_hold(cx: Cx, fuel: nat, invs: seq<typed.TExpr>, what: string, k: nat, env: map<string, Value>, ev: Ev) -> R
+  decreases fuel, 0, len(invs) - k
+{
+  if k >= len(invs) { Ok(VBool(true), ev) }
+  else {
+    match require(cx, fuel, invs[k], env, "invariant #" + strings.int_to_string(k + 1) + " `" + typecheck.etext(cx.data, invs[k]) + "` " + what,
+                  invs[k].start, invs[k].stop, ev) {
+      Ok(_, ev1) => invs_hold(cx, fuel, invs, what, k + 1, env, ev1),
+      Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+      Cannot(w_, e_) => Cannot(w_, e_),
+      Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+    }
+  }
+}
+
+fn loop_cond(s: typed.TStmt) -> typed.TExpr {
+  match s.kind {
+    TWhile(c, _, _, _) => c,
+    _ => typed.TExpr(typed.KBool(false), typed.TBool, s.start, s.stop),
+  }
+}
+
+fn loop_measure(s: typed.TStmt) -> typed.TExpr {
+  match s.kind {
+    TWhile(_, _, d, _) => d,
+    _ => typed.TExpr(typed.KInt(0), typed.TInt, s.start, s.stop),
+  }
+}
+
+fn loop_invs(s: typed.TStmt) -> seq<typed.TExpr> {
+  match s.kind {
+    TWhile(_, invs, _, _) => invs,
+    _ => [],
+  }
+}
+
+// A loop: while its condition holds, its measure is >= 0 before the body, the body keeps the
+// invariants and makes the measure smaller.
+fn loop(cx: Cx, fuel: nat, s: typed.TStmt, env: map<string, Value>, ev: Ev) -> SR
+  decreases fuel, s, 1
+{
+  if fuel == 0 { Stop(Cannot("too deep", ev)) }
+  else {
+    match bool_of(expr(cx, fuel - 1, loop_cond(s), env, ev)) {
+      Ok(c, ev1) => if c == VBool(false) { Done(env, ev1) } else { loop_start(cx, fuel, s, env, expr(cx, fuel - 1, loop_measure(s), env, ev1)) },
+      Broken(l_, a_, b_, e_) => Stop(Broken(l_, a_, b_, e_)),
+      Cannot(w_, e_) => Stop(Cannot(w_, e_)),
+      Returned(v_, a_, b_, e_) => Stop(Returned(v_, a_, b_, e_)),
+    }
+  }
+}
+
+fn loop_start(cx: Cx, fuel: nat, s: typed.TStmt, env: map<string, Value>, r: R) -> SR
+  decreases fuel, s, 0, block_len(s, 0) + 2
+{
+  match r {
+    Ok(m, ev) =>
+      match m {
+        VInt(m0) =>
+          if m0 < 0 { Stop(Broken("loop measure (decreases) is >= 0", loop_measure(s).start, loop_measure(s).stop, ev)) }
+          else { loop_after(cx, fuel, s, m0, env, restricted(env, block(cx, fuel, s, 0, 0, env, ev))) },
+        _ => Stop(Cannot("not an int", ev)),
+      },
+    Broken(l_, a_, b_, e_) => Stop(Broken(l_, a_, b_, e_)),
+    Cannot(w_, e_) => Stop(Cannot(w_, e_)),
+    Returned(v_, a_, b_, e_) => Stop(Returned(v_, a_, b_, e_)),
+  }
+}
+
+fn loop_after(cx: Cx, fuel: nat, s: typed.TStmt, m0: int, env: map<string, Value>, sr: SR) -> SR
+  decreases fuel, s, 0, 0
+{
+  if fuel == 0 { sr }
+  else {
+    match sr {
+      Done(env1, ev) =>
+        match invs_hold(cx, fuel - 1, loop_invs(s), "is preserved by the loop body", 0, env1, ev) {
+          Ok(_, ev1) =>
+            match expr(cx, fuel - 1, loop_measure(s), env1, ev1) {
+              Ok(m, ev2) =>
+                match m {
+                  VInt(m1) =>
+                    if m1 < m0 { loop(cx, fuel - 1, s, env1, ev2) }
+                    else { Stop(Broken("loop measure (decreases) gets smaller", loop_measure(s).start, loop_measure(s).stop, ev2)) },
+                  _ => Stop(Cannot("not an int", ev2)),
+                },
+              Broken(l_, a_, b_, e_) => Stop(Broken(l_, a_, b_, e_)),
+              Cannot(w_, e_) => Stop(Cannot(w_, e_)),
+              Returned(v_, a_, b_, e_) => Stop(Returned(v_, a_, b_, e_)),
+            },
+          Broken(l_, a_, b_, e_) => Stop(Broken(l_, a_, b_, e_)),
+          Cannot(w_, e_) => Stop(Cannot(w_, e_)),
+          Returned(v_, a_, b_, e_) => Stop(Returned(v_, a_, b_, e_)),
+        },
+      Stop(r_) => Stop(r_),
+    }
+  }
+}

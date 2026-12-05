@@ -4,6 +4,7 @@
 // the definitions of the functions, and for each function the facts of each path and the negation
 // of each obligation. A host runs z3 on these commands and gives back its answers.
 
+import concrete
 import option
 import strings
 import typecheck
@@ -1910,6 +1911,29 @@ struct Query {
   params: seq<Sym>,
   // is the goal an 'exists' to prove (with no witness, the solver rarely finds one)?
   hint: bool,
+  // what the concrete runs of the function say when the solver finds no counterexample
+  no_cex: string,
+  // for a "run" query: the inputs on which a run of the function breaks the obligation
+  cex: seq<Pair>,
+  // the obligation for a second solver, without the axioms, when it is about scalars only
+  iso: Iso,
+  // the scalar locals, to show the state the solver assumed
+  state: seq<Local>,
+}
+
+// The commands for the second solver ([]: none), whether they hold all that is known (then its
+// answer is the verdict), the parameters to read in its model, and the locals it knows.
+struct Iso {
+  lines: seq<string>,
+  complete: bool,
+  params: seq<Sym>,
+  state: seq<Local>,
+}
+
+struct Local {
+  name: string,
+  term: string,
+  is_bool: bool,
 }
 
 // A parameter of the function being checked: its constant, and its type to read its value.
@@ -1927,6 +1951,11 @@ struct V {
   queries: seq<Query>,
   // the parameters of the function being checked
   params: seq<Sym>,
+  // the obligations its concrete runs broke, and what the runs say otherwise
+  found: seq<concrete.Hit>,
+  no_cex: string,
+  // the constants of a scalar type, and their sorts
+  scalars: map<string, string>,
 }
 
 // The state along a path of a function: what the names stand for, what is known (the newest
@@ -1944,15 +1973,213 @@ fn said(v: V, lines: seq<string>) -> V {
 
 // A new constant of type t, declared to the solver.
 fn const_of(v: V, base: string, t: typed.Ty) -> V {
-  v with { lines: v.lines + ["(declare-const " + fresh_name(base, v.n) + " " + sort_of(t) + ")"], n: v.n + 1 }
+  v with {
+    lines: v.lines + ["(declare-const " + fresh_name(base, v.n) + " " + sort_of(t) + ")"],
+    n: v.n + 1,
+    scalars: if is_scalar_ty(t) { put(v.scalars, fresh_name(base, v.n), sort_of(t)) } else { v.scalars },
+  }
+}
+
+fn is_scalar_ty(t: typed.Ty) -> bool {
+  t == typed.TInt || t == typed.TNat || t == typed.TBool || t == typed.TChar || t == typed.TI32 || t == typed.TI64
 }
 
 // Check an obligation in what is known; afterwards it is known.
+// An obligation a run of the function broke is not given to the solver: a "run" query, its line
+// a comment.
 fn check(v: V, st: St, o: Obligation, fn_name: string) -> V {
-  v with {
-    lines: v.lines + ["(push 1)"] + asserted(reversed(st.assume, 0), 0) + ["(assert (not " + o.goal + "))", "(check-sat)", "(pop 1)"],
-    queries: v.queries + [Query("goal", o.label, o.start, o.stop, fn_name, v.params, has_positive_exists(o.goal))],
+  if found_at(v.found, o, 0) < len(v.found) {
+    v with {
+      lines: v.lines + ["; run"],
+      queries: v.queries + [Query("run", o.label, o.start, o.stop, fn_name, v.params, false, v.no_cex, hit_pairs(v.found[found_at(v.found, o, 0)], 0), Iso([], false, [], []), [])],
+    }
+  } else {
+    v with {
+      lines: v.lines + ["(push 1)"] + asserted(reversed(st.assume, 0), 0) + ["(assert (not " + o.goal + "))", "(check-sat)", "(pop 1)"],
+      queries: v.queries + [Query("goal", o.label, o.start, o.stop, fn_name, v.params, has_positive_exists(o.goal), v.no_cex, [], iso_of(v, st, o.goal), locals_of(v, st, sorted(keys(st.env)), 0, map_of([]), false))],
+    }
   }
+}
+
+// --- the second solver -------------------------------------------------------------------------
+
+// The obligation without the axioms of the program, when its goal is about scalar constants only:
+// with the known facts about scalars only. The axioms of sequences are quantified, and with them
+// z3 no longer uses its solver for nonlinear arithmetic.
+fn iso_of(v: V, st: St, goal: string) -> Iso {
+  if !all_scalar(v.scalars, symbols(goal), 0) { Iso([], false, [], []) }
+  else {
+    Iso(declared(v.scalars, distinct(symbols(goal) + all_symbols(kept_of(v.scalars, st.assume, 0), 0), 0, []), 0)
+          + asserted(reversed(kept_of(v.scalars, st.assume, 0), 0), 0) + ["(assert (not " + goal + "))"],
+        len(kept_of(v.scalars, st.assume, 0)) == len(st.assume),
+        iso_params(v, v.params, put_all(symbols(goal) + all_symbols(kept_of(v.scalars, st.assume, 0), 0), 0, map_of([])), 0),
+        locals_of(v, st, sorted(keys(st.env)), 0, put_all(symbols(goal) + all_symbols(kept_of(v.scalars, st.assume, 0), 0), 0, map_of([])), true))
+  }
+}
+
+// The names in a term, but the operators and the numbers.
+fn symbols(term: string) -> seq<string> {
+  symbol_tokens(term, 0, 0)
+}
+
+fn symbol_tokens(s: string, i: nat, start: nat) -> seq<string>
+  requires start <= i && i <= len(s)
+  decreases len(s) - i
+{
+  if i >= len(s) { symbol_token(s[start..]) }
+  else if s[i] == '(' || s[i] == ')' || s[i] == ' ' || s[i] == char_of(10) || s[i] == char_of(9) || s[i] == char_of(13) {
+    symbol_token(s[start..i]) + symbol_tokens(s, i + 1, i + 1)
+  }
+  else { symbol_tokens(s, i + 1, start) }
+}
+
+fn symbol_token(t: string) -> seq<string> {
+  if len(t) == 0 || strings.is_digit(t[0]) || is_operator(t) { [] } else { [t] }
+}
+
+fn is_operator(t: string) -> bool {
+  t == "and" || t == "or" || t == "not" || t == "=>" || t == "=" || t == "<" || t == "<=" || t == ">" || t == ">="
+  || t == "+" || t == "-" || t == "*" || t == "div" || t == "mod" || t == "ite" || t == "true" || t == "false"
+  || t == "distinct" || t == "abs"
+}
+
+fn all_scalar(scalars: map<string, string>, xs: seq<string>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k >= len(xs) || (xs[k] in scalars && all_scalar(scalars, xs, k + 1))
+}
+
+fn kept_of(scalars: map<string, string>, facts: seq<string>, k: nat) -> seq<string>
+  decreases len(facts) - k
+{
+  if k >= len(facts) { [] }
+  else if all_scalar(scalars, symbols(facts[k]), 0) { [facts[k]] + kept_of(scalars, facts, k + 1) }
+  else { kept_of(scalars, facts, k + 1) }
+}
+
+fn all_symbols(facts: seq<string>, k: nat) -> seq<string>
+  decreases len(facts) - k
+{
+  if k >= len(facts) { [] } else { symbols(facts[k]) + all_symbols(facts, k + 1) }
+}
+
+fn distinct(xs: seq<string>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else if listed(acc, xs[k], 0) { distinct(xs, k + 1, acc) } else { distinct(xs, k + 1, acc + [xs[k]]) }
+}
+
+fn listed(xs: seq<string>, x: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == x || listed(xs, x, k + 1))
+}
+
+fn put_all(xs: seq<string>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { put_all(xs, k + 1, put(acc, xs[k], "")) }
+}
+
+fn declared(scalars: map<string, string>, xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else if xs[k] in scalars { ["(declare-const " + xs[k] + " " + scalars[xs[k]] + ")"] + declared(scalars, xs, k + 1) }
+  else { declared(scalars, xs, k + 1) }
+}
+
+// The parameters the obligation is about.
+fn iso_params(v: V, ps: seq<Sym>, known: map<string, string>, k: nat) -> seq<Sym>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] }
+  else if ps[k].name in v.scalars && ps[k].name in known { [ps[k]] + iso_params(v, ps, known, k + 1) }
+  else { iso_params(v, ps, known, k + 1) }
+}
+
+// The scalar locals (not the parameters), by name; with only, those whose constant is in known.
+fn locals_of(v: V, st: St, names: seq<string>, k: nat, known: map<string, string>, only: bool) -> seq<Local>
+  decreases len(names) - k
+{
+  if k >= len(names) { [] }
+  else if names[k] in st.env && !is_param(v.params, names[k], 0) && st.env[names[k]] in v.scalars && (!only || st.env[names[k]] in known) {
+    [Local(names[k], st.env[names[k]], v.scalars[st.env[names[k]]] == "Bool")] + locals_of(v, st, names, k + 1, known, only)
+  }
+  else { locals_of(v, st, names, k + 1, known, only) }
+}
+
+fn is_param(ps: seq<Sym>, name: string, k: nat) -> bool
+  decreases len(ps) - k
+{
+  k < len(ps) && (before_at(ps[k].name) == name || is_param(ps, name, k + 1))
+}
+
+// The counterexample in the second solver's model: the answer to get-value of the parameters.
+fn iso_cex(ps: seq<Sym>, answer: string) -> seq<Pair> {
+  if len(list_items(answer)) != len(ps) { [] } else { iso_pairs(ps, list_items(answer), 0) }
+}
+
+fn iso_pairs(ps: seq<Sym>, items: seq<string>, k: nat) -> seq<Pair>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(items) { [] }
+  else if len(list_items(items[k])) != 2 { iso_pairs(ps, items, k + 1) }
+  else {
+    match scalar_text(ps[k].ty, list_items(items[k])[1]) {
+      Known(xs) => if len(xs) == 1 { [Pair(before_at(ps[k].name), xs[0])] + iso_pairs(ps, items, k + 1) } else { iso_pairs(ps, items, k + 1) },
+      Need(_) => iso_pairs(ps, items, k + 1),
+      Bad => iso_pairs(ps, items, k + 1),
+    }
+  }
+}
+
+fn sym_terms(ps: seq<Sym>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k].name] + sym_terms(ps, k + 1) }
+}
+
+fn local_terms(ls: seq<Local>, k: nat) -> seq<string>
+  decreases len(ls) - k
+{
+  if k >= len(ls) { [] } else { [ls[k].term] + local_terms(ls, k + 1) }
+}
+
+// The values of the locals, from the answer to get-value of their terms ([] if it does not read).
+fn local_values(ls: seq<Local>, answer: string) -> seq<Pair> {
+  if len(list_items(answer)) != len(ls) { [] } else { local_pairs(ls, list_items(answer), 0) }
+}
+
+fn local_pairs(ls: seq<Local>, items: seq<string>, k: nat) -> seq<Pair>
+  decreases len(ls) - k
+{
+  if k >= len(ls) || k >= len(items) { [] }
+  else if len(list_items(items[k])) != 2 { local_pairs(ls, items, k + 1) }
+  else {
+    match scalar_text(if ls[k].is_bool { typed.TBool } else { typed.TInt }, list_items(items[k])[1]) {
+      Known(xs) => if len(xs) == 1 { [Pair(ls[k].name, xs[0])] + local_pairs(ls, items, k + 1) } else { local_pairs(ls, items, k + 1) },
+      Need(_) => local_pairs(ls, items, k + 1),
+      Bad => local_pairs(ls, items, k + 1),
+    }
+  }
+}
+
+// The index of the run that broke the obligation, len(hs) if none did.
+fn found_at(hs: seq<concrete.Hit>, o: Obligation, k: nat) -> nat
+  requires k <= len(hs)
+  property k <= result && result <= len(hs)
+  decreases len(hs) - k
+{
+  if k >= len(hs) { len(hs) }
+  else if hs[k].label == o.label && hs[k].start == o.start && hs[k].stop == o.stop { k }
+  else { found_at(hs, o, k + 1) }
+}
+
+fn hit_pairs(h: concrete.Hit, k: nat) -> seq<Pair>
+  decreases len(h.names) - k
+{
+  if k >= len(h.names) || k >= len(h.values) { [] } else { [Pair(h.names[k], h.values[k])] + hit_pairs(h, k + 1) }
 }
 
 fn asserted(xs: seq<string>, k: nat) -> seq<string>
@@ -2042,7 +2269,23 @@ struct Ps {
 // Check that a recursive expression function terminates, before its definition is known: only the
 // "recursive call decreases" obligations of its body, under its requires.
 fn termination(cx: Ctx, v: V, f: typed.TFn) -> V {
-  match params_in(cx, said(v with { params: [] }, ["(push 1)"]), f.params, 0, St(map_of([]), [], true, map_of([]))) {
+  termination_from(cx, head(cx, v, f), f)
+}
+
+// The head of the check of a function: a frame, and its parameters as constants. The host runs
+// the function before the rest (with_runs).
+fn head(cx: Ctx, v: V, f: typed.TFn) -> Ps {
+  params_in(cx, said(v with { params: [], found: [], no_cex: "" }, ["(push 1)"]), f.params, 0, St(map_of([]), [], true, map_of([])))
+}
+
+// What the runs of the function found, and the counter of names after the constants the host
+// declared to find inputs.
+fn with_runs(ps: Ps, found: seq<concrete.Hit>, no_cex: string, n: nat) -> Ps {
+  ps with { v: ps.v with { found: found, no_cex: no_cex, n: if n > ps.v.n { n } else { ps.v.n } } }
+}
+
+fn termination_from(cx: Ctx, ps: Ps, f: typed.TFn) -> V {
+  match ps {
     Ps(v1, st1) =>
       match contract_terms(cx, 100, f.pre, 0, st1.env, Trs([], Out([], [], v1.n))) {
         Trs(reqs, silent1) =>
@@ -2090,7 +2333,7 @@ fn program_lines(data: map<string, typed.Data>, fns: seq<typed.TFn>, timeout: na
       functions(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals),
       recursive_defs(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals),
                      terminations(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals),
-                                  plain_defs(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals), V(lines, 0, [], []), fns, 0), fns, 0), fns, 0),
+                                  plain_defs(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals), V(lines, 0, [], [], [], "", map_of([])), fns, 0), fns, 0), fns, 0),
       fns, timeout, 0),
   }
 }
@@ -2549,7 +2792,7 @@ fn requires_check(v: V, st: St, f: typed.TFn, timeout: nat) -> V {
     v with {
       lines: v.lines + ["(push 1)"] + asserted(reversed(st.assume, 0), 0) + limits(if timeout < 1000 { timeout } else { 1000 })
                + ["(check-sat)"] + limits(timeout) + ["(pop 1)"],
-      queries: v.queries + [Query("requires", "precondition is satisfiable", f.start, f.stop, f.name, v.params, false)],
+      queries: v.queries + [Query("requires", "precondition is satisfiable", f.start, f.stop, f.name, v.params, false, v.no_cex, [], Iso([], false, [], []), [])],
     }
   }
 }
@@ -2557,7 +2800,11 @@ fn requires_check(v: V, st: St, f: typed.TFn, timeout: nat) -> V {
 // The obligations of a function: under its parameter types and its requires, those of its body
 // and its ensures.
 fn function(cx: Ctx, v: V, f: typed.TFn, timeout: nat) -> V {
-  match params_in(cx, said(v with { params: [] }, ["(push 1)"]), f.params, 0, St(map_of([]), [], true, map_of([]))) {
+  function_from(cx, head(cx, v, f), f, timeout)
+}
+
+fn function_from(cx: Ctx, ps: Ps, f: typed.TFn, timeout: nat) -> V {
+  match ps {
     Ps(v1, st1) =>
       match assumed_all(cx with { current: option.Some(FnInfo(f, option.None, !(f.is_expr_fn && len(f.cycle) > 0))) }, v1, st1, f.pre, f.name, 0) {
         VS(v2, st2) => function_body(cx, requires_check(v2, st2, f, timeout), st2, f),
@@ -2950,6 +3197,12 @@ struct Diag {
   evidence: string,
 }
 
+fn assigned(ps: seq<Pair>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k].name + " = " + ps[k].value] + assigned(ps, k + 1) }
+}
+
 fn exists_hint() -> string {
   ". The property is an 'exists': give the solver its witness. Keep the index in a local "
   + "(e.g. 'let mut w = 0;', set where the value is found), state it in the loop invariant "
@@ -2995,9 +3248,9 @@ fn diag(q: Query, status: string, message: string, cex: seq<Pair>, reason: strin
 }
 
 // What to report of a check, from the solver's answer and the counterexample read after it
-// (None: nothing to report). Without running the function on the counterexample (not yet in
-// Quod), a model is reported as the solver's.
-fn verdict(q: Query, answer: string, cex: seq<Pair>, timeout: nat) -> option.Option<Diag> {
+// (None: nothing to report), and what running the function on a model of "sat" gave
+// (concrete.replay: "yes" it breaks the obligation, "no" it does not, "" the run cannot tell).
+fn verdict(q: Query, answer: string, cex: seq<Pair>, replayed: string, state: seq<Pair>, timeout: nat) -> option.Option<Diag> {
   if q.kind == "requires" {
     if answer == "unsat" {
       option.Some(Diag(q.start, q.stop, q.fn_name, q.label, "error",
@@ -3005,12 +3258,498 @@ fn verdict(q: Query, answer: string, cex: seq<Pair>, timeout: nat) -> option.Opt
                        [], "", ""))
     } else { option.None }
   }
+  else if q.kind == "run" { option.Some(diag(q, "refuted", "cannot prove: " + q.label + ": it fails when the function runs on the inputs below", q.cex, "", "run")) }
   else if answer == "unsat" { option.None }
+  else if answer == "sat" && replayed == "yes" {
+    option.Some(diag(q, "refuted", "cannot prove: " + q.label + ": it fails when the function runs on the inputs below", cex, "", "run"))
+  }
+  else if answer == "sat" && replayed == "no" {
+    option.Some(diag(q, "inconclusive",
+                     "cannot prove: " + q.label + ". The solver's counterexample below does not break it when the function runs on these inputs: "
+                     + "the property may hold, and the proof needs a stronger invariant, an assert or a lemma"
+                     + (if len(state) == 0 { "" }
+                        else { ". The solver assumed " + strings.join(assigned(state, 0), ", ") + " here, a state no run reaches: the invariant must rule it out" }),
+                     cex, "", "unconfirmed"))
+  }
   else if answer == "sat" { option.Some(diag(q, "refuted", "cannot prove: " + q.label, cex, "", "solver")) }
-  else if answer == "unknown timeout" { option.Some(diag(q, "inconclusive", "could not prove " + q.label + time_limit(timeout), [], "timeout", "")) }
-  else if len(cex) == 0 { option.Some(diag(q, "inconclusive", "could not prove " + q.label, [], reason_text(answer), "")) }
+  else if answer == "unknown timeout" { option.Some(diag(q, "inconclusive", "could not prove " + q.label + time_limit(timeout) + q.no_cex, [], "timeout", "")) }
+  else if len(cex) == 0 { option.Some(diag(q, "inconclusive", "could not prove " + q.label + q.no_cex, [], reason_text(answer), "")) }
   else {
     option.Some(diag(q, "inconclusive", "cannot prove: " + q.label + " (possible counterexample, not confirmed by the solver)", cex,
                      reason_text(answer), "unconfirmed"))
   }
+}
+
+// --- stages ------------------------------------------------------------------------------------
+
+// The program in stages, for a host that runs each function before its checks: begin (the
+// prelude and the definitions of the other functions); for each terminating function, head, the
+// host's runs (with_runs), termination_from; recursive_defs; then for each function, head, the
+// runs, function_from. program_lines is the same without runs.
+struct Begun {
+  cx: Ctx,
+  v: V,
+}
+
+fn begin(data: map<string, typed.Data>, fns: seq<typed.TFn>) -> Begun {
+  match prelude(data, fns) {
+    Prelude(lines, literals) =>
+      Begun(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals),
+            plain_defs(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals), V(lines, 0, [], [], [], "", map_of([])), fns, 0)),
+  }
+}
+
+// --- completeness ------------------------------------------------------------------------------
+
+// Does the contract of f determine its result? Two results that both satisfy the ensures, for the
+// same inputs, must be equal (or related by 'loose'). The commands: a frame, the parameters, the
+// requires, the two results; for a 'loose', the check that its relation restricts the results (a
+// "loose" query); the ensures of both results; then, in a frame of its own, the negated goal. The
+// host checks it, reads the model (ps), confirms a candidate by running (concrete.confirm), and
+// pops both frames; same says that the two results are equal, for the witness of a 'loose'.
+struct Comp {
+  v: V,
+  ps: seq<Sym>,
+  same: string,
+}
+
+fn completeness(cx: Ctx, v: V, f: typed.TFn, timeout: nat) -> Comp {
+  match params_in(cx, said(v with { params: [], found: [], no_cex: "" }, ["(push 1)"]), f.params, 0, St(map_of([]), [], true, map_of([]))) {
+    Ps(v1, st1) =>
+      match contract_terms(cx with { current: option.Some(FnInfo(f, option.None, false)) }, 100, f.pre, 0, st1.env, Trs([], Out([], [], v1.n))) {
+        Trs(reqs, o1) => results(cx with { current: option.Some(FnInfo(f, option.None, false)) }, v1 with { n: o1.n }, f, st1.env, reversed(reqs, 0) + st1.assume, o1.facts, timeout),
+      },
+  }
+}
+
+fn results(cx: Ctx, v: V, f: typed.TFn, env: map<string, string>, assume: seq<string>, silent: seq<string>, timeout: nat) -> Comp {
+  match type_facts(cx.data, f.ret, fresh_name("result_a", v.n), const_of(const_of(v, "result_a", f.ret), "result_b", f.ret).n) {
+    Facts(fa, n1) =>
+      match type_facts(cx.data, f.ret, fresh_name("result_b", v.n + 1), n1) {
+        Facts(fb, n2) =>
+          loose_checked(cx, const_of(const_of(v, "result_a", f.ret), "result_b", f.ret) with { n: n2 }, f, env, fresh_name("result_a", v.n), fresh_name("result_b", v.n + 1),
+                        reversed(fa + fb, 0) + assume, silent, timeout),
+      },
+  }
+}
+
+// With a 'loose': is its relation true of any two results (then it restricts nothing)?
+fn loose_checked(cx: Ctx, v: V, f: typed.TFn, env: map<string, string>, r1: string, r2: string, assume: seq<string>, silent: seq<string>, timeout: nat) -> Comp {
+  match f.relax {
+    Some(l) =>
+      match expr(cx, 100, l.relation, put(put(env, l.left, r1), l.right, r2), [], Out([], silent, v.n)) {
+        Tr(rel, o) =>
+          ensured_both(cx, v with {
+                         lines: v.lines + ["(push 1)"] + asserted(reversed(o.facts, 0), 0) + asserted(reversed(assume, 0), 0) + ["(assert (not " + rel + "))"]
+                                + limits(if timeout < 1000 { timeout } else { 1000 }) + ["(check-sat)"] + limits(timeout) + ["(pop 1)"],
+                         n: o.n,
+                         queries: v.queries + [Query("loose", "the 'loose' relation restricts the results", f.start, f.stop, f.name, v.params, false, "", [], Iso([], false, [], []), [])],
+                       }, f, env, r1, r2, assume, o.facts, 0),
+      },
+    None => ensured_both(cx, v, f, env, r1, r2, assume, silent, 0),
+  }
+}
+
+// The ensures, of both results.
+fn ensured_both(cx: Ctx, v: V, f: typed.TFn, env: map<string, string>, r1: string, r2: string, assume: seq<string>, silent: seq<string>, k: nat) -> Comp
+  decreases len(f.post) - k
+{
+  if k >= len(f.post) { instances(cx, v, f, env, r1, r2, assume, silent, 0) }
+  else {
+    match expr(cx, 100, f.post[k], put(env, "result", r1), [], Out([], silent, v.n)) {
+      Tr(a, o1) =>
+        match expr(cx, 100, f.post[k], put(env, "result", r2), [], o1) {
+          Tr(b, o2) => ensured_both(cx, v with { n: o2.n }, f, env, r1, r2, [a, b] + assume, o2.facts, k + 1),
+        },
+    }
+  }
+}
+
+// An index result: the quantifiers of the ensures, instantiated at both results ("the first
+// maximum" is unique because each result, as i, is below the other).
+fn instances(cx: Ctx, v: V, f: typed.TFn, env: map<string, string>, r1: string, r2: string, assume: seq<string>, silent: seq<string>, k: nat) -> Comp
+  decreases len(f.post) - k
+{
+  if k >= len(f.post) { compared_results(cx, v, f, env, r1, r2, assume, silent) }
+  else if f.ret == typed.TInt || f.ret == typed.TNat {
+    match foralls_at(cx, v, foralls(f.post[k]), 0, env, r1, r2, assume, silent) {
+      At(v1, assume1, silent1) => instances(cx, v1, f, env, r1, r2, assume1, silent1, k + 1),
+    }
+  }
+  else { instances(cx, v, f, env, r1, r2, assume, silent, k + 1) }
+}
+
+struct At {
+  v: V,
+  assume: seq<string>,
+  silent: seq<string>,
+}
+
+// The quantifiers 'forall' of an ensures (in its conjunctions) about an index result.
+fn foralls(e: typed.TExpr) -> seq<typed.TExpr>
+  decreases e
+{
+  match e.kind {
+    KLogic(op, a, b) => if op == "&&" { foralls(a) + foralls(b) } else { [] },
+    KQuant(is_all, _, lo, hi, body) => if is_all && (indexed(100, body) || is_result(lo) || is_result(hi)) { [e] } else { [] },
+    _ => [],
+  }
+}
+
+fn is_result(e: typed.TExpr) -> bool {
+  match e.kind {
+    KResult => true,
+    KToNat(a) => match a.kind { KResult => true, _ => false },
+    _ => false,
+  }
+}
+
+// Is the result an index in e (xs[result])?
+fn indexed(fuel: nat, e: typed.TExpr) -> bool
+  decreases fuel, 0
+{
+  if fuel == 0 { false }
+  else {
+  match e.kind {
+    KIndex(a, b) => (match b.kind { KResult => true, _ => false }) || indexed(fuel - 1, a) || indexed(fuel - 1, b),
+    KConcat(a, b) => indexed(fuel - 1, a) || indexed(fuel - 1, b),
+    KArith(_, a, b) => indexed(fuel - 1, a) || indexed(fuel - 1, b),
+    KCmp(_, a, b) => indexed(fuel - 1, a) || indexed(fuel - 1, b),
+    KEq(a, b) => indexed(fuel - 1, a) || indexed(fuel - 1, b),
+    KLogic(_, a, b) => indexed(fuel - 1, a) || indexed(fuel - 1, b),
+    KSlice(a, b, c) => indexed(fuel - 1, a) || (match b { Some(x) => indexed(fuel - 1, x), None => false }) || (match c { Some(x) => indexed(fuel - 1, x), None => false }),
+    KProj(a, _) => indexed(fuel - 1, a),
+    KLen(a) => indexed(fuel - 1, a),
+    KNeg(a) => indexed(fuel - 1, a),
+    KNot(a) => indexed(fuel - 1, a),
+    KToNat(a) => indexed(fuel - 1, a),
+    KConvert(a) => indexed(fuel - 1, a),
+    KIf(a, b, c) => indexed(fuel - 1, a) || indexed(fuel - 1, b) || indexed(fuel - 1, c),
+    KQuant(_, _, a, b, c) => indexed(fuel - 1, a) || indexed(fuel - 1, b) || indexed(fuel - 1, c),
+    KQuantIn(_, _, a, b) => indexed(fuel - 1, a) || indexed(fuel - 1, b),
+    KSeq(xs) => any_indexed(fuel - 1, xs, 0),
+    KTuple(xs) => any_indexed(fuel - 1, xs, 0),
+    KCall(_, xs) => any_indexed(fuel - 1, xs, 0),
+    KCons(_, xs) => any_indexed(fuel - 1, xs, 0),
+    KCol(_, xs) => any_indexed(fuel - 1, xs, 0),
+    KMatch(a, arms) => indexed(fuel - 1, a) || any_arm_indexed(fuel - 1, arms, 0),
+    KField(a, _, _) => indexed(fuel - 1, a),
+    KInt(_) => false,
+    KBool(_) => false,
+    KVar(_) => false,
+    KResult => false,
+  }
+  }
+}
+
+fn any_indexed(fuel: nat, xs: seq<typed.TExpr>, k: nat) -> bool
+  decreases fuel, 1, len(xs) - k
+{
+  k < len(xs) && (indexed(fuel, xs[k]) || any_indexed(fuel, xs, k + 1))
+}
+
+fn any_arm_indexed(fuel: nat, arms: seq<typed.TArm>, k: nat) -> bool
+  decreases fuel, 1, len(arms) - k
+{
+  k < len(arms) && (indexed(fuel, arms[k].body) || any_arm_indexed(fuel, arms, k + 1))
+}
+
+// For each quantifier, at each result and for i at each result: lo <= i < hi ==> body.
+fn foralls_at(cx: Ctx, v: V, qs: seq<typed.TExpr>, k: nat, env: map<string, string>, r1: string, r2: string, assume: seq<string>, silent: seq<string>) -> At
+  decreases len(qs) * 4 - k
+{
+  if k >= len(qs) * 4 { At(v, assume, silent) }
+  else {
+    match instance(cx, v, qs[k / 4], put(env, "result", if (k % 4) / 2 == 0 { r1 } else { r2 }), if k % 2 == 0 { r1 } else { r2 }, silent) {
+      Inst(term, v1, silent1) => foralls_at(cx, v1, qs, k + 1, env, r1, r2, if term == "" { assume } else { [term] + assume }, silent1),
+    }
+  }
+}
+
+struct Inst {
+  term: string,
+  v: V,
+  silent: seq<string>,
+}
+
+fn instance(cx: Ctx, v: V, q: typed.TExpr, en: map<string, string>, at: string, silent: seq<string>) -> Inst {
+  match q.kind {
+    KQuant(_, name, lo, hi, body) =>
+      match expr(cx, 100, lo, en, [], Out([], silent, v.n)) {
+        Tr(l, o1) =>
+          match expr(cx, 100, hi, en, [], o1) {
+            Tr(h, o2) =>
+              match expr(cx, 100, body, put(en, name, at), [], o2) {
+                Tr(b, o3) => Inst("(=> (and (<= " + l + " " + at + ") (< " + at + " " + h + ")) " + b + ")", v with { n: o3.n }, o3.facts),
+              },
+          },
+      },
+    _ => Inst("", v, silent),
+  }
+}
+
+// The goal: the two results are equal, or related by 'loose'.
+fn compared_results(cx: Ctx, v: V, f: typed.TFn, env: map<string, string>, r1: string, r2: string, assume: seq<string>, silent: seq<string>) -> Comp {
+  match f.relax {
+    Some(l) =>
+      match expr(cx, 100, l.relation, put(put(env, l.left, r1), l.right, r2), [], Out([], silent, v.n)) {
+        Tr(rel, o) => comp_lines(v with { n: o.n }, f, r1, r2, assume, o.facts, rel),
+      },
+    None => comp_lines(v, f, r1, r2, assume, silent, equal_results(f.ret, r1, r2)),
+  }
+}
+
+fn equal_results(t: typed.Ty, r1: string, r2: string) -> string {
+  match t {
+    TSeq(_) => "(" + seq_op("eq", t) + " " + r1 + " " + r2 + ")",
+    TMap(_, _) => "(" + col_op("eq", t) + " " + r1 + " " + r2 + ")",
+    TSet(_) => "(" + col_op("eq", t) + " " + r1 + " " + r2 + ")",
+    _ => "(= " + r1 + " " + r2 + ")",
+  }
+}
+
+fn comp_lines(v: V, f: typed.TFn, r1: string, r2: string, assume: seq<string>, silent: seq<string>, goal: string) -> Comp {
+  Comp(v with { lines: v.lines + asserted(reversed(silent, 0), 0) + asserted(reversed(assume, 0), 0) + ["(push 1)", "(assert (not " + goal + "))"] },
+       v.params + [Sym(r1, f.ret), Sym(r2, f.ret)],
+       equal_results(f.ret, r1, r2))
+}
+
+// A 'loose' whose relation holds for any two results (total), or whose parts each concern one
+// result only, declares every result acceptable. Not for a function given a Clock, a Rand or a
+// Net: its freedom is the host's.
+fn loose_verdict(data: map<string, typed.Data>, f: typed.TFn, total: bool) -> option.Option<Diag> {
+  match f.relax {
+    Some(l) =>
+      if (total || !relates_any(data, l, conjuncts(l.relation), 0)) && !from_host(f.params, 0) {
+        option.Some(Diag(f.start, f.stop, f.name, "the 'loose' relation restricts the results", "loose-accepts-all",
+          (if total { "the 'loose' relation holds for any two results, whatever the ensures say" }
+           else { "the 'loose' relation does not relate the two results: each of its parts concerns one of them, so it accepts any two results the ensures accept" })
+          + ": it declares every result acceptable, so the completeness check proves nothing. "
+          + "Say what two acceptable results have in common (for two indices of a maximum: xs[" + l.left + "] == xs[" + l.right + "]), or remove 'loose'",
+          [], "", ""))
+      } else { option.None },
+    None => option.None,
+  }
+}
+
+fn conjuncts(e: typed.TExpr) -> seq<typed.TExpr>
+  decreases e
+{
+  match e.kind {
+    KLogic(op, a, b) => if op == "&&" { conjuncts(a) + conjuncts(b) } else { [e] },
+    _ => [e],
+  }
+}
+
+fn relates_any(data: map<string, typed.Data>, l: typed.TLoose, cs: seq<typed.TExpr>, k: nat) -> bool
+  decreases len(cs) - k
+{
+  k < len(cs) && ((concrete.mentions(data, l.left, cs[k]) && concrete.mentions(data, l.right, cs[k])) || relates_any(data, l, cs, k + 1))
+}
+
+fn from_host(ps: seq<typed.TParam>, k: nat) -> bool
+  decreases len(ps) - k
+{
+  k < len(ps) && (ps[k].ty == typed.TData("clock.Clock") || ps[k].ty == typed.TData("rand.Rand") || ps[k].ty == typed.TData("net.Net") || from_host(ps, k + 1))
+}
+
+// What to report of the completeness check: the solver's answer, and a confirmed witness of two
+// results (none: []). None: the contract determines the result.
+fn comp_verdict(f: typed.TFn, answer: string, witness: seq<Pair>, timeout: nat) -> option.Option<Diag> {
+  if answer == "unsat" { option.None }
+  else if len(witness) > 0 {
+    option.Some(Diag(f.start, f.stop, f.name, "the contract determines a unique result", "underspecified",
+      match f.relax {
+        Some(l) =>
+          "the contract accepts two results that the 'loose' relation does not allow (" + l.left + " and " + l.right
+          + " below): strengthen the ensures clauses, or widen 'loose' if that freedom is intended",
+        None => "the contract accepts two different results for the same input: add ensures clauses until only the intended result is allowed, or declare the freedom with 'loose'",
+      },
+      witness, "", ""))
+  }
+  else if answer == "unknown timeout" {
+    option.Some(Diag(f.start, f.stop, f.name, "the contract determines a unique result", "inconclusive",
+                     "completeness not decided" + time_limit(timeout) + " (the contract may well be complete)", [], "", ""))
+  }
+  else {
+    option.Some(Diag(f.start, f.stop, f.name, "the contract determines a unique result", "inconclusive",
+      "completeness not decided: the solver found neither two results the contract accepts nor a proof that they are equal (the contract may well be complete). "
+      + "Try to find two different results it accepts on a small input; if there are none, state the result more directly: "
+      + (if f.ret == typed.TInt || f.ret == typed.TNat || f.ret == typed.TI32 || f.ret == typed.TI64 { "for an index, what holds before it and at it" }
+         else { match f.ret { TSeq(_) => "for a sequence or a string, its length and what each element is (a loop invariant that says so, or a function that builds it with a contract)", _ => "say what each part of the result is, in terms of the inputs" } }),
+      [], "", ""))
+  }
+}
+
+fn loose_witness(f: typed.TFn, witness: seq<Pair>) -> option.Option<Diag> {
+  if len(witness) == 0 { option.None }
+  else {
+    option.Some(Diag(f.start, f.stop, f.name, "the freedom that 'loose' declares", "witness",
+                     "'loose' accepts these two different results for this input: check that this freedom is intended", witness, "", ""))
+  }
+}
+
+fn mbqi(on: bool, timeout: nat) -> seq<string> {
+  ["(set-option :smt.mbqi " + (if on { "true" } else { "false" }) + ")"] + limits(if on { if timeout < 3000 { timeout } else { 3000 } } else { timeout })
+}
+
+// --- pinned inputs (--require-contracts) -----------------------------------------------------------
+
+// Can two valid inputs differ on each parameter the requires mentions? Two instances of the
+// parameters (_a and _b) under the requires; the host checks that they hold together, then each
+// check of pins (does p differ? and for a sequence that cannot, can it be longer than 1?), then
+// each check of args (the requires already gives the ensures for p returned unchanged), and sends
+// rest.
+struct Pinned {
+  v: V,
+  pins: seq<Pin>,
+  args: seq<ArgCheck>,
+  rest: seq<string>,
+}
+
+struct Pin {
+  name: string,
+  is_seq: bool,
+  differ: string,
+  small: string,
+}
+
+struct ArgCheck {
+  name: string,
+  lines: seq<string>,
+}
+
+fn pinned(cx: Ctx, v: V, f: typed.TFn, timeout: nat) -> Pinned {
+  if len(mentioned(cx.data, f.params, f.pre, 0)) == 0 { Pinned(v, [], [], []) }
+  else {
+    match instance_of(cx with { current: option.Some(FnInfo(f, option.None, false)) }, said(v, ["(push 1)"]), f, "_a", []) {
+      PI(env_a, facts_a, v1, silent1) =>
+        match instance_of(cx with { current: option.Some(FnInfo(f, option.None, false)) }, v1, f, "_b", silent1) {
+          PI(env_b, facts_b, v2, silent2) =>
+            match arg_checks(cx with { current: option.Some(FnInfo(f, option.None, false)) }, v2, f, env_a, returned_params(f, f.params, 0), 0) {
+              Args(v3, args) =>
+                Pinned(said(v3, asserted(silent2 + facts_a + facts_b, 0) + limits(if timeout < 2000 { timeout } else { 2000 })),
+                       pins_of(mentioned(cx.data, f.params, f.pre, 0), env_a, env_b, 0),
+                       args,
+                       limits(timeout) + ["(pop 1)"]),
+            },
+        },
+    }
+  }
+}
+
+// The parameters the requires mentions.
+fn mentioned(data: map<string, typed.Data>, ps: seq<typed.TParam>, pre: seq<typed.TExpr>, k: nat) -> seq<typed.TParam>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] }
+  else if mentioned_in(data, ps[k].name, pre, 0) { [ps[k]] + mentioned(data, ps, pre, k + 1) }
+  else { mentioned(data, ps, pre, k + 1) }
+}
+
+fn mentioned_in(data: map<string, typed.Data>, name: string, es: seq<typed.TExpr>, k: nat) -> bool
+  decreases len(es) - k
+{
+  k < len(es) && (concrete.mentions(data, name, es[k]) || mentioned_in(data, name, es, k + 1))
+}
+
+struct PI {
+  env: map<string, string>,
+  facts: seq<string>,
+  v: V,
+  silent: seq<string>,
+}
+
+// The parameters as constants named with tag, their type facts and the requires.
+fn instance_of(cx: Ctx, v: V, f: typed.TFn, tag: string, silent: seq<string>) -> PI {
+  match tagged_consts(v, f.params, tag, 0, map_of([])) {
+    TC(v1, env) =>
+      match tagged_facts(cx.data, f.params, env, 0, Facts([], v1.n)) {
+        Facts(fs, n1) =>
+          match contract_terms(cx, 100, f.pre, 0, env, Trs([], Out([], silent, n1))) {
+            Trs(reqs, o) => PI(env, fs + reqs, v1 with { n: o.n }, o.facts),
+          },
+      },
+  }
+}
+
+struct TC {
+  v: V,
+  env: map<string, string>,
+}
+
+fn tagged_consts(v: V, ps: seq<typed.TParam>, tag: string, k: nat, env: map<string, string>) -> TC
+  decreases len(ps) - k
+{
+  if k >= len(ps) { TC(v, env) }
+  else { tagged_consts(const_of(v, ps[k].name + tag, ps[k].ty), ps, tag, k + 1, put(env, ps[k].name, fresh_name(ps[k].name + tag, v.n))) }
+}
+
+fn tagged_facts(data: map<string, typed.Data>, ps: seq<typed.TParam>, env: map<string, string>, k: nat, acc: Facts) -> Facts
+  decreases len(ps) - k
+{
+  if k >= len(ps) { acc }
+  else if ps[k].name in env {
+    match type_facts(data, ps[k].ty, env[ps[k].name], acc.n) { Facts(fs, m) => tagged_facts(data, ps, env, k + 1, Facts(acc.fs + fs, m)) }
+  }
+  else { tagged_facts(data, ps, env, k + 1, acc) }
+}
+
+fn pins_of(ps: seq<typed.TParam>, a: map<string, string>, b: map<string, string>, k: nat) -> seq<Pin>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] }
+  else if !(ps[k].name in a) || !(ps[k].name in b) { pins_of(ps, a, b, k + 1) }
+  else {
+    match ps[k].ty {
+      TSeq(_) =>
+        [Pin(ps[k].name, true,
+             "(not (= (" + seq_op("len", ps[k].ty) + " " + a[ps[k].name] + ") (" + seq_op("len", ps[k].ty) + " " + b[ps[k].name] + ")))",
+             "(<= (" + seq_op("len", ps[k].ty) + " " + a[ps[k].name] + ") 1)")] + pins_of(ps, a, b, k + 1),
+      _ =>
+        if is_scalar_ty(ps[k].ty) { [Pin(ps[k].name, false, "(not (= " + a[ps[k].name] + " " + b[ps[k].name] + "))", "")] + pins_of(ps, a, b, k + 1) }
+        else { pins_of(ps, a, b, k + 1) },
+    }
+  }
+}
+
+// The parameters of the result type (a nat for an int result), when the contract has ensures and
+// no 'loose'.
+fn returned_params(f: typed.TFn, ps: seq<typed.TParam>, k: nat) -> seq<typed.TParam>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || option.is_some(f.relax) || len(f.post) == 0 { [] }
+  else if ps[k].ty == f.ret || (ps[k].ty == typed.TNat && f.ret == typed.TInt) { [ps[k]] + returned_params(f, ps, k + 1) }
+  else { returned_params(f, ps, k + 1) }
+}
+
+struct Args {
+  v: V,
+  args: seq<ArgCheck>,
+}
+
+fn arg_checks(cx: Ctx, v: V, f: typed.TFn, env: map<string, string>, ps: seq<typed.TParam>, k: nat) -> Args
+  decreases len(ps) - k
+{
+  if k >= len(ps) || !(ps[k].name in env) { Args(v, []) }
+  else {
+    match contract_terms(cx, 100, f.post, 0, put(env, "result", env[ps[k].name]), Trs([], Out([], [], v.n))) {
+      Trs(ens, o) =>
+        match arg_checks(cx, v with { n: o.n }, f, env, ps, k + 1) {
+          Args(v2, rest) =>
+            Args(v2, [ArgCheck(ps[k].name, ["(push 1)"] + asserted(o.facts, 0) + ["(assert (not (and true " + strings.join(ens, " ") + ")))"])] + rest),
+        },
+    }
+  }
+}
+
+fn pin_diag(f: typed.TFn, p: Pin) -> Diag {
+  Diag(f.start, f.stop, f.name, "the requires leaves the inputs free", "pinned-input",
+       "the requires allows " + (if p.is_seq { "a single length, 0 or 1, of " } else { "a single value of " }) + p.name
+       + ", and --require-contracts asks for a contract about the function, not about one case: state only what the task guarantees", [], "", "")
+}
+
+fn arg_diag(f: typed.TFn, a: ArgCheck) -> Diag {
+  Diag(f.start, f.stop, f.name, "the requires does not already give the ensures", "returns-argument",
+       "the requires already guarantees the ensures for " + a.name + " returned unchanged: the function has nothing to do. State only what the task guarantees, and what the result is", [], "", "")
 }
