@@ -8,7 +8,8 @@ open Quod.Diagnostics
 let private usage =
     "usage: quod <command> FILE [options]\n"
     + "  parse   read FILE, report the first syntax error, or print the program back\n"
-    + "  check   type-check FILE, prove its contracts, check that they are complete\n"
+    + "  check   type-check FILE, prove its contracts, check that they are complete (--function NAME: prove that one\n"
+    + "          function only, the others taken as proved)\n"
     + "  build   check FILE, then generate code (only for a verified program)\n"
     + "  seal    record the contracts of FILE in contracts.lock (a person runs it): check, build, run and mcp then refuse\n"
     + "          a program whose sealed contract changed (--fn NAME to seal those only, --remove NAME, --lock FILE,\n"
@@ -37,7 +38,8 @@ let private usage =
     + "  --output-file FILE  the generated file itself (build), instead of -o\n"
     + "  --format msbuild    diagnostics as MSBuild reads them, each with a code QUOD0001...\n"
     + "  --reverify          run: prove the program again (by default, a program that `quod check` or `quod run`\n"
-    + "                      verified, and that has not changed since, is run without a new proof)\n"
+    + "                      verified, and that has not changed since, is run without a new proof); check, build, run: prove\n"
+    + "                      again the imported modules too (by default, those proved earlier and unchanged are not)\n"
     + "  --allow-host HOST   run: a host that the program may send HTTP requests to (repeat for several): none by default\n"
     + "  --header HOST LINE  run: a header added to every request to HOST, which the program never sees: \"Authorization: Bearer ${TOKEN}\"\n"
     + "                      (${NAME} is read from the environment: no secret on the command line; HOST must be allowed; https only, or to a server of this machine)\n"
@@ -61,7 +63,7 @@ type private Options =
       BudgetGiven: bool
       /// the directory a program run by `quod run` reads and writes (--files)
       FilesDir: string option
-      /// --reverify: `quod run` proves the program again even if an earlier check already did
+      /// --reverify: `quod run` proves the program again even if an earlier check already did, and every check proves its imported modules again
       Reverify: bool
       /// --csharp-version: the C# the generated code is written in (the newest one the generator knows by default)
       CSharpVersion: string option
@@ -152,11 +154,12 @@ let private remember (file: string) (key: string) =
 /// Check, and report the diagnostics. Ok with the typed program and the verification result,
 /// or Error with the exit code once everything has been reported.
 let private verifyFile (file: string) (src: string) (o: Options) : Result<Typed.TProgram * Vcgen.VerifyResult, int> =
+    let o = if o.Reverify then o else { o with Settings = { o.Settings with ProofCache = Some(Pipeline.proofCacheOf file) } }
     match Pipeline.check file src o.Settings with
     | Pipeline.Checked(typed, result) ->
         report o result.Diagnostics
         // really proved, with nothing left out: worth remembering
-        if not o.Settings.AlreadyProved && (Pipeline.errorsOf result).IsEmpty && result.NotAttempted = 0 then
+        if not o.Settings.AlreadyProved && o.Settings.Only.IsNone && (Pipeline.errorsOf result).IsEmpty && result.NotAttempted = 0 then
             Pipeline.verdictKey file src o.Settings |> Option.iter (remember file)
         Ok(typed, result)
     | Pipeline.Rejected ds ->
@@ -167,6 +170,8 @@ let private verifyFile (file: string) (src: string) (o: Options) : Result<Typed.
         Result.Error code
 
 let private checkCommand (file: string) (o: Options) =
+    // --function: prove that function only
+    let o = match o.Function with Some f -> { o with Settings = { o.Settings with Only = Some f } } | None -> o
     withFile file (fun src ->
         match verifyFile file src o with
         | Result.Error code -> code

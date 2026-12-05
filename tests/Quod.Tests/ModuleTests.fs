@@ -111,6 +111,87 @@ let ``a failed proof in an imported module refuses the program, in that file`` (
                 Assert.Equal("lib.quod", Path.GetFileName d.File)
             | other -> failwithf "%A" other)
 
+/// Check `main.quod` once for each set of files, in one directory, with the proof cache in it: the results.
+let private checkedInTurn (turns: (string * string) list list) =
+    let dir = Path.Combine(Path.GetTempPath(), "quod-cache-" + Guid.NewGuid().ToString "N")
+    Directory.CreateDirectory dir |> ignore
+    try
+        [ for files in turns do
+            for name, text in files do File.WriteAllText(Path.Combine(dir, name + ".quod"), text)
+            let main = Path.Combine(dir, "main.quod")
+            match check main (File.ReadAllText main) { settings with ProofCache = Some(proofCacheOf main) } with
+            | Checked(_, r) -> yield r
+            | other -> failwithf "%A" other ]
+    finally
+        Directory.Delete(dir, true)
+
+let private sumTo = "fn sum_to(n: nat) -> nat\n  decreases n\n{\n  if n == 0 { 0 } else { n + sum_to(n - 1) }\n}\n\nfn sq(x: int) -> int\n  ensures result == x * x\n{\n  x * x\n}\n"
+let private useSum = "import lib\n\nfn f(n: nat) -> nat\n  requires n == 2\n  ensures result == 3\n{\n  lib.sum_to(n)\n}\n"
+
+[<Fact>]
+let ``an imported module proved earlier and unchanged is not proved again`` () =
+    let main2 = useSum.Replace("fn f(", "fn g(x: int) -> int\n  ensures result == x * x\n{\n  lib.sq(x)\n}\n\nfn f(")
+    match checkedInTurn [ [ "lib", sumTo; "main", useSum ]; [ "main", useSum ]; [ "main", main2 ] ] with
+    | [ first; second; third ] ->
+        for r in [ first; second; third ] do Assert.Empty(errorsOf r)
+        Assert.Equal(0, first.FromCache)
+        // the same count, the module's part from the cache; its recursive function is still defined, as terminating
+        Assert.True(second.FromCache > 0)
+        Assert.Equal(first.Proved, second.Proved)
+        Assert.Equal(first.Determined, second.Determined)
+        Assert.Equal(first.WithContract, second.WithContract)
+        Assert.Contains("by an earlier check", summary second)
+        // a change of the importer only: the module is still taken from the cache
+        Assert.Equal(second.FromCache, third.FromCache)
+    | other -> failwithf "%A" other
+
+[<Fact>]
+let ``a changed module is proved again, and so is a module that imports it`` () =
+    let a = "import lib\n\nfn h(n: nat) -> nat\n  requires n == 2\n  ensures result == 3\n{\n  lib.sum_to(n)\n}\n"
+    let main = "import a\n\nfn f() -> nat\n  ensures result == 3\n{\n  a.h(2)\n}\n"
+    let lib2 = sumTo.Replace("  x * x\n", "  x * x + 0\n")
+    let lib3 = sumTo.Replace("ensures result == x * x", "ensures result == x * x + 1")
+    match checkedInTurn [ [ "lib", sumTo; "a", a; "main", main ]; [ "main", main ]; [ "lib", lib2 ]; [ "lib", lib3 ] ] with
+    | [ first; second; third; fourth ] ->
+        Assert.Equal(0, first.FromCache)
+        Assert.True(second.FromCache > 0)
+        Assert.Equal(first.Proved, second.Proved)
+        // lib changed: neither lib nor a, which imports it, comes from the cache
+        Assert.Equal(0, third.FromCache)
+        Assert.Empty(errorsOf third)
+        // a module that fails is proved again each time, and still fails
+        Assert.Equal(0, fourth.FromCache)
+        Assert.Contains(errorsOf fourth, fun d -> d.Kind = "proof" && d.Fn = Some "lib.sq")
+    | other -> failwithf "%A" other
+
+[<Fact>]
+let ``--function proves one function, and says that the others were not`` () =
+    let src = "fn good(x: int) -> int\n  ensures result == x + 1\n{\n  x + 1\n}\n\nfn bad(x: int) -> int\n  ensures result > x\n{\n  x\n}\n"
+    match check "p.quod" src { settings with Only = Some "good" } with
+    | Checked(_, r) ->
+        Assert.Empty(errorsOf r)
+        Assert.Contains(r.Diagnostics, fun d -> d.Status = "partial" && d.Fn = Some "good")
+        Assert.Contains("only good was proved", summary r)
+        Assert.Equal(1, r.WithContract)
+    | other -> failwithf "%A" other
+    match check "p.quod" src { settings with Only = Some "bad" } with
+    | Checked(_, r) -> Assert.Contains(errorsOf r, fun d -> d.Fn = Some "bad")
+    | other -> failwithf "%A" other
+    match check "p.quod" src { settings with Only = Some "absent" } with
+    | Failure(message, _) -> Assert.Contains("no function 'absent'", message)
+    | other -> failwithf "%A" other
+
+[<Fact>]
+let ``a module that failed is not remembered`` () =
+    let bad = "fn g(x: int) -> int\n  ensures result > x\n{\n  x\n}\n"
+    let main = "import lib\n\nfn f(x: int) -> int {\n  lib.g(x)\n}\n"
+    match checkedInTurn [ [ "lib", bad; "main", main ]; [ "main", main ] ] with
+    | [ first; second ] ->
+        for r in [ first; second ] do
+            Assert.Equal(0, r.FromCache)
+            Assert.Contains(errorsOf r, fun d -> d.Fn = Some "lib.g")
+    | other -> failwithf "%A" other
+
 let private generated (target: Target) =
     let mutable out = None
     withFiles

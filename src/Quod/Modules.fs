@@ -15,7 +15,10 @@ type Loaded =
       /// The file of each imported module.
       Files: Map<string, string>
       /// A local file that hides a module of the standard library.
-      Warnings: Diagnostic list }
+      Warnings: Diagnostic list
+      /// What the proofs of each imported module depend on, as a hash: its name, its file and its text, and
+      /// the keys of the modules it imports (the proof cache of Pipeline).
+      Keys: Map<string, string> }
 
 /// A module of the standard library, embedded in the binary: None if there is no such module.
 let private standard (name: string) =
@@ -92,12 +95,13 @@ let load (file: string) (src: string) : Result<Loaded, Diagnostic list> =
             None
     match parse file src with
     | None -> Result.Error(List.ofSeq errors)
-    | Some root when root.Imports.IsEmpty -> Ok { Program = root; Files = Map.empty; Warnings = [] }
+    | Some root when root.Imports.IsEmpty -> Ok { Program = root; Files = Map.empty; Warnings = []; Keys = Map.empty }
     | Some root ->
         let dir = Path.GetDirectoryName file
         let rootName = Path.GetFileNameWithoutExtension file
         // dependencies first: an imported module comes before the modules that import it
         let modules = ResizeArray<string * string * Program>()
+        let keys = Dictionary<string, string>()
         let known = HashSet<string>()
         let warnings = ResizeArray<Diagnostic>()
         let rec visit (path: string) (stack: string list) (program: Program) =
@@ -124,6 +128,10 @@ let load (file: string) (src: string) : Result<Loaded, Diagnostic list> =
                         | Some program' ->
                             visit target (name :: stack) program'
                             modules.Add((name, target, program'))
+                            // its imports were visited first (a cycle is an error, and then no key is used)
+                            let below = program'.Imports |> List.map fst |> List.distinct |> List.sort |> List.map (fun m -> m + "=" + (match keys.TryGetValue m with | true, k -> k | _ -> "?"))
+                            let whole = String.Join("\u0000", [ name; target; text ] @ below)
+                            keys.[name] <- Convert.ToHexString(Security.Cryptography.SHA256.HashData(Text.Encoding.UTF8.GetBytes whole))
         visit file [ rootName ] root
         if errors.Count > 0 then Result.Error(List.ofSeq errors)
         else
@@ -209,7 +217,8 @@ let load (file: string) (src: string) : Result<Loaded, Diagnostic list> =
                 let types = (modules |> Seq.collect (fun (n, _, p) -> flattenTypes (Some n) p) |> List.ofSeq) @ flattenTypes None root
                 Ok { Program = { Imports = []; Types = types; Fns = imported @ own }
                      Files = modules |> Seq.map (fun (n, path, _) -> n, path) |> Map.ofSeq
-                     Warnings = List.ofSeq warnings }
+                     Warnings = List.ofSeq warnings
+                     Keys = keys |> Seq.map (fun kv -> kv.Key, kv.Value) |> Map.ofSeq }
 
 /// A diagnostic about a function of an imported module belongs to that module's file.
 let inFile (files: Map<string, string>) (d: Diagnostic) : Diagnostic =

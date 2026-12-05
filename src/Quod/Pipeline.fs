@@ -23,11 +23,16 @@ type Settings =
       /// type-check again, but send nothing to z3 (it need not even be there).
       AlreadyProved: bool
       /// The lock of the sealed contracts (--lock); by default `contracts.lock` next to the program, if there is one
-      LockFile: string option }
+      LockFile: string option
+      /// The folder of the proof cache: an imported module whose functions were all proved by an earlier check,
+      /// and which has not changed since, nor any module it imports, is not proved again (None: no cache)
+      ProofCache: string option
+      /// Prove this function only (--function): the others are taken as proved, and the summary says so
+      Only: string option }
 
 let defaultSettings =
     { Z3 = None; Timeout = 10; Budget = 300; RequireContracts = false; SmtLog = None; Cancel = Threading.CancellationToken.None; Progress = fun _ _ _ -> ()
-      AlreadyProved = false; LockFile = None }
+      AlreadyProved = false; LockFile = None; ProofCache = None; Only = None }
 
 /// What checking a file gives.
 type Outcome =
@@ -68,8 +73,10 @@ let check (file: string) (src: string) (s: Settings) : Outcome =
         let notProved = inFiles >> List.filter (fun d -> d.Status <> "sealed-proposal")
         if not typeErrors.IsEmpty then Rejected(notProved typeErrors)
         elif not refused.IsEmpty then Rejected(notProved refused)
+        elif s.Only.IsSome && not (typed.Fns |> List.exists (fun f -> Some f.Name = s.Only)) then
+            Failure("--function: the program has no function '" + s.Only.Value + "' (a function of an imported module is named with its module: lib.f)", 2)
         elif s.AlreadyProved then
-            Checked(withoutLemmas typed, { Diagnostics = loaded.Warnings @ inFiles []; Proved = 0; Determined = 0; WithContract = 0; Lemmas = 0; NotAttempted = 0 })
+            Checked(withoutLemmas typed, { Diagnostics = loaded.Warnings @ inFiles []; Proved = 0; Determined = 0; WithContract = 0; Lemmas = 0; NotAttempted = 0; FromCache = 0 })
         else
             match Smt.findZ3 s.Z3 with
             | None -> Failure("z3 not found; put it next to quod, set QUOD_Z3, or pass --z3 PATH", 2)
@@ -78,7 +85,65 @@ let check (file: string) (src: string) (s: Settings) : Outcome =
                 use logWriter = (match s.SmtLog with Some p -> new StreamWriter(p, AutoFlush = true) | None -> null)
                 let log = if isNull logWriter then None else Some(logWriter :> TextWriter)
                 use session = new Smt.Session(z3Path, s.Timeout * 1000, log, s.Cancel)
-                let verified = Vcgen.verifyWith file typed session s.Budget s.RequireContracts s.Progress
+                // the functions written in an imported module (not the copies of its generics, made for the types of
+                // the importer), and the modules whose proofs are in the cache
+                let written = loaded.Program.Fns |> List.filter (fun f -> f.TypeParams.IsEmpty) |> List.map (fun f -> f.Name) |> Set.ofList
+                let byModule =
+                    typed.Fns
+                    |> List.filter (fun f -> written.Contains f.Name)
+                    |> List.choose (fun f -> match Modules.split f.Name with Some m, _ when loaded.Keys.ContainsKey m -> Some(m, f.Name) | _ -> None)
+                    |> List.groupBy fst
+                    |> List.map (fun (m, fs) -> m, List.map snd fs)
+                let entry (dir: string) (m: string) =
+                    let whole = String.Join("\u0000", [ quodVersion; string s.RequireContracts; loaded.Keys.[m] ])
+                    Path.Combine(dir, m + "." + Convert.ToHexString(Security.Cryptography.SHA256.HashData(Text.Encoding.UTF8.GetBytes whole)).Substring(0, 32) + ".proved")
+                let fromCache =
+                    match s.ProofCache with
+                    | None -> Map.empty
+                    | Some dir ->
+                        byModule
+                        |> List.choose (fun (m, _) ->
+                            try
+                                match Int32.TryParse(File.ReadAllText(entry dir m).Trim()) with
+                                | true, n -> Some(m, n)
+                                | _ -> None
+                            with _ -> None)
+                        |> Map.ofList
+                let cached = byModule |> List.filter (fun (m, _) -> fromCache.ContainsKey m) |> List.collect snd |> Set.ofList
+                let omitted =
+                    match s.Only with
+                    | Some f -> typed.Fns |> List.map (fun g -> g.Name) |> List.filter (fun g -> g <> f) |> Set.ofList
+                    | None -> Set.empty
+                let fromCache = if s.Only.IsSome then Map.empty else fromCache
+                let cached = if s.Only.IsSome then Set.empty else cached
+                let verified, provedBy = Vcgen.verifyCached file typed session s.Budget s.RequireContracts s.Progress cached omitted
+                let fromCacheTotal = fromCache |> Map.toSeq |> Seq.sumBy snd
+                let verified = { verified with Proved = verified.Proved + fromCacheTotal; FromCache = fromCacheTotal }
+                // one function proved is not a program proved: said in the report, as a warning
+                let verified =
+                    match s.Only with
+                    | Some f ->
+                        let fn = typed.Fns |> List.find (fun g -> g.Name = f)
+                        let partial =
+                            { File = file; Span = fn.Span; Kind = "proof"; Status = "partial"; Severity = Warning; Fn = Some f
+                              Property = None; Counterexample = []; Reason = None; Evidence = None
+                              Message = "only '" + f + "' was proved (--function): the " + string omitted.Count + " other function(s) were not, and their contracts were taken as true" }
+                        { verified with Diagnostics = verified.Diagnostics @ [ partial ] }
+                    | None -> verified
+                // a module is remembered when all its functions were proved, with nothing to say about any of them;
+                // the cache is only a speed-up: a file that cannot be written is left out
+                match s.ProofCache with
+                | Some dir when verified.NotAttempted = 0 && s.Only.IsNone ->
+                    let spoken = verified.Diagnostics |> List.choose (fun d -> d.Fn) |> Set.ofList
+                    for m, fs in byModule do
+                        if not (fromCache.ContainsKey m) && fs |> List.forall (fun f -> not (spoken.Contains f)) then
+                            try
+                                Directory.CreateDirectory dir |> ignore
+                                for old in Directory.GetFiles(dir, m + ".*.proved") do
+                                    File.Delete old
+                                File.WriteAllText(entry dir m, string (fs |> List.sumBy (fun f -> defaultArg (provedBy.TryFind f) 0)) + "\n")
+                            with _ -> ()
+                | _ -> ()
                 let found = verified.Diagnostics @ ContractStyle.diagnostics file typed
                 let found = if s.RequireContracts then ContractStyle.required file typed found else found
                 // a generic nothing uses was neither type-checked nor proved: "verified" says nothing of it
@@ -103,6 +168,17 @@ let check (file: string) (src: string) (s: Settings) : Outcome =
     | Smt.SmtFailure message -> Failure("internal error while talking to z3: " + message, 3)
     | :? IOException as e -> Failure("internal error while talking to z3: " + e.Message, 3)
     | :? ObjectDisposedException as e -> Failure("internal error while talking to z3: " + e.Message, 3)
+
+/// The proofs of the imported modules are remembered in `.quod-cache/proofs` (Settings.ProofCache) by the command
+/// line (unless --reverify) and the MCP server; the folder keeps itself out of version control.
+let proofCacheOf (file: string) =
+    let dir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath file), ".quod-cache")
+    try
+        Directory.CreateDirectory dir |> ignore
+        let ignore' = Path.Combine(dir, ".gitignore")
+        if not (File.Exists ignore') then File.WriteAllText(ignore', "*\n")
+    with _ -> ()
+    Path.Combine(dir, "proofs")
 
 /// What a verdict depends on, as a hash: the version of quod (z3 comes with it), the text of the program and of
 /// every module of the user it imports (the standard library is in the binary), and `--require-contracts`.
@@ -151,6 +227,7 @@ let rec summary (r: Vcgen.VerifyResult) =
     let underspecified = errors |> List.filter (fun d -> d.Kind = "completeness" && d.Status <> "loose-accepts-all") |> List.length
     let looseAll = errors |> List.filter (fun d -> d.Status = "loose-accepts-all") |> List.length
     string r.Proved + " proof obligation(s) proved"
+    + (if r.FromCache > 0 then " (" + string r.FromCache + " of them by an earlier check, in imported modules that have not changed)" else "")
     + (if proofErrors > 0 then ", " + string proofErrors + " failed" else "")
     + (if unproved > 0 then ", " + string unproved + " not proved (inconclusive: no counterexample either)" else "")
     + (if r.NotAttempted > 0 then ", " + string r.NotAttempted + " not attempted (time budget used up)" else "")
@@ -159,6 +236,7 @@ let rec summary (r: Vcgen.VerifyResult) =
     + (if looseAll > 0 then ", " + string looseAll + " with a 'loose' that accepts every result" else "")
     + styleSummary r
     + (if r.Lemmas > 0 then "; " + string r.Lemmas + " lemma(s)" else "")
+    + (match r.Diagnostics |> List.tryFind (fun d -> d.Status = "partial") with Some d -> "; only " + defaultArg d.Fn "" + " was proved (--function)" | None -> "")
     + reviewSummary r
 
 /// "; loose: binary_search; to review with the contracts: sum (prefix_sums, range_sum)": what

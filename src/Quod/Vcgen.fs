@@ -1517,10 +1517,10 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
         // from the second process: no candidate model to read in the shared session
         | Unknown why when isolatedCex.IsSome ->
             let reason = if why = "timeout" then "timeout" else reasonText why
-            v.Report(o, "inconclusive", "could not prove " + o.Label + (if why = "timeout" then " within the time limit" else "") + v.NoCounterexample(), [], reason = reason)
+            v.Report(o, "inconclusive", "could not prove " + o.Label + (if why = "timeout" then v.TimeLimit() else "") + v.NoCounterexample(), [], reason = reason)
         | Sat -> v.ReportModel(o, v.CounterexampleValues(), v.State(st, z3, fun _ -> true))
         | Unknown "timeout" ->
-            v.Report(o, "inconclusive", "could not prove " + o.Label + " within the time limit" + v.NoCounterexample(), [], reason = "timeout")
+            v.Report(o, "inconclusive", "could not prove " + o.Label + v.TimeLimit() + v.NoCounterexample(), [], reason = "timeout")
         | Unknown why ->
             // Quantifiers make Z3 incomplete: it stops with a candidate model it cannot confirm.
             // Shown as a *possible* counterexample: it often is the real one.
@@ -1537,6 +1537,9 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
     /// No counterexample on small inputs does not show that the property holds (a bug at
     /// n == 1000, an input that a quantified requires makes rare), and an agent told "it may
     /// hold" adds asserts to prove a false property (external counter-review).
+    /// " within the time limit of 10 s": the limit an obligation had (--timeout, or 'timeout' in quod mcp)
+    member _.TimeLimit() = " within the time limit of " + string (z3.DefaultTimeout / 1000) + " s (--timeout N gives each obligation N seconds)"
+
     member _.NoCounterexample() =
         if concreteTries = 0 then ""
         elif concreteRuns = 0 then
@@ -2205,7 +2208,7 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
                 report "underspecified" Error message w
                 false
             | Unknown "timeout", None ->
-                report "inconclusive" Warning "completeness not decided within the time limit (the contract may well be complete)" []
+                report "inconclusive" Warning ("completeness not decided" + v.TimeLimit() + " (the contract may well be complete)") []
                 false
             | _, None ->
                 report "inconclusive" Warning ("completeness not decided: the solver found neither two results the contract accepts nor a proof that they are equal (the contract may well be complete). "
@@ -2338,7 +2341,9 @@ type VerifyResult =
       WithContract: int
       Lemmas: int
       /// Proof obligations not sent to the solver: the time budget was used up
-      NotAttempted: int }
+      NotAttempted: int
+      /// Of the proved ones, those proved by an earlier check, in imported modules that have not changed
+      FromCache: int }
 
 /// Verify every function of a well-typed program with one Z3 session:
 /// 1. declarations; definitions of the non-recursive expression functions;
@@ -2356,7 +2361,23 @@ let rec verify (file: string) (prog: TProgram) (z3: Session) (budgetSeconds: int
 /// 0.1.2: notifications only at the end of each function told nothing during a long one).
 /// `pinned`: also look for parameters that the requires fix (--require-contracts).
 and verifyWith (file: string) (prog: TProgram) (z3: Session) (budgetSeconds: int) (pinned: bool) (progress: float -> int -> string -> unit) : VerifyResult =
+    fst (verifyCached file prog z3 budgetSeconds pinned progress Set.empty Set.empty)
+
+/// The same, without proving again the functions of `cached`: their proofs were made by an earlier check, on
+/// the same text of their module and of the modules it imports (Pipeline keeps that cache). Their definitions
+/// and contracts are still known to the other functions, a recursive one as terminating, and a contract of
+/// theirs counts as determining its result. Also gives the proof obligations proved for each function
+/// (its termination included), for the cache. The functions of `omitted` are neither proved nor counted
+/// (`quod check --function` proves one function).
+and verifyCached (file: string) (prog: TProgram) (z3: Session) (budgetSeconds: int) (pinned: bool) (progress: float -> int -> string -> unit) (cached: Set<string>) (omitted: Set<string>) : VerifyResult * Map<string, int> =
     let v = Verifier(file, prog, z3, budgetSeconds * 1000)
+    let skip = Set.union cached omitted
+    let provedBy = Collections.Generic.Dictionary<string, int>()
+    let counted (f: TFn) (work: unit -> 'a) : 'a =
+        let before = v.Proved
+        let r = work ()
+        provedBy.[f.Name] <- (match provedBy.TryGetValue f.Name with | true, n -> n | _ -> 0) + v.Proved - before
+        r
     let mutable step = 0
     let mutable within = 0
     let mutable stepName = ""
@@ -2400,29 +2421,32 @@ and verifyWith (file: string) (prog: TProgram) (z3: Session) (budgetSeconds: int
     for f in exprFns |> List.filter (fun f -> not f.IsRecursive) do
         v.Define f
     let recursive = exprFns |> List.filter (fun f -> f.IsRecursive)
-    let terminating = recursive |> List.filter (fun f -> f.Decreases.IsSome && v.Termination f)
+    let terminating = recursive |> List.filter (fun f -> f.Decreases.IsSome && (skip.Contains f.Name || counted f (fun () -> v.Termination f)))
     for f in terminating do
         v.Define f
-    let withContract = prog.Fns |> List.filter (fun f -> not f.Ensures.IsEmpty && not f.IsLemma)
-    total <- prog.Fns.Length + withContract.Length
-    for f in prog.Fns do
+    let withContract = prog.Fns |> List.filter (fun f -> not f.Ensures.IsEmpty && not f.IsLemma && not (omitted.Contains f.Name))
+    total <- (prog.Fns @ withContract |> List.filter (fun f -> not (skip.Contains f.Name))).Length
+    for f in prog.Fns |> List.filter (fun f -> not (skip.Contains f.Name)) do
         start ("checking the obligations of " + f.Name) f.Name
-        v.Function f
+        counted f (fun () -> v.Function f)
         finish ("checked the obligations of " + f.Name)
     v.Close()
     // a lemma has no result to determine: it is a proof, its ensures are what it proves
     let determined =
         withContract
         |> List.filter (fun f ->
-            start ("checking the completeness of " + f.Name) f.Name
-            let d = v.Completeness f
-            finish ("checked the completeness of " + f.Name)
-            d)
+            if cached.Contains f.Name then true
+            else
+                start ("checking the completeness of " + f.Name) f.Name
+                let d = counted f (fun () -> v.Completeness f)
+                finish ("checked the completeness of " + f.Name)
+                d)
         // the counts are the program's: the standard library is checked with it, and not counted
         |> List.filter (fun f -> not (Modules.isStandard f.Name))
         |> List.length
     if pinned then
-        for f in prog.Fns |> List.filter (fun f -> not f.IsLemma) do
+        for f in prog.Fns |> List.filter (fun f -> not f.IsLemma && not (skip.Contains f.Name)) do
             v.PinnedInputs f
     { Diagnostics = v.Diagnostics; Proved = v.Proved; Determined = determined; WithContract = (withContract |> List.filter (fun f -> not (Modules.isStandard f.Name))).Length
-      Lemmas = prog.Fns |> List.filter (fun f -> f.IsLemma) |> List.length; NotAttempted = v.NotAttempted }
+      Lemmas = prog.Fns |> List.filter (fun f -> f.IsLemma && not (omitted.Contains f.Name)) |> List.length; NotAttempted = v.NotAttempted; FromCache = 0 },
+    provedBy |> Seq.map (fun kv -> kv.Key, kv.Value) |> Map.ofSeq

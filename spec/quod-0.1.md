@@ -419,7 +419,8 @@ fn free_slot(a: (int, int), b: (int, int)) -> bool
 - A function of another module is always called by its full name, `intervals.disjoint`. A function of the same module is called by its short name. There is no alias and no partial import.
 - `private fn` or `private lemma` is called from its own module only, and has no public name in the generated code. Everything else is public. A public `ensures` may mention a private function of its module. **Make a helper private** unless another module or a caller needs it: what is public is the API of the generated code, and it is the API a caller sees.
 - A proof sees an imported function as it sees a local one: an expression function by its definition, a statement function by its contract only.
-- `quod check` and `quod build` verify the file and all it imports, every time. An error in an imported module is reported in that file, and refuses the program. A cycle of imports is an error.
+- `quod check` and `quod build` verify the file and all it imports. An imported module whose functions were all proved by an earlier check, with nothing to report, is not proved again while neither its text nor that of a module it imports changes (nor the version of quod, nor `--require-contracts`): its proofs are remembered in `.quod-cache/proofs` next to the program, and the summary counts them as `N of them by an earlier check`. The copies of its generics made for the types of the importer are still proved. `--reverify` proves everything again. An error in an imported module is reported in that file, and refuses the program. A cycle of imports is an error.
+- `quod check FILE --function NAME` (and the `function` argument of `quod_check`) proves that function only, the others taken as proved, while working on one function of a large program: the report and the summary say so, and nothing is remembered.
 - In the MCP server, a program given as `source` finds its imports in the directory of the server.
 
 ### Comments

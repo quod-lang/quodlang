@@ -230,7 +230,10 @@ let private program (args: JsonElement) : string * string =
     | None, None -> failTool "give the program as 'source' (its text) or 'path' (a file)"
 
 let private settings (base': Pipeline.Settings) (args: JsonElement) =
-    { base' with Timeout = defaultArg (int' args "timeout") base'.Timeout; Budget = defaultArg (int' args "budget") base'.Budget }
+    { base' with
+        Timeout = defaultArg (int' args "timeout") base'.Timeout; Budget = defaultArg (int' args "budget") base'.Budget
+        // a program given as a file: its imported modules proved earlier, and unchanged, are not proved again
+        ProofCache = match str args "path" with Some p when File.Exists p -> Some(Pipeline.proofCacheOf p) | _ -> None }
 
 /// Evaluate a function's contract, not its code: for each case `{"args": [...], "results": [...]}`,
 /// whether its requires accept the arguments, and whether its ensures accept each result, as true,
@@ -318,7 +321,7 @@ let private rejectedLine (ds: Diagnostic list) =
 
 let private check (base': Pipeline.Settings) (args: JsonElement) : ToolResult =
     let file, src = program args
-    match Pipeline.check file src (settings base' args) with
+    match Pipeline.check file src { settings base' args with Only = str args "function" } with
     | Pipeline.Failure(message, _) -> failTool message
     | Pipeline.Rejected ds ->
         let line = stamped (rejectedLine ds)
@@ -486,7 +489,8 @@ let private tools =
       "Check a Quod program: types, proofs of every contract with the z3 solver, and completeness (each contract must determine its result). "
       + "Before the solver, each function runs on small inputs: a broken obligation comes with a confirmed counterexample. "
       + "Returns the diagnostics and a summary line that starts with 'verified' or 'rejected'. Fix the program until it is verified.",
-      "{\"type\": \"object\", \"properties\": {" + programProperties + "," + budgetProperties + "}}"
+      "{\"type\": \"object\", \"properties\": {" + programProperties + "," + budgetProperties
+      + ",\"function\": {\"type\": \"string\", \"description\": \"Prove this function only (lib.f for one of module lib), the others taken as proved: quicker while working on one function of a large program. The summary says so; check the whole program at the end\"}}}"
       "quod_build",
       "Check a Quod program, then generate its Python module or C# class (returned as text, no file is written). Only a verified program is built, "
       + "unless runtime_checks is true: the contracts that are not proved are then checked at run time (an underspecified contract still blocks the build).",
