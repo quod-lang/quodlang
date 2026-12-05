@@ -1,0 +1,782 @@
+// The proof obligations of Quod, written in Quod: the fifth piece of a compiler of Quod in Quod. It
+// reads the typed tree of typecheck.quod (typed.quod) and writes what src/Quod/Vcgen.fs sends to the
+// solver, command for command: the sorts and the axioms of sequences, maps and sets, the data types,
+// the definitions of the functions, and for each function the facts of each path and the negation
+// of each obligation. A host runs z3 on these commands and gives back its answers.
+
+import option
+import strings
+import typed
+
+// --- sorts and names -------------------------------------------------------------------------
+
+// The short name of a type in the names of the solver's functions (nat and int share Int).
+fn ty_sig(t: typed.Ty) -> string
+  decreases t
+{
+  match t {
+    TInt => "i",
+    TNat => "i",
+    TError => "i",
+    TBool => "b",
+    TChar => "c",
+    TI32 => "w",
+    TI64 => "W",
+    TData(n) => "D" + n + "E",
+    TSeq(e) => "S" + ty_sig(e) + "E",
+    TMap(k, v) => "M" + ty_sig(k) + ty_sig(v) + "E",
+    TSet(e) => "Z" + ty_sig(e) + "E",
+    TTuple(ts) => "T" + sigs(t, 0) + "E",
+  }
+}
+
+// The signatures of the types of a tuple, from the k-th on.
+fn sigs(t: typed.Ty, k: nat) -> string
+  decreases t, tuple_len(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { "" } else { ty_sig(ts[k]) + sigs(t, k + 1) },
+    _ => "",
+  }
+}
+
+fn tuple_len(t: typed.Ty) -> nat {
+  match t {
+    TTuple(ts) => len(ts),
+    _ => 0,
+  }
+}
+
+fn sort_of(t: typed.Ty) -> string {
+  match t {
+    TBool => "Bool",
+    TSeq(e) => "Seq_" + ty_sig(e),
+    TMap(_, _) => "Col_" + ty_sig(t),
+    TSet(_) => "Col_" + ty_sig(t),
+    TTuple(_) => "Tup_" + sigs(t, 0),
+    TData(n) => "D_" + n,
+    _ => "Int",
+  }
+}
+
+fn cons_name(d: typed.Data, k: nat) -> string {
+  "mk_D_" + d.name + "_" + (if k < len(d.cases) { d.cases[k].name } else { "" })
+}
+
+fn sel_name(d: typed.Data, k: nat, i: nat) -> string {
+  "D_" + d.name + "_" + (if k < len(d.cases) { d.cases[k].name } else { "" }) + "_" + strings.int_to_string(i)
+}
+
+fn is_case(d: typed.Data, k: nat, term: string) -> string {
+  "((_ is " + cons_name(d, k) + ") " + term + ")"
+}
+
+fn fn_sym(name: string) -> string {
+  "f_" + name
+}
+
+// --- sequences: uninterpreted functions and triggered axioms, as Dafny does -------------------
+
+fn seq_op(op: string, seq_ty: typed.Ty) -> string {
+  match seq_ty {
+    TSeq(e) => "q." + op + "." + ty_sig(e),
+    _ => "q." + op + ".i",
+  }
+}
+
+fn forall_pat(binders: string, body: string, pattern: string) -> string {
+  "(assert (forall (" + binders + ") (! " + body + " :pattern (" + pattern + "))))"
+}
+
+// Declarations and axioms of the wrappers for sequences of `elem`.
+fn seq_axioms(elem: typed.Ty) -> seq<string> {
+  seq_axioms_of(sort_of(typed.TSeq(elem)), sort_of(elem), "q.len." + ty_sig(elem), "q.nth." + ty_sig(elem),
+                "q.cat." + ty_sig(elem), "q.ext." + ty_sig(elem), "q.unit." + ty_sig(elem), "q.eq." + ty_sig(elem),
+                "q.empty." + ty_sig(elem))
+}
+
+fn seq_axioms_of(s: string, e: string, len: string, nth: string, cat: string, ext: string, unit: string, eq: string, empty: string) -> seq<string> {
+  [ "(declare-fun " + len + " (" + s + ") Int)",
+    "(declare-fun " + nth + " (" + s + " Int) " + e + ")",
+    "(declare-fun " + cat + " (" + s + " " + s + ") " + s + ")",
+    "(declare-fun " + ext + " (" + s + " Int Int) " + s + ")",
+    "(declare-fun " + unit + " (" + e + ") " + s + ")",
+    "(declare-fun " + eq + " (" + s + " " + s + ") Bool)",
+    forall_pat("(a " + s + ") (b " + s + ")",
+      "(and (= (" + eq + " a b) (= a b)) (= (" + eq + " a b) (and (= (" + len + " a) (" + len + " b)) (forall ((i Int)) (=> (and (<= 0 i) (< i (" + len + " a))) (= (" + nth + " a i) (" + nth + " b i)))))))",
+      "(" + eq + " a b)"),
+    "(declare-fun " + empty + " () " + s + ")",
+    "(assert (= (" + len + " " + empty + ") 0))",
+    forall_pat("(a " + s + ")", "(and (>= (" + len + " a) 0) (=> (= (" + len + " a) 0) (= a " + empty + ")))", "(" + len + " a)"),
+    forall_pat("(a " + s + ") (b " + s + ") (c " + s + ")", "(= (" + cat + " (" + cat + " a b) c) (" + cat + " a (" + cat + " b c)))", "(" + cat + " (" + cat + " a b) c)"),
+    forall_pat("(a " + s + ") (b " + s + ")", "(and (=> (= (" + len + " b) 0) (= (" + cat + " a b) a)) (=> (= (" + len + " a) 0) (= (" + cat + " a b) b)))", "(" + cat + " a b)"),
+    forall_pat("(a " + s + ") (b " + s + ")", "(= (" + len + " (" + cat + " a b)) (+ (" + len + " a) (" + len + " b)))", "(" + len + " (" + cat + " a b))"),
+    forall_pat("(a " + s + ") (b " + s + ") (i Int)",
+      "(=> (and (<= 0 i) (< i (+ (" + len + " a) (" + len + " b)))) (= (" + nth + " (" + cat + " a b) i) (ite (< i (" + len + " a)) (" + nth + " a i) (" + nth + " b (- i (" + len + " a))))))",
+      "(" + nth + " (" + cat + " a b) i)"),
+    forall_pat("(a " + s + ") (lo Int) (n Int)", "(=> (and (<= 0 lo) (<= 0 n) (<= (+ lo n) (" + len + " a))) (= (" + len + " (" + ext + " a lo n)) n))", "(" + len + " (" + ext + " a lo n))"),
+    forall_pat("(a " + s + ") (lo Int) (n Int) (i Int)",
+      "(=> (and (<= 0 lo) (<= 0 i) (< i n) (<= (+ lo n) (" + len + " a))) (= (" + nth + " (" + ext + " a lo n) i) (" + nth + " a (+ lo i))))",
+      "(" + nth + " (" + ext + " a lo n) i)"),
+    forall_pat("(x " + e + ")", "(and (= (" + len + " (" + unit + " x)) 1) (= (" + nth + " (" + unit + " x) 0) x))", "(" + unit + " x)"),
+    forall_pat("(a " + s + ") (b " + s + ") (lo Int) (n Int)",
+      "(and (=> (and (<= 0 lo) (<= 0 n) (<= (+ lo n) (" + len + " a))) (= (" + ext + " (" + cat + " a b) lo n) (" + ext + " a lo n))) "
+      + "(=> (and (<= (" + len + " a) lo) (<= 0 n) (<= (+ lo n) (+ (" + len + " a) (" + len + " b)))) (= (" + ext + " (" + cat + " a b) lo n) (" + ext + " b (- lo (" + len + " a)) n))))",
+      "(" + ext + " (" + cat + " a b) lo n)"),
+    forall_pat("(a " + s + ") (lo Int) (n Int)", "(=> (and (= lo 0) (= n (" + len + " a))) (= (" + ext + " a lo n) a))", "(" + ext + " a lo n)"),
+    forall_pat("(a " + s + ") (lo Int) (m Int) (n Int)",
+      "(=> (and (<= 0 lo) (<= 0 m) (= n (+ m 1)) (<= (+ lo n) (" + len + " a))) (= (" + ext + " a lo n) (" + cat + " (" + ext + " a lo m) (" + unit + " (" + nth + " a (+ lo m))))))",
+      "(" + ext + " a lo m) (" + ext + " a lo n)") ]
+}
+
+// --- maps and sets: one uninterpreted sort per type, and triggered axioms ----------------------
+
+fn col_op(op: string, t: typed.Ty) -> string {
+  match t {
+    TMap(_, _) => "m." + op + "." + ty_sig(t),
+    _ => "s." + op + "." + ty_sig(t),
+  }
+}
+
+// Declarations and axioms for the sets of `elem`.
+fn set_axioms(elem: typed.Ty) -> seq<string> {
+  set_axioms_of(sort_of(typed.TSet(elem)), sort_of(elem), col_op("has", typed.TSet(elem)), col_op("add", typed.TSet(elem)),
+                col_op("remove", typed.TSet(elem)), col_op("size", typed.TSet(elem)), col_op("empty", typed.TSet(elem)),
+                col_op("eq", typed.TSet(elem)), col_op("union", typed.TSet(elem)), col_op("inter", typed.TSet(elem)),
+                col_op("diff", typed.TSet(elem)), col_op("subset", typed.TSet(elem)))
+}
+
+fn set_axioms_of(s: string, e: string, has: string, add: string, remove: string, size: string, empty: string, eq: string,
+                 union: string, inter: string, diff: string, subset: string) -> seq<string> {
+  [ "(declare-fun " + has + " (" + s + " " + e + ") Bool)",
+    "(declare-fun " + add + " (" + s + " " + e + ") " + s + ")",
+    "(declare-fun " + remove + " (" + s + " " + e + ") " + s + ")",
+    "(declare-fun " + size + " (" + s + ") Int)",
+    "(declare-fun " + empty + " () " + s + ")",
+    "(declare-fun " + eq + " (" + s + " " + s + ") Bool)",
+    "(declare-fun " + union + " (" + s + " " + s + ") " + s + ")",
+    "(declare-fun " + inter + " (" + s + " " + s + ") " + s + ")",
+    "(declare-fun " + diff + " (" + s + " " + s + ") " + s + ")",
+    "(declare-fun " + subset + " (" + s + " " + s + ") Bool)",
+    forall_pat("(a " + s + ")", "(>= (" + size + " a) 0)", "(" + size + " a)"),
+    "(assert (= (" + size + " " + empty + ") 0))",
+    forall_pat("(x " + e + ")", "(not (" + has + " " + empty + " x))", "(" + has + " " + empty + " x)"),
+    forall_pat("(a " + s + ") (x " + e + ")", "(=> (" + has + " a x) (>= (" + size + " a) 1))", "(" + has + " a x)"),
+    forall_pat("(a " + s + ") (b " + s + ")",
+      "(and (= (" + eq + " a b) (= a b)) (= (" + eq + " a b) (forall ((x " + e + ")) (= (" + has + " a x) (" + has + " b x)))))",
+      "(" + eq + " a b)"),
+    forall_pat("(a " + s + ") (x " + e + ")",
+      "(and (" + has + " (" + add + " a x) x) (= (" + size + " (" + add + " a x)) (+ (" + size + " a) (ite (" + has + " a x) 0 1))))",
+      "(" + add + " a x)"),
+    forall_pat("(a " + s + ") (x " + e + ") (y " + e + ")", "(= (" + has + " (" + add + " a x) y) (or (= x y) (" + has + " a y)))", "(" + has + " (" + add + " a x) y)"),
+    forall_pat("(a " + s + ") (x " + e + ")",
+      "(and (not (" + has + " (" + remove + " a x) x)) (= (" + size + " (" + remove + " a x)) (- (" + size + " a) (ite (" + has + " a x) 1 0))))",
+      "(" + remove + " a x)"),
+    forall_pat("(a " + s + ") (x " + e + ") (y " + e + ")", "(= (" + has + " (" + remove + " a x) y) (and (not (= x y)) (" + has + " a y)))", "(" + has + " (" + remove + " a x) y)"),
+    forall_pat("(a " + s + ") (b " + s + ") (x " + e + ")", "(= (" + has + " (" + union + " a b) x) (or (" + has + " a x) (" + has + " b x)))", "(" + has + " (" + union + " a b) x)"),
+    forall_pat("(a " + s + ") (b " + s + ") (x " + e + ")", "(= (" + has + " (" + inter + " a b) x) (and (" + has + " a x) (" + has + " b x)))", "(" + has + " (" + inter + " a b) x)"),
+    forall_pat("(a " + s + ") (b " + s + ") (x " + e + ")", "(= (" + has + " (" + diff + " a b) x) (and (" + has + " a x) (not (" + has + " b x))))", "(" + has + " (" + diff + " a b) x)"),
+    forall_pat("(a " + s + ") (b " + s + ")",
+      "(and (<= (" + size + " (" + union + " a b)) (+ (" + size + " a) (" + size + " b))) (>= (" + size + " (" + union + " a b)) (" + size + " a)) (>= (" + size + " (" + union + " a b)) (" + size + " b)))",
+      "(" + size + " (" + union + " a b))"),
+    forall_pat("(a " + s + ") (b " + s + ")", "(and (<= (" + size + " (" + inter + " a b)) (" + size + " a)) (<= (" + size + " (" + inter + " a b)) (" + size + " b)))", "(" + size + " (" + inter + " a b))"),
+    forall_pat("(a " + s + ") (b " + s + ")",
+      "(= (+ (" + size + " (" + union + " a b)) (" + size + " (" + inter + " a b))) (+ (" + size + " a) (" + size + " b)))",
+      "(" + size + " (" + union + " a b))"),
+    forall_pat("(a " + s + ") (b " + s + ")",
+      "(= (" + size + " (" + diff + " a b)) (- (" + size + " a) (" + size + " (" + inter + " a b))))",
+      "(" + size + " (" + diff + " a b))"),
+    forall_pat("(a " + s + ") (b " + s + ")",
+      "(and (<= (" + size + " (" + diff + " a b)) (" + size + " a)) (>= (" + size + " (" + diff + " a b)) (- (" + size + " a) (" + size + " b))))",
+      "(" + size + " (" + diff + " a b))"),
+    forall_pat("(a " + s + ") (b " + s + ")",
+      "(and (= (" + subset + " a b) (forall ((x " + e + ")) (=> (" + has + " a x) (" + has + " b x)))) (=> (" + subset + " a b) (<= (" + size + " a) (" + size + " b))))",
+      "(" + subset + " a b)") ]
+}
+
+fn is_ordered(t: typed.Ty) -> bool {
+  match t {
+    TInt => true,
+    TNat => true,
+    TI32 => true,
+    TI64 => true,
+    TChar => true,
+    _ => false,
+  }
+}
+
+// The ascending sequence of a set: as long as the set, with its elements, each once; increasing for
+// numbers and chars.
+fn sorted_axioms(elem: typed.Ty) -> seq<string> {
+  sorted_axioms_of(sort_of(typed.TSet(elem)), sort_of(elem), sort_of(typed.TSeq(elem)),
+                   col_op("sorted", typed.TSet(elem)), col_op("sidx", typed.TSet(elem)),
+                   col_op("has", typed.TSet(elem)), col_op("size", typed.TSet(elem)),
+                   seq_op("len", typed.TSeq(elem)), seq_op("nth", typed.TSeq(elem)), is_ordered(elem))
+}
+
+fn sorted_axioms_of(s: string, e: string, q: string, sorted: string, idx: string, has: string, size: string,
+                    len: string, nth: string, ordered: bool) -> seq<string> {
+  [ "(declare-fun " + sorted + " (" + s + ") " + q + ")",
+    "(declare-fun " + idx + " (" + s + " " + e + ") Int)",
+    forall_pat("(a " + s + ")", "(= (" + len + " (" + sorted + " a)) (" + size + " a))", "(" + sorted + " a)"),
+    forall_pat("(a " + s + ") (i Int)",
+      "(=> (and (<= 0 i) (< i (" + size + " a))) (" + has + " a (" + nth + " (" + sorted + " a) i)))",
+      "(" + nth + " (" + sorted + " a) i)"),
+    forall_pat("(a " + s + ") (x " + e + ")",
+      "(=> (" + has + " a x) (and (<= 0 (" + idx + " a x)) (< (" + idx + " a x) (" + size + " a)) (= (" + nth + " (" + sorted + " a) (" + idx + " a x)) x)))",
+      "(" + has + " a x)") ]
+  + (if ordered {
+       [ forall_pat("(a " + s + ") (i Int) (j Int)",
+           "(=> (and (<= 0 i) (< i j) (< j (" + size + " a))) (< (" + nth + " (" + sorted + " a) i) (" + nth + " (" + sorted + " a) j)))",
+           "(" + nth + " (" + sorted + " a) i) (" + nth + " (" + sorted + " a) j)") ]
+     } else { [] })
+}
+
+// Declarations and axioms for the maps from `key` to `value`, and `keys`, their set of keys.
+fn map_axioms(key: typed.Ty, value: typed.Ty) -> seq<string> {
+  map_axioms_of(sort_of(typed.TMap(key, value)), sort_of(key), sort_of(value), sort_of(typed.TSet(key)),
+                col_op("has", typed.TMap(key, value)), col_op("get", typed.TMap(key, value)), col_op("put", typed.TMap(key, value)),
+                col_op("remove", typed.TMap(key, value)), col_op("size", typed.TMap(key, value)), col_op("empty", typed.TMap(key, value)),
+                col_op("eq", typed.TMap(key, value)), col_op("keys", typed.TMap(key, value)),
+                col_op("has", typed.TSet(key)), col_op("size", typed.TSet(key)))
+}
+
+fn map_axioms_of(m: string, k: string, v: string, ks: string, has: string, get: string, put: string, remove: string,
+                 size: string, empty: string, eq: string, keys: string, set_has: string, set_size: string) -> seq<string> {
+  [ "(declare-fun " + has + " (" + m + " " + k + ") Bool)",
+    "(declare-fun " + get + " (" + m + " " + k + ") " + v + ")",
+    "(declare-fun " + put + " (" + m + " " + k + " " + v + ") " + m + ")",
+    "(declare-fun " + remove + " (" + m + " " + k + ") " + m + ")",
+    "(declare-fun " + size + " (" + m + ") Int)",
+    "(declare-fun " + empty + " () " + m + ")",
+    "(declare-fun " + eq + " (" + m + " " + m + ") Bool)",
+    "(declare-fun " + keys + " (" + m + ") " + ks + ")",
+    forall_pat("(a " + m + ")", "(>= (" + size + " a) 0)", "(" + size + " a)"),
+    "(assert (= (" + size + " " + empty + ") 0))",
+    forall_pat("(x " + k + ")", "(not (" + has + " " + empty + " x))", "(" + has + " " + empty + " x)"),
+    forall_pat("(a " + m + ") (x " + k + ")", "(=> (" + has + " a x) (>= (" + size + " a) 1))", "(" + has + " a x)"),
+    forall_pat("(a " + m + ") (b " + m + ")",
+      "(and (= (" + eq + " a b) (= a b)) (= (" + eq + " a b) (forall ((x " + k + ")) (and (= (" + has + " a x) (" + has + " b x)) (=> (" + has + " a x) (= (" + get + " a x) (" + get + " b x)))))))",
+      "(" + eq + " a b)"),
+    forall_pat("(a " + m + ") (x " + k + ") (y " + v + ")",
+      "(and (" + has + " (" + put + " a x y) x) (= (" + get + " (" + put + " a x y) x) y) (= (" + size + " (" + put + " a x y)) (+ (" + size + " a) (ite (" + has + " a x) 0 1))))",
+      "(" + put + " a x y)"),
+    forall_pat("(a " + m + ") (x " + k + ") (y " + v + ") (j " + k + ")",
+      "(=> (not (= j x)) (= (" + has + " (" + put + " a x y) j) (" + has + " a j)))",
+      "(" + has + " (" + put + " a x y) j)"),
+    forall_pat("(a " + m + ") (x " + k + ") (y " + v + ") (j " + k + ")",
+      "(=> (not (= j x)) (= (" + get + " (" + put + " a x y) j) (" + get + " a j)))",
+      "(" + get + " (" + put + " a x y) j)"),
+    forall_pat("(a " + m + ") (x " + k + ")",
+      "(and (not (" + has + " (" + remove + " a x) x)) (= (" + size + " (" + remove + " a x)) (- (" + size + " a) (ite (" + has + " a x) 1 0))))",
+      "(" + remove + " a x)"),
+    forall_pat("(a " + m + ") (x " + k + ") (j " + k + ")",
+      "(=> (not (= j x)) (= (" + has + " (" + remove + " a x) j) (" + has + " a j)))",
+      "(" + has + " (" + remove + " a x) j)"),
+    forall_pat("(a " + m + ") (x " + k + ") (j " + k + ")",
+      "(=> (not (= j x)) (= (" + get + " (" + remove + " a x) j) (" + get + " a j)))",
+      "(" + get + " (" + remove + " a x) j)"),
+    forall_pat("(a " + m + ") (x " + k + ")", "(= (" + set_has + " (" + keys + " a) x) (" + has + " a x))", "(" + set_has + " (" + keys + " a) x)"),
+    forall_pat("(a " + m + ")", "(= (" + set_size + " (" + keys + " a)) (" + size + " a))", "(" + set_size + " (" + keys + " a))") ]
+}
+
+// --- terms -----------------------------------------------------------------------------------
+
+fn app(f: string, args: seq<string>) -> string {
+  if len(args) == 0 { f } else { "(" + f + " " + strings.join(args, " ") + ")" }
+}
+
+fn conj(terms: seq<string>) -> string {
+  if len(terms) == 0 { "true" }
+  else if len(terms) == 1 { terms[0] }
+  else { "(and " + strings.join(terms, " ") + ")" }
+}
+
+fn reversed(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { reversed(xs, k + 1) + [xs[k]] }
+}
+
+fn implies(guards: seq<string>, goal: string) -> string {
+  if len(guards) == 0 { goal } else { "(=> " + conj(reversed(guards, 0)) + " " + goal + ")" }
+}
+
+fn int_lit(v: int) -> string {
+  if v < 0 { "(- " + strings.int_to_string(-v) + ")" } else { strings.int_to_string(v) }
+}
+
+// A char is a Unicode scalar value: 0 to 10FFFF, without the surrogates.
+fn scalar_fact(term: string) -> string {
+  "(and (<= 0 " + term + ") (<= " + term + " 1114111) (not (and (<= 55296 " + term + ") (<= " + term + " 57343))))"
+}
+
+// A bounded integer between its bounds.
+fn bound_fact(t: typed.Ty, term: string) -> string {
+  match t {
+    TI64 => "(and (<= (- 9223372036854775808) " + term + ") (<= " + term + " 9223372036854775807))",
+    _ => "(and (<= (- 2147483648) " + term + ") (<= " + term + " 2147483647))",
+  }
+}
+
+// Facts and the counter of fresh names after them (`q@n`, the counter the verifier shares).
+struct Facts {
+  fs: seq<string>,
+  n: nat,
+}
+
+fn fresh_q(n: nat) -> string {
+  "q@" + strings.int_to_string(n + 1)
+}
+
+// Facts that a value of type t carries: a nat is >= 0, and so are the elements of a seq<nat>.
+fn type_facts(data: map<string, typed.Data>, t: typed.Ty, term: string, n: nat) -> Facts {
+  facts_within(data, set_of([]), 10000, t, term, n)
+}
+
+// The same, for a value inside the data types `seen`: a type that holds itself is unfolded once.
+fn facts_within(data: map<string, typed.Data>, seen: set<string>, fuel: nat, t: typed.Ty, term: string, n: nat) -> Facts
+  decreases fuel, t, 1
+{
+  match t {
+    TNat => Facts(["(>= " + term + " 0)"], n),
+    TChar => Facts([scalar_fact(term)], n),
+    TI32 => Facts([bound_fact(t, term)], n),
+    TI64 => Facts([bound_fact(t, term)], n),
+    TSeq(e) =>
+      match facts_within(data, seen, fuel, e, "(" + seq_op("nth", t) + " " + term + " " + fresh_q(n) + ")", n + 1) {
+        Facts(fs, m) =>
+          if len(fs) == 0 { Facts([], m) }
+          else { Facts(["(forall ((" + fresh_q(n) + " Int)) (=> (and (<= 0 " + fresh_q(n) + ") (< " + fresh_q(n) + " (" + seq_op("len", t) + " " + term + "))) " + conj(fs) + "))"], m) },
+      },
+    TSet(e) =>
+      match facts_within(data, seen, fuel, e, fresh_q(n), n + 1) {
+        Facts(fs, m) =>
+          if len(fs) == 0 { Facts([], m) }
+          else { Facts(["(forall ((" + fresh_q(n) + " " + sort_of(e) + ")) (=> (" + col_op("has", t) + " " + term + " " + fresh_q(n) + ") " + conj(fs) + "))"], m) },
+      },
+    TMap(k, v) =>
+      match facts_within(data, seen, fuel, k, fresh_q(n), n + 1) {
+        Facts(fk, m) =>
+          match facts_within(data, seen, fuel, v, "(" + col_op("get", t) + " " + term + " " + fresh_q(n) + ")", m) {
+            Facts(fv, m2) =>
+              if len(fk) + len(fv) == 0 { Facts([], m2) }
+              else { Facts(["(forall ((" + fresh_q(n) + " " + sort_of(k) + ")) (=> (" + col_op("has", t) + " " + term + " " + fresh_q(n) + ") " + conj(fk + fv) + "))"], m2) },
+          },
+      },
+    TTuple(_) => tuple_facts(data, seen, fuel, t, term, 0, n, []),
+    TData(name) =>
+      if name in seen || !(name in data) || fuel == 0 { Facts([], n) }
+      else { case_facts(data, seen, fuel, t, data[name], term, 0, n, []) },
+    _ => Facts([], n),
+  }
+}
+
+fn tuple_facts(data: map<string, typed.Data>, seen: set<string>, fuel: nat, t: typed.Ty, term: string, k: nat, n: nat, acc: seq<string>) -> Facts
+  decreases fuel, t, 0, tuple_len(t) - k
+{
+  match t {
+    TTuple(ts) =>
+      if k >= len(ts) { Facts(acc, n) }
+      else {
+        match facts_within(data, seen, fuel, ts[k], "(" + sort_of(t) + "_" + strings.int_to_string(k) + " " + term + ")", n) {
+          Facts(fs, m) => tuple_facts(data, seen, fuel, t, term, k + 1, m, acc + fs),
+        }
+      },
+    _ => Facts(acc, n),
+  }
+}
+
+// The facts of the fields of each case of a data type, from the case k on.
+fn case_facts(data: map<string, typed.Data>, seen: set<string>, fuel: nat, t: typed.Ty, d: typed.Data, term: string, k: nat, n: nat, acc: seq<string>) -> Facts
+  requires fuel > 0
+  decreases fuel, t, 0, len(d.cases) - k
+{
+  if k >= len(d.cases) { Facts(acc, n) }
+  else {
+    match field_facts(data, seen, fuel, t, d, term, k, 0, n, []) {
+      Facts(fs, m) =>
+        case_facts(data, seen, fuel, t, d, term, k + 1, m, acc + (if len(fs) == 0 { [] } else { ["(=> " + is_case(d, k, term) + " " + conj(fs) + ")"] })),
+    }
+  }
+}
+
+fn field_facts(data: map<string, typed.Data>, seen: set<string>, fuel: nat, t: typed.Ty, d: typed.Data, term: string, k: nat, i: nat, n: nat, acc: seq<string>) -> Facts
+  requires fuel > 0 && k < len(d.cases)
+  decreases fuel, t, 0, len(d.cases) - k, len(d.cases[k].fields) - i
+{
+  if i >= len(d.cases[k].fields) { Facts(acc, n) }
+  else {
+    match facts_within(data, add(seen, d.name), fuel - 1, d.cases[k].fields[i].ty, "(" + sel_name(d, k, i) + " " + term + ")", n) {
+      Facts(fs, m) => field_facts(data, seen, fuel, t, d, term, k, i + 1, m, acc + fs),
+    }
+  }
+}
+
+// --- recursive types -------------------------------------------------------------------------
+
+// A tuple type or a data type of the program, for the solver's declarations.
+enum Item {
+  ITuple(typed.Ty),
+  IData(string),
+}
+
+fn item_key(it: Item) -> string {
+  match it {
+    ITuple(t) => sort_of(t),
+    IData(n) => "D_" + n,
+  }
+}
+
+fn refs(t: typed.Ty) -> seq<string> {
+  match t {
+    TData(_) => [sort_of(t)],
+    TTuple(_) => [sort_of(t)],
+    _ => [],
+  }
+}
+
+// The types an item holds directly, in order, as keys of items, each once.
+fn item_fields(data: map<string, typed.Data>, it: Item) -> seq<typed.Ty> {
+  match it {
+    ITuple(t) => match t { TTuple(ts) => ts, _ => [] },
+    IData(n) => if n in data { case_types(data[n].cases, 0) } else { [] },
+  }
+}
+
+fn case_types(cs: seq<typed.DCase>, k: nat) -> seq<typed.Ty>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] } else { field_types(cs[k].fields, 0) + case_types(cs, k + 1) }
+}
+
+fn field_types(fs: seq<typed.DField>, i: nat) -> seq<typed.Ty>
+  decreases len(fs) - i
+{
+  if i >= len(fs) { [] } else { [fs[i].ty] + field_types(fs, i + 1) }
+}
+
+fn next_keys(by_key: map<string, Item>, ts: seq<typed.Ty>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { acc }
+  else { next_keys(by_key, ts, k + 1, add_refs(by_key, refs(ts[k]), 0, acc)) }
+}
+
+fn add_refs(by_key: map<string, Item>, rs: seq<string>, j: nat, acc: seq<string>) -> seq<string>
+  decreases len(rs) - j
+{
+  if j >= len(rs) { acc }
+  else if rs[j] in by_key && !contains(acc, rs[j], 0) { add_refs(by_key, rs, j + 1, acc + [rs[j]]) }
+  else { add_refs(by_key, rs, j + 1, acc) }
+}
+
+fn contains(xs: seq<string>, x: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == x || contains(xs, x, k + 1))
+}
+
+fn index_of(xs: seq<string>, x: string, k: nat) -> nat
+  requires k <= len(xs)
+  property k <= result && result <= len(xs)
+  decreases len(xs) - k
+{
+  if k == len(xs) || xs[k] == x { k } else { index_of(xs, x, k + 1) }
+}
+
+// The state of Tarjan's walk: each group comes out after the groups it reaches.
+struct Tarjan {
+  index: map<string, nat>,
+  low: map<string, nat>,
+  stack: seq<string>,
+  groups: seq<seq<Item>>,
+  counter: nat,
+}
+
+fn min_nat(a: nat, b: nat) -> nat {
+  if a < b { a } else { b }
+}
+
+fn get_or(m: map<string, nat>, k: string) -> nat {
+  if k in m { m[k] } else { 0 }
+}
+
+// The tuples and data types of a program, in groups that the solver declares at once: a group holds
+// the types that hold each other, and comes after the groups it holds.
+fn datatype_groups(data: map<string, typed.Data>, items: seq<Item>) -> seq<seq<Item>> {
+  groups_from(data, by_key_of(items, 0, map_of([])), items, 0, Tarjan(map_of([]), map_of([]), [], [], 0)).groups
+}
+
+fn by_key_of(items: seq<Item>, k: nat, acc: map<string, Item>) -> map<string, Item>
+  decreases len(items) - k
+{
+  if k >= len(items) { acc } else { by_key_of(items, k + 1, put(acc, item_key(items[k]), items[k])) }
+}
+
+fn groups_from(data: map<string, typed.Data>, by_key: map<string, Item>, items: seq<Item>, k: nat, st: Tarjan) -> Tarjan
+  decreases len(items) - k
+{
+  if k >= len(items) { st }
+  else if item_key(items[k]) in st.index { groups_from(data, by_key, items, k + 1, st) }
+  else { groups_from(data, by_key, items, k + 1, connect(data, by_key, len(items) + 1, item_key(items[k]), st)) }
+}
+
+fn connect(data: map<string, typed.Data>, by_key: map<string, Item>, fuel: nat, v: string, st: Tarjan) -> Tarjan
+  decreases fuel, 1, 0
+{
+  if fuel == 0 || !(v in by_key) { st }
+  else {
+    close(by_key, v, successors(data, by_key, fuel, v, next_keys(by_key, item_fields(data, by_key[v]), 0, []), 0,
+                        Tarjan(put(st.index, v, st.counter), put(st.low, v, st.counter), st.stack + [v], st.groups, st.counter + 1)))
+  }
+}
+
+fn successors(data: map<string, typed.Data>, by_key: map<string, Item>, fuel: nat, v: string, ws: seq<string>, j: nat, st: Tarjan) -> Tarjan
+  requires fuel > 0
+  decreases fuel, 0, len(ws) - j
+{
+  if j >= len(ws) { st }
+  else if !(ws[j] in st.index) {
+    successors(data, by_key, fuel, v, ws, j + 1, visited(v, ws[j], connect(data, by_key, fuel - 1, ws[j], st)))
+  }
+  else if contains(st.stack, ws[j], 0) { successors(data, by_key, fuel, v, ws, j + 1, lowered(v, get_or(st.index, ws[j]), st)) }
+  else { successors(data, by_key, fuel, v, ws, j + 1, st) }
+}
+
+fn visited(v: string, w: string, st: Tarjan) -> Tarjan {
+  lowered(v, get_or(st.low, w), st)
+}
+
+fn lowered(v: string, x: nat, st: Tarjan) -> Tarjan {
+  st with { low: put(st.low, v, min_nat(get_or(st.low, v), x)) }
+}
+
+// When v is the root of its group, the group is v and what is above it on the stack.
+fn close(by_key: map<string, Item>, v: string, st: Tarjan) -> Tarjan {
+  if get_or(st.low, v) == get_or(st.index, v) && index_of(st.stack, v, 0) < len(st.stack) {
+    st with { stack: st.stack[..index_of(st.stack, v, 0)], groups: st.groups + [items_of(by_key, st.stack[index_of(st.stack, v, 0)..], 0)] }
+  }
+  else { st }
+}
+
+fn items_of(by_key: map<string, Item>, keys: seq<string>, k: nat) -> seq<Item>
+  decreases len(keys) - k
+{
+  if k >= len(keys) { [] }
+  else if keys[k] in by_key { [by_key[keys[k]]] + items_of(by_key, keys, k + 1) }
+  else { items_of(by_key, keys, k + 1) }
+}
+
+// The size of a value of a data type, for the solver: at least 1, and larger than each data value it
+// holds (in a field, a tuple of a field, or an element of a sequence of a field). Declared for the
+// measured types and those they hold.
+fn size_name(t: typed.Ty) -> string {
+  "size." + sort_of(t)
+}
+
+// The data types that the types ts reach, in the order they are first reached, after `seen`.
+fn reach_all(data: map<string, typed.Data>, ts: seq<typed.Ty>, k: nat, seen: seq<string>) -> seq<string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { seen } else { reach_all(data, ts, k + 1, reach(data, 10000, ts[k], seen)) }
+}
+
+fn reach(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, seen: seq<string>) -> seq<string>
+  decreases fuel, t, 1
+{
+  match t {
+    TData(name) =>
+      if fuel == 0 || !(name in data) || contains(seen, name, 0) { seen }
+      else { reach_cases(data, fuel, t, data[name], 0, seen + [name]) },
+    TSeq(e) => reach(data, fuel, e, seen),
+    TSet(e) => reach(data, fuel, e, seen),
+    TMap(k, v) => reach(data, fuel, v, reach(data, fuel, k, seen)),
+    TTuple(_) => reach_tuple(data, fuel, t, 0, seen),
+    _ => seen,
+  }
+}
+
+fn reach_tuple(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, k: nat, seen: seq<string>) -> seq<string>
+  decreases fuel, t, 0, tuple_len(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { seen } else { reach_tuple(data, fuel, t, k + 1, reach(data, fuel, ts[k], seen)) },
+    _ => seen,
+  }
+}
+
+fn reach_cases(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, d: typed.Data, k: nat, seen: seq<string>) -> seq<string>
+  requires fuel > 0
+  decreases fuel, t, 0, len(d.cases) - k
+{
+  if k >= len(d.cases) { seen } else { reach_cases(data, fuel, t, d, k + 1, reach_fields(data, fuel, t, d, k, 0, seen)) }
+}
+
+fn reach_fields(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, d: typed.Data, k: nat, i: nat, seen: seq<string>) -> seq<string>
+  requires fuel > 0 && k < len(d.cases)
+  decreases fuel, t, 0, len(d.cases) - k, len(d.cases[k].fields) - i
+{
+  if i >= len(d.cases[k].fields) { seen }
+  else { reach_fields(data, fuel, t, d, k, i + 1, reach(data, fuel - 1, d.cases[k].fields[i].ty, seen)) }
+}
+
+// A data value inside a value: its type, its term, the variables bound to reach it (as "(z1 Int)")
+// and the guards on them.
+struct Inside {
+  ty: typed.Ty,
+  term: string,
+  vars: seq<string>,
+  guards: seq<string>,
+}
+
+// Values inside, and the counter of fresh names `z` after them.
+struct Insides {
+  xs: seq<Inside>,
+  q: nat,
+}
+
+fn inside(all: seq<string>, t: typed.Ty, term: string, q: nat) -> Insides
+  decreases t, 1
+{
+  match t {
+    TData(name) => if contains(all, name, 0) { Insides([Inside(t, term, [], [])], q) } else { Insides([], q) },
+    TTuple(_) => inside_tuple(all, t, term, 0, q, []),
+    TSeq(e) =>
+      match inside(all, e, "(" + seq_op("nth", t) + " " + term + " z" + strings.int_to_string(q + 1) + ")", q + 1) {
+        Insides(xs, m) => Insides(bound_in(xs, "z" + strings.int_to_string(q + 1), seq_op("len", t), term, 0), m),
+      },
+    _ => Insides([], q),
+  }
+}
+
+fn inside_tuple(all: seq<string>, t: typed.Ty, term: string, k: nat, q: nat, acc: seq<Inside>) -> Insides
+  decreases t, 0, tuple_len(t) - k
+{
+  match t {
+    TTuple(ts) =>
+      if k >= len(ts) { Insides(acc, q) }
+      else {
+        match inside(all, ts[k], "(" + sort_of(t) + "_" + strings.int_to_string(k) + " " + term + ")", q) {
+          Insides(xs, m) => inside_tuple(all, t, term, k + 1, m, acc + xs),
+        }
+      },
+    _ => Insides(acc, q),
+  }
+}
+
+// Each value, reached through the element i of the sequence `term`.
+fn bound_in(xs: seq<Inside>, i: string, len_op: string, term: string, k: nat) -> seq<Inside>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else {
+    [xs[k] with { vars: ["(" + i + " Int)"] + xs[k].vars, guards: ["(<= 0 " + i + ")", "(< " + i + " (" + len_op + " " + term + "))"] + xs[k].guards }]
+      + bound_in(xs, i, len_op, term, k + 1)
+  }
+}
+
+fn size_axioms(data: map<string, typed.Data>, measured: seq<typed.Ty>) -> seq<string> {
+  size_decls(data, reach_all(data, measured, 0, []), 0) + size_types(data, reach_all(data, measured, 0, []), 0, 0)
+}
+
+fn size_decls(data: map<string, typed.Data>, all: seq<string>, j: nat) -> seq<string>
+  decreases len(all) - j
+{
+  if j >= len(all) { [] }
+  else {
+    ["(declare-fun " + size_name(typed.TData(all[j])) + " (" + sort_of(typed.TData(all[j])) + ") Int)"] + size_decls(data, all, j + 1)
+  }
+}
+
+fn size_types(data: map<string, typed.Data>, all: seq<string>, j: nat, q: nat) -> seq<string>
+  decreases len(all) - j
+{
+  if j >= len(all) { [] }
+  else if !(all[j] in data) { size_types(data, all, j + 1, q) }
+  else {
+    match size_cases(all, data[all[j]], 0, q, ["(assert (forall ((v " + sort_of(typed.TData(all[j])) + ")) (! (>= (" + size_name(typed.TData(all[j])) + " v) 1) :pattern ((" + size_name(typed.TData(all[j])) + " v)))))"]) {
+      Facts(fs, m) => fs + size_types(data, all, j + 1, m),
+    }
+  }
+}
+
+fn size_cases(all: seq<string>, d: typed.Data, k: nat, q: nat, acc: seq<string>) -> Facts
+  decreases len(d.cases) - k
+{
+  if k >= len(d.cases) { Facts(acc, q) }
+  else {
+    match size_fields(all, d, k, 0, q, acc) {
+      Facts(fs, m) => size_cases(all, d, k + 1, m, fs),
+    }
+  }
+}
+
+fn size_fields(all: seq<string>, d: typed.Data, k: nat, i: nat, q: nat, acc: seq<string>) -> Facts
+  requires k < len(d.cases)
+  decreases len(d.cases[k].fields) - i
+{
+  if i >= len(d.cases[k].fields) { Facts(acc, q) }
+  else {
+    match inside(all, d.cases[k].fields[i].ty, "(" + sel_name(d, k, i) + " v)", q) {
+      Insides(xs, m) => size_fields(all, d, k, i + 1, m, acc + size_lines(d, k, xs, 0)),
+    }
+  }
+}
+
+fn size_lines(d: typed.Data, k: nat, xs: seq<Inside>, j: nat) -> seq<string>
+  decreases len(xs) - j
+{
+  if j >= len(xs) { [] }
+  else {
+    ["(assert (forall (" + strings.join(["(v " + sort_of(typed.TData(d.name)) + ")"] + xs[j].vars, " ") + ") (! (=> "
+       + conj([is_case(d, k, "v")] + xs[j].guards) + " (> (" + size_name(typed.TData(d.name)) + " v) (" + size_name(xs[j].ty) + " "
+       + xs[j].term + "))) :pattern (" + xs[j].term + "))))"]
+      + size_lines(d, k, xs, j + 1)
+  }
+}
+
+// --- measures --------------------------------------------------------------------------------
+
+// The parts of a measure: one, or those of `decreases a, b`.
+fn measure_parts(t: typed.Ty, term: string) -> seq<string> {
+  match t {
+    TTuple(ts) => tuple_parts(sort_of(t), term, len(ts), 0),
+    _ => [term],
+  }
+}
+
+fn tuple_parts(name: string, term: string, count: nat, k: nat) -> seq<string>
+  decreases count - k
+{
+  if k >= count { [] } else { ["(" + name + "_" + strings.int_to_string(k) + " " + term + ")"] + tuple_parts(name, term, count, k + 1) }
+}
+
+// The callee's measure is below the caller's, which is >= 0 where it decreases: the parts are
+// compared in order, and when those they have in common are equal, a caller with fewer parts is the
+// larger.
+fn measure_less(caller_ty: typed.Ty, caller: string, callee_ty: typed.Ty, callee: string) -> string {
+  either(less_cases(measure_parts(caller_ty, caller), measure_parts(callee_ty, callee), 0))
+}
+
+fn either(cases: seq<string>) -> string {
+  if len(cases) == 1 { cases[0] } else { "(or " + strings.join(cases, " ") + ")" }
+}
+
+fn less_cases(c0: seq<string>, c1: seq<string>, k: nat) -> seq<string>
+  decreases len(c0) + len(c1) - k
+{
+  if k >= len(c0) || k >= len(c1) {
+    if len(c0) < len(c1) { [conj(equal_up_to(c0, c1, len(c0), 0))] } else { [] }
+  }
+  else {
+    [conj(equal_up_to(c0, c1, k, 0) + ["(<= 0 " + c0[k] + ")", "(< " + c1[k] + " " + c0[k] + ")"])] + less_cases(c0, c1, k + 1)
+  }
+}
+
+fn equal_up_to(c0: seq<string>, c1: seq<string>, k: nat, j: nat) -> seq<string>
+  requires k <= len(c0) && k <= len(c1)
+  decreases k - j
+{
+  if j >= k { [] } else { ["(= " + c1[j] + " " + c0[j] + ")"] + equal_up_to(c0, c1, k, j + 1) }
+}
