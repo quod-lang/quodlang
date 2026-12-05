@@ -780,3 +780,745 @@ fn equal_up_to(c0: seq<string>, c1: seq<string>, k: nat, j: nat) -> seq<string>
 {
   if j >= k { [] } else { ["(= " + c1[j] + " " + c0[j] + ")"] + equal_up_to(c0, c1, k, j + 1) }
 }
+
+// --- obligations -----------------------------------------------------------------------------
+
+// What the verifier must prove: the goal, already closed under the guards of its place, and what it
+// is about.
+struct Obligation {
+  goal: string,
+  label: string,
+  start: nat,
+  stop: nat,
+}
+
+// What translating an expression gives besides its term: obligations, facts (valid implications,
+// like the contracts of the callees), and the counter of fresh names after them.
+struct Out {
+  obs: seq<Obligation>,
+  facts: seq<string>,
+  n: nat,
+}
+
+// A term, and what came with it.
+struct Tr {
+  term: string,
+  out: Out,
+}
+
+// The function being checked: its measure on entry, and whether its termination is to be checked.
+struct FnInfo {
+  f: typed.TFn,
+  initial: option.Option<string>,
+  check_decreases: bool,
+}
+
+// What the translation reads: the types, the functions, the constants of long strings (by their
+// characters), and the function being checked.
+struct Ctx {
+  data: map<string, typed.Data>,
+  fns: map<string, typed.TFn>,
+  literals: map<string, string>,
+  current: option.Option<FnInfo>,
+}
+
+fn ob(out: Out, guards: seq<string>, goal: string, label: string, start: nat, stop: nat) -> Out {
+  out with { obs: out.obs + [Obligation(implies(guards, goal), label, start, stop)] }
+}
+
+// The next fresh name, `prefix@n`.
+fn fresh_name(prefix: string, n: nat) -> string {
+  prefix + "@" + strings.int_to_string(n + 1)
+}
+
+fn is_bounded(t: typed.Ty) -> bool {
+  t == typed.TI32 || t == typed.TI64
+}
+
+fn bounded_text(t: typed.Ty) -> string {
+  if t == typed.TI64 { "i64" } else { "i32" }
+}
+
+// --- strings written in the program ---------------------------------------------------------
+
+fn all_ints(xs: seq<typed.TExpr>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k >= len(xs) || ((match xs[k].kind { KInt(_) => true, _ => false }) && all_ints(xs, k + 1))
+}
+
+fn int_of(e: typed.TExpr) -> int {
+  match e.kind { KInt(v) => v, _ => 0 }
+}
+
+// The characters of a string made of literals only: `"GET " + "http://a.io/"` is one literal.
+fn literal_chars(e: typed.TExpr) -> option.Option<seq<typed.TExpr>>
+  decreases e
+{
+  if e.ty != typed.TSeq(typed.TChar) { option.None }
+  else {
+    match e.kind {
+      KSeq(xs) => if all_ints(xs, 0) { option.Some(xs) } else { option.None },
+      KConcat(a, b) =>
+        match literal_chars(a) {
+          Some(x) => match literal_chars(b) { Some(y) => option.Some(x + y), None => option.None },
+          None => option.None,
+        },
+      _ => option.None,
+    }
+  }
+}
+
+// The key of a string long enough to be a constant of its own (12 characters or more): its
+// characters, as numbers joined by commas; "" for any other expression.
+fn literal_key(ty: typed.Ty, xs: seq<typed.TExpr>) -> string {
+  if ty == typed.TSeq(typed.TChar) && len(xs) >= 12 && all_ints(xs, 0) { strings.join(char_codes(xs, 0), ",") } else { "" }
+}
+
+fn char_codes(xs: seq<typed.TExpr>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [strings.int_to_string(int_of(xs[k]))] + char_codes(xs, k + 1) }
+}
+
+// A sequence of terms, written as the concatenation of their units.
+fn units(ty: typed.Ty, terms: seq<string>, k: nat) -> string
+  decreases len(terms) - k
+{
+  if k >= len(terms) { seq_op("empty", ty) }
+  else if k + 1 == len(terms) { "(" + seq_op("unit", ty) + " " + terms[k] + ")" }
+  else { "(" + seq_op("cat", ty) + " (" + seq_op("unit", ty) + " " + terms[k] + ") " + units(ty, terms, k + 1) + ")" }
+}
+
+fn int_terms(xs: seq<typed.TExpr>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [int_lit(int_of(xs[k]))] + int_terms(xs, k + 1) }
+}
+
+// A string of literal characters.
+fn chars_term(cx: Ctx, ty: typed.Ty, xs: seq<typed.TExpr>) -> string {
+  if len(xs) == 0 { seq_op("empty", ty) }
+  else if literal_key(ty, xs) != "" && literal_key(ty, xs) in cx.literals { cx.literals[literal_key(ty, xs)] }
+  else { units(ty, int_terms(xs, 0), 0) }
+}
+
+// --- the parts of an expression ----------------------------------------------------------------
+
+// How many parts an expression has, and the k-th, in the order of its constructor (a missing bound
+// of a slice is not a part), as in codegen.quod.
+fn parts(e: typed.TExpr) -> nat {
+  match e.kind {
+    KSeq(xs) => len(xs),
+    KTuple(xs) => len(xs),
+    KIndex(_, _) => 2,
+    KSlice(_, lo, hi) => 1 + (if option.is_some(lo) { 1 } else { 0 }) + (if option.is_some(hi) { 1 } else { 0 }),
+    KProj(_, _) => 1,
+    KCons(_, xs) => len(xs),
+    KField(_, _, _) => 1,
+    KMatch(_, arms) => 1 + len(arms),
+    KLen(_) => 1,
+    KCol(_, xs) => len(xs),
+    KQuantIn(_, _, _, _) => 2,
+    KCall(_, xs) => len(xs),
+    KNeg(_) => 1,
+    KNot(_) => 1,
+    KArith(_, _, _) => 2,
+    KConcat(_, _) => 2,
+    KCmp(_, _, _) => 2,
+    KEq(_, _) => 2,
+    KLogic(_, _, _) => 2,
+    KIf(_, _, _) => 3,
+    KQuant(_, _, _, _, _) => 3,
+    KToNat(_) => 1,
+    KConvert(_) => 1,
+    _ => 0,
+  }
+}
+
+fn part(e: typed.TExpr, k: nat) -> typed.TExpr
+  requires k < parts(e)
+{
+  match e.kind {
+    KSeq(xs) => xs[k],
+    KTuple(xs) => xs[k],
+    KIndex(a, b) => if k == 0 { a } else { b },
+    KSlice(s, lo, hi) =>
+      if k == 0 { s }
+      else {
+        match lo {
+          Some(x) => if k == 1 { x } else { match hi { Some(y) => y, None => s } },
+          None => match hi { Some(y) => y, None => s },
+        }
+      },
+    KProj(a, _) => a,
+    KCons(_, xs) => xs[k],
+    KField(a, _, _) => a,
+    KMatch(s, arms) => if k == 0 { s } else { arms[k - 1].body },
+    KLen(a) => a,
+    KCol(_, xs) => xs[k],
+    KQuantIn(_, _, c, b) => if k == 0 { c } else { b },
+    KCall(_, xs) => xs[k],
+    KNeg(a) => a,
+    KNot(a) => a,
+    KArith(_, a, b) => if k == 0 { a } else { b },
+    KConcat(a, b) => if k == 0 { a } else { b },
+    KCmp(_, a, b) => if k == 0 { a } else { b },
+    KEq(a, b) => if k == 0 { a } else { b },
+    KLogic(_, a, b) => if k == 0 { a } else { b },
+    KIf(c, a, b) => if k == 0 { c } else if k == 1 { a } else { b },
+    KQuant(_, _, lo, hi, b) => if k == 0 { lo } else if k == 1 { hi } else { b },
+    KToNat(a) => a,
+    KConvert(a) => a,
+    _ => e,
+  }
+}
+
+// --- expressions -----------------------------------------------------------------------------
+
+// Terms, and what came with them.
+struct Trs {
+  terms: seq<string>,
+  out: Out,
+}
+
+// The term of an expression in the environment env (Quod names to terms), under the guards of its
+// place (the newest first). `fuel` bounds the contracts of callees unfolded inside contracts.
+fn expr(cx: Ctx, fuel: nat, e: typed.TExpr, env: map<string, string>, guards: seq<string>, out: Out) -> Tr
+  decreases fuel, e, 1
+{
+  match e.kind {
+    KInt(v) => Tr(int_lit(v), out),
+    KBool(b) => Tr(if b { "true" } else { "false" }, out),
+    KVar(n) => Tr(if n in env { env[n] } else { n }, out),
+    KResult => Tr(if "result" in env { env["result"] } else { "result" }, out),
+    KCol(op, _) => collection(cx, fuel, e, op, env, guards, out),
+    KSeq(_) => expr_list(cx, fuel, e, env, guards, out),
+    KTuple(_) => expr_list(cx, fuel, e, env, guards, out),
+    KCons(_, _) => expr_list(cx, fuel, e, env, guards, out),
+    KCall(_, _) => expr_list(cx, fuel, e, env, guards, out),
+    KIndex(_, _) => expr_access(cx, fuel, e, env, guards, out),
+    KSlice(_, _, _) => expr_access(cx, fuel, e, env, guards, out),
+    KProj(_, _) => expr_access(cx, fuel, e, env, guards, out),
+    KLen(_) => expr_access(cx, fuel, e, env, guards, out),
+    KQuantIn(_, _, _, _) => expr_quant(cx, fuel, e, env, guards, out),
+    KQuant(_, _, _, _, _) => expr_quant(cx, fuel, e, env, guards, out),
+    KNeg(_) => expr_num(cx, fuel, e, env, guards, out),
+    KNot(_) => expr_num(cx, fuel, e, env, guards, out),
+    KArith(_, _, _) => expr_num(cx, fuel, e, env, guards, out),
+    KToNat(_) => expr_num(cx, fuel, e, env, guards, out),
+    KConvert(_) => expr_num(cx, fuel, e, env, guards, out),
+    KConcat(_, _) => expr_binary(cx, fuel, e, env, guards, out),
+    KCmp(_, _, _) => expr_binary(cx, fuel, e, env, guards, out),
+    KEq(_, _) => expr_binary(cx, fuel, e, env, guards, out),
+    KLogic(_, _, _) => expr_binary(cx, fuel, e, env, guards, out),
+    KField(_, _, _) => expr_branch(cx, fuel, e, env, guards, out),
+    KMatch(_, _) => expr_branch(cx, fuel, e, env, guards, out),
+    KIf(_, _, _) => expr_branch(cx, fuel, e, env, guards, out),
+  }
+}
+
+// The term of an expression: sequences, tuples, values of a case, calls.
+fn expr_list(cx: Ctx, fuel: nat, e: typed.TExpr, env: map<string, string>, guards: seq<string>, out: Out) -> Tr
+  decreases fuel, e, 0, parts(e) + 3
+{
+  match e.kind {
+    KSeq(xs) =>
+      if len(xs) == 0 { Tr(seq_op("empty", e.ty), out) }
+      else if literal_key(e.ty, xs) != "" && literal_key(e.ty, xs) in cx.literals { Tr(cx.literals[literal_key(e.ty, xs)], out) }
+      else { match terms_of(cx, fuel, e, 0, env, guards, Trs([], out)) { Trs(ts, o) => Tr(units(e.ty, ts, 0), o) } },
+    KTuple(xs) =>
+      match terms_of(cx, fuel, e, 0, env, guards, Trs([], out)) {
+        Trs(ts, o) => Tr(app("mk_" + sort_of(typed.TTuple(types_of(xs, 0))), ts), o),
+      },
+    KCons(k, _) =>
+      match terms_of(cx, fuel, e, 0, env, guards, Trs([], out)) {
+        Trs(ts, o) => match e.ty { TData(n) => if n in cx.data { Tr(app(cons_name(cx.data[n], k), ts), o) } else { Tr("?", o) }, _ => Tr("?", o) },
+      },
+    KCall(name, args) =>
+      match terms_of(cx, fuel, e, 0, env, guards, Trs([], out)) { Trs(ts, o) => call(cx, fuel, e, name, ts, guards, o) },
+    _ => Tr("?", out),
+  }
+}
+
+// The term of an expression: reads from a sequence or a tuple.
+fn expr_access(cx: Ctx, fuel: nat, e: typed.TExpr, env: map<string, string>, guards: seq<string>, out: Out) -> Tr
+  decreases fuel, e, 0, parts(e) + 3
+{
+  match e.kind {
+    KIndex(s, i) =>
+      match expr(cx, fuel, s, env, guards, out) {
+        Tr(ts, o1) =>
+          match expr(cx, fuel, i, env, guards, o1) {
+            Tr(ti, o2) =>
+              Tr("(" + seq_op("nth", s.ty) + " " + ts + " " + ti + ")",
+                 ob(o2, guards, "(and (<= 0 " + ti + ") (< " + ti + " (" + seq_op("len", s.ty) + " " + ts + ")))", "index in bounds", e.start, e.stop)),
+          },
+      },
+    KSlice(s, lo, hi) =>
+      match expr(cx, fuel, s, env, guards, out) {
+        Tr(ts, o1) =>
+          match slice_bound(cx, fuel, e, true, "0", env, guards, o1) {
+            Tr(tlo, o2) =>
+              match slice_bound(cx, fuel, e, false, "(" + seq_op("len", s.ty) + " " + ts + ")", env, guards, o2) {
+                Tr(thi, o3) =>
+                  Tr("(" + seq_op("ext", s.ty) + " " + ts + " " + tlo + " (- " + thi + " " + tlo + "))",
+                     ob(o3, guards, "(and (<= 0 " + tlo + ") (<= " + tlo + " " + thi + ") (<= " + thi + " (" + seq_op("len", s.ty) + " " + ts + ")))",
+                        "slice bounds (0 <= lo <= hi <= len)", e.start, e.stop)),
+              },
+          },
+      },
+    KProj(t, k) =>
+      match expr(cx, fuel, t, env, guards, out) { Tr(tt, o) => Tr("(" + sort_of(t.ty) + "_" + strings.int_to_string(k) + " " + tt + ")", o) },
+    KLen(s) =>
+      match expr(cx, fuel, s, env, guards, out) {
+        Tr(ts, o) =>
+          match s.ty {
+            TMap(_, _) => Tr("(" + col_op("size", s.ty) + " " + ts + ")", o),
+            TSet(_) => Tr("(" + col_op("size", s.ty) + " " + ts + ")", o),
+            _ => Tr("(" + seq_op("len", s.ty) + " " + ts + ")", o),
+          },
+      },
+    _ => Tr("?", out),
+  }
+}
+
+// The term of an expression: quantifiers.
+fn expr_quant(cx: Ctx, fuel: nat, e: typed.TExpr, env: map<string, string>, guards: seq<string>, out: Out) -> Tr
+  decreases fuel, e, 0, parts(e) + 3
+{
+  match e.kind {
+    KQuantIn(q, name, col, body) =>
+      match expr(cx, fuel, col, env, guards, out) {
+        Tr(tcol, o1) =>
+          quantified(q, fresh_name("q", o1.n), sort_of(elem_of(col.ty)), "(" + col_op("has", col.ty) + " " + tcol + " " + fresh_name("q", o1.n) + ")", o1,
+                     expr(cx, fuel, body, put(env, name, fresh_name("q", o1.n)),
+                          ["(" + col_op("has", col.ty) + " " + tcol + " " + fresh_name("q", o1.n) + ")"] + guards, inner_out(o1))),
+      },
+    KQuant(q, name, lo, hi, body) =>
+      match expr(cx, fuel, lo, env, guards, out) {
+        Tr(tlo, o1) =>
+          match expr(cx, fuel, hi, env, guards, o1) {
+            Tr(thi, o2) =>
+              quantified(q, fresh_name("q", o2.n), "Int", range(tlo, fresh_name("q", o2.n), thi), o2,
+                         expr(cx, fuel, body, put(env, name, fresh_name("q", o2.n)), [range(tlo, fresh_name("q", o2.n), thi)] + guards, inner_out(o2))),
+          },
+      },
+    _ => Tr("?", out),
+  }
+}
+
+// The term of an expression: arithmetic and conversions.
+fn expr_num(cx: Ctx, fuel: nat, e: typed.TExpr, env: map<string, string>, guards: seq<string>, out: Out) -> Tr
+  decreases fuel, e, 0, parts(e) + 3
+{
+  match e.kind {
+    KNeg(x) =>
+      match expr(cx, fuel, x, env, guards, out) { Tr(tx, o) => fitted(e, "(- " + tx + ")", "the result fits in ", guards, o) },
+    KNot(x) => match expr(cx, fuel, x, env, guards, out) { Tr(tx, o) => Tr("(not " + tx + ")", o) },
+    KArith(op, a, b) =>
+      match expr(cx, fuel, a, env, guards, out) {
+        Tr(ta, o1) =>
+          match expr(cx, fuel, b, env, guards, o1) {
+            Tr(tb, o2) =>
+              if op == "/" || op == "%" {
+                fitted(e, (if op == "/" { "(div " } else { "(mod " }) + ta + " " + tb + ")", "the result fits in ",
+                       guards, ob(o2, guards, "(not (= " + tb + " 0))", "divisor is not zero", b.start, b.stop))
+              }
+              else { fitted(e, "(" + op + " " + ta + " " + tb + ")", "the result fits in ", guards, o2) },
+          },
+      },
+    KToNat(x) =>
+      match expr(cx, fuel, x, env, guards, out) { Tr(tx, o) => Tr(tx, ob(o, guards, "(>= " + tx + " 0)", "value is a nat (>= 0)", e.start, e.stop)) },
+    KConvert(x) =>
+      match expr(cx, fuel, x, env, guards, out) {
+        Tr(tx, o) =>
+          converted(e, tx, guards, if e.ty == typed.TChar { ob(o, guards, scalar_fact(tx), "the argument of char_of is a Unicode scalar value", e.start, e.stop) } else { o }),
+      },
+    _ => Tr("?", out),
+  }
+}
+
+// The term of an expression: concatenations, comparisons, logic.
+fn expr_binary(cx: Ctx, fuel: nat, e: typed.TExpr, env: map<string, string>, guards: seq<string>, out: Out) -> Tr
+  decreases fuel, e, 0, parts(e) + 3
+{
+  match e.kind {
+    KConcat(a, b) =>
+      match literal_chars(e) {
+        Some(xs) => Tr(chars_term(cx, e.ty, xs), out),
+        None =>
+          match expr(cx, fuel, a, env, guards, out) {
+            Tr(ta, o1) => match expr(cx, fuel, b, env, guards, o1) { Tr(tb, o2) => Tr("(" + seq_op("cat", e.ty) + " " + ta + " " + tb + ")", o2) },
+          },
+      },
+    KCmp(op, a, b) =>
+      match expr(cx, fuel, a, env, guards, out) {
+        Tr(ta, o1) => match expr(cx, fuel, b, env, guards, o1) { Tr(tb, o2) => Tr("(" + op + " " + ta + " " + tb + ")", o2) },
+      },
+    KEq(a, b) =>
+      match expr(cx, fuel, a, env, guards, out) {
+        Tr(ta, o1) => match expr(cx, fuel, b, env, guards, o1) { Tr(tb, o2) => Tr("(" + eq_op(a.ty) + " " + ta + " " + tb + ")", o2) },
+      },
+    KLogic(op, a, b) =>
+      match expr(cx, fuel, a, env, guards, out) {
+        Tr(ta, o1) =>
+          if op == "&&" { match expr(cx, fuel, b, env, [ta] + guards, o1) { Tr(tb, o2) => Tr("(and " + ta + " " + tb + ")", o2) } }
+          else if op == "||" { match expr(cx, fuel, b, env, ["(not " + ta + ")"] + guards, o1) { Tr(tb, o2) => Tr("(or " + ta + " " + tb + ")", o2) } }
+          else if op == "==>" { match expr(cx, fuel, b, env, [ta] + guards, o1) { Tr(tb, o2) => Tr("(=> " + ta + " " + tb + ")", o2) } }
+          else { match expr(cx, fuel, b, env, guards, o1) { Tr(tb, o2) => Tr("(= " + ta + " " + tb + ")", o2) } },
+      },
+    _ => Tr("?", out),
+  }
+}
+
+// The term of an expression: fields, matches, ifs.
+fn expr_branch(cx: Ctx, fuel: nat, e: typed.TExpr, env: map<string, string>, guards: seq<string>, out: Out) -> Tr
+  decreases fuel, e, 0, parts(e) + 3
+{
+  match e.kind {
+    KField(a, k, i) =>
+      match expr(cx, fuel, a, env, guards, out) {
+        Tr(ta, o) => match a.ty { TData(n) => if n in cx.data { Tr("(" + sel_name(cx.data[n], k, i) + " " + ta + ")", o) } else { Tr("?", o) }, _ => Tr("?", o) },
+      },
+    KMatch(s, _) =>
+      match expr(cx, fuel, s, env, guards, out) {
+        Tr(ts, o) =>
+          match s.ty {
+            TData(n) =>
+              if n in cx.data { match arms_of(cx, fuel, e, cx.data[n], ts, 1, env, guards, Trs([], o)) { Trs(xs, o2) => Tr(chain(xs, 0), o2) } }
+              else { Tr("?", o) },
+            _ => Tr("?", o),
+          },
+      },
+    KIf(c, a, b) =>
+      match expr(cx, fuel, c, env, guards, out) {
+        Tr(tc, o1) =>
+          match expr(cx, fuel, a, env, [tc] + guards, o1) {
+            Tr(ta, o2) =>
+              match expr(cx, fuel, b, env, ["(not " + tc + ")"] + guards, o2) { Tr(tb, o3) => Tr("(ite " + tc + " " + ta + " " + tb + ")", o3) },
+          },
+      },
+    _ => Tr("?", out),
+  }
+}
+
+// A bound of a slice, or its default.
+fn slice_bound(cx: Ctx, fuel: nat, e: typed.TExpr, low: bool, default: string, env: map<string, string>, guards: seq<string>, out: Out) -> Tr
+  decreases fuel, e, 0, 0
+{
+  match e.kind {
+    KSlice(_, lo, hi) =>
+      if low { match lo { Some(x) => expr(cx, fuel, x, env, guards, out), None => Tr(default, out) } }
+      else { match hi { Some(y) => expr(cx, fuel, y, env, guards, out), None => Tr(default, out) } },
+    _ => Tr(default, out),
+  }
+}
+
+// The output under a quantifier: nothing yet, and the counter after its symbol.
+fn inner_out(o: Out) -> Out {
+  Out([], [], o.n + 1)
+}
+
+fn converted(e: typed.TExpr, tx: string, guards: seq<string>, o: Out) -> Tr {
+  if is_bounded(e.ty) { Tr(tx, ob(o, guards, bound_fact(e.ty, tx), "the value fits in " + bounded_text(e.ty), e.start, e.stop)) } else { Tr(tx, o) }
+}
+
+// The term of an arithmetic result, with the obligation that it fits in its type if it is bounded.
+fn fitted(e: typed.TExpr, term: string, label: string, guards: seq<string>, o: Out) -> Tr {
+  if is_bounded(e.ty) { Tr(term, ob(o, guards, bound_fact(e.ty, term), label + bounded_text(e.ty), e.start, e.stop)) } else { Tr(term, o) }
+}
+
+fn elem_of(t: typed.Ty) -> typed.Ty {
+  match t { TSet(x) => x, _ => typed.TInt }
+}
+
+fn range(lo: string, sym: string, hi: string) -> string {
+  "(and (<= " + lo + " " + sym + ") (< " + sym + " " + hi + "))"
+}
+
+fn eq_op(t: typed.Ty) -> string {
+  match t {
+    TSeq(_) => seq_op("eq", t),
+    TMap(_, _) => col_op("eq", t),
+    TSet(_) => col_op("eq", t),
+    _ => "=",
+  }
+}
+
+fn types_of(xs: seq<typed.TExpr>, k: nat) -> seq<typed.Ty>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [xs[k].ty] + types_of(xs, k + 1) }
+}
+
+// A quantifier over sym: the obligations and the facts found under it hold for each value of sym.
+fn quantified(is_forall: bool, sym: string, sort: string, cond: string, outer: Out, inner: Tr) -> Tr {
+  Tr(if is_forall { "(forall ((" + sym + " " + sort + ")) (=> " + cond + " " + inner.term + "))" }
+     else { "(exists ((" + sym + " " + sort + ")) (and " + cond + " " + inner.term + "))" },
+     Out(outer.obs + closed_obs(inner.out.obs, "(forall ((" + sym + " " + sort + ")) ", 0),
+         outer.facts + closed_facts(inner.out.facts, "(forall ((" + sym + " " + sort + ")) ", 0), inner.out.n))
+}
+
+fn closed_obs(obs: seq<Obligation>, head: string, k: nat) -> seq<Obligation>
+  decreases len(obs) - k
+{
+  if k >= len(obs) { [] } else { [obs[k] with { goal: head + obs[k].goal + ")" }] + closed_obs(obs, head, k + 1) }
+}
+
+fn closed_facts(fs: seq<string>, head: string, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [head + fs[k] + ")"] + closed_facts(fs, head, k + 1) }
+}
+
+// The terms of the parts of e from the k-th on, after acc.
+fn terms_of(cx: Ctx, fuel: nat, e: typed.TExpr, k: nat, env: map<string, string>, guards: seq<string>, acc: Trs) -> Trs
+  decreases fuel, e, 0, parts(e) - k
+{
+  if k >= parts(e) { acc }
+  else {
+    match expr(cx, fuel, part(e, k), env, guards, acc.out) {
+      Tr(t, o) => terms_of(cx, fuel, e, k + 1, env, guards, Trs(acc.terms + [t], o)),
+    }
+  }
+}
+
+// The arms of a match from the part k on (the arm k - 1), as a test and a term each.
+fn arms_of(cx: Ctx, fuel: nat, e: typed.TExpr, d: typed.Data, ts: string, k: nat, env: map<string, string>, guards: seq<string>, acc: Trs) -> Trs
+  decreases fuel, e, 0, parts(e) - k
+{
+  if k == 0 || k >= parts(e) { acc }
+  else {
+    match e.kind {
+      KMatch(_, arms) =>
+        if k - 1 >= len(arms) { acc } else {
+        match expr(cx, fuel, part(e, k), arm_env(d, arms[k - 1].case, arms[k - 1].names, ts, 0, env),
+                   [is_case(d, arms[k - 1].case, ts)] + guards, acc.out) {
+          Tr(t, o) => arms_of(cx, fuel, e, d, ts, k + 1, env, guards, Trs(acc.terms + [is_case(d, arms[k - 1].case, ts), t], o)),
+        } },
+      _ => acc,
+    }
+  }
+}
+
+fn arm_env(d: typed.Data, k: nat, names: seq<string>, ts: string, i: nat, env: map<string, string>) -> map<string, string>
+  decreases len(names) - i
+{
+  if i >= len(names) { env }
+  else if names[i] == "_" { arm_env(d, k, names, ts, i + 1, env) }
+  else { arm_env(d, k, names, ts, i + 1, put(env, names[i], "(" + sel_name(d, k, i) + " " + ts + ")")) }
+}
+
+// The arms as nested `ite`, from the pair at j (a test, a term): the last arm needs no test.
+fn chain(xs: seq<string>, j: nat) -> string
+  decreases len(xs) - j
+{
+  if j + 1 >= len(xs) { "?" }
+  else if j + 2 >= len(xs) { xs[j + 1] }
+  else { "(ite " + xs[j] + " " + xs[j + 1] + " " + chain(xs, j + 2) + ")" }
+}
+
+// An operation on a map or a set. A read needs the key to be there: an obligation.
+fn collection(cx: Ctx, fuel: nat, e: typed.TExpr, op: string, env: map<string, string>, guards: seq<string>, out: Out) -> Tr
+  decreases fuel, e, 0, parts(e) + 1
+{
+  if parts(e) == 0 { Tr("?", out) }
+  else if (op == "MapOf" || op == "SetOf") && parts(e) == 1 {
+    match part(e, 0).kind {
+      KSeq(_) => pairs(cx, fuel, part(e, 0), op == "MapOf", e.ty, 0, env, guards, Tr(col_op("empty", e.ty), out)),
+      _ => Tr("?", out),
+    }
+  }
+  else {
+    match terms_of(cx, fuel, e, 0, env, guards, Trs([], out)) {
+      Trs(ts, o) =>
+        if len(ts) == 0 { Tr("?", o) }
+        else if op == "Get" && len(ts) == 2 {
+          Tr("(" + col_op("get", part(e, 0).ty) + " " + ts[0] + " " + ts[1] + ")",
+             ob(o, guards, "(" + col_op("has", part(e, 0).ty) + " " + ts[0] + " " + ts[1] + ")", "key in map", e.start, e.stop))
+        }
+        else if op == "Size" { Tr("(" + size_name(part(e, 0).ty) + " " + ts[0] + ")", o) }
+        else if op == "Keys" || op == "Sorted" || op == "Has" || op == "Subset" { Tr(app(col_op(col_sym(op), part(e, 0).ty), ts), o) }
+        else { Tr(app(col_op(col_sym(op), e.ty), ts), o) },
+    }
+  }
+}
+
+fn col_sym(op: string) -> string {
+  if op == "Put" { "put" }
+  else if op == "MapRemove" || op == "SetRemove" { "remove" }
+  else if op == "SetAdd" { "add" }
+  else if op == "Keys" { "keys" }
+  else if op == "Sorted" { "sorted" }
+  else if op == "Has" { "has" }
+  else if op == "Union" { "union" }
+  else if op == "Inter" { "inter" }
+  else if op == "Diff" { "diff" }
+  else { "subset" }
+}
+
+// The items of map_of([...]) or set_of([...]) from the k-th on, put into acc.
+fn pairs(cx: Ctx, fuel: nat, items: typed.TExpr, is_map: bool, t: typed.Ty, k: nat, env: map<string, string>, guards: seq<string>, acc: Tr) -> Tr
+  decreases fuel, items, 0, parts(items) - k
+{
+  if k >= parts(items) { acc }
+  else if !is_map { set_item(cx, fuel, items, k, t, env, guards, acc) }
+  else {
+    match part(items, k).kind {
+      KTuple(xs) =>
+        if len(xs) == 2 { kv_item(cx, fuel, items, k, t, env, guards, acc) }
+        else { pair_term(cx, fuel, items, k, t, env, guards, acc) },
+      _ => pair_term(cx, fuel, items, k, t, env, guards, acc),
+    }
+  }
+}
+
+// An element of set_of([...]).
+fn set_item(cx: Ctx, fuel: nat, items: typed.TExpr, k: nat, t: typed.Ty, env: map<string, string>, guards: seq<string>, acc: Tr) -> Tr
+  requires k < parts(items)
+  decreases fuel, items, 0, parts(items) - k, 0
+{
+  match expr(cx, fuel, part(items, k), env, guards, acc.out) {
+    Tr(x, o) => pairs(cx, fuel, items, false, t, k + 1, env, guards, Tr("(" + col_op("add", t) + " " + acc.term + " " + x + ")", o)),
+  }
+}
+
+fn kv_item(cx: Ctx, fuel: nat, items: typed.TExpr, k: nat, t: typed.Ty, env: map<string, string>, guards: seq<string>, acc: Tr) -> Tr
+  requires k < parts(items)
+  decreases fuel, items, 0, parts(items) - k, 0
+{
+  pairs(cx, fuel, items, true, t, k + 1, env, guards, pair_kv(cx, fuel, part(items, k), t, env, guards, acc))
+}
+
+// An item written as a pair, put into acc.
+fn pair_kv(cx: Ctx, fuel: nat, item: typed.TExpr, t: typed.Ty, env: map<string, string>, guards: seq<string>, acc: Tr) -> Tr
+  decreases fuel, item, 0
+{
+  match item.kind {
+    KTuple(xs) =>
+      if len(xs) != 2 { acc }
+      else {
+        match expr(cx, fuel, xs[0], env, guards, acc.out) {
+          Tr(tk, o1) =>
+            match expr(cx, fuel, xs[1], env, guards, o1) {
+              Tr(tx, o2) => Tr("(" + col_op("put", t) + " " + acc.term + " " + tk + " " + tx + ")", o2),
+            },
+        }
+      },
+    _ => acc,
+  }
+}
+
+// An item that is a pair, but not written as one.
+fn pair_term(cx: Ctx, fuel: nat, items: typed.TExpr, k: nat, t: typed.Ty, env: map<string, string>, guards: seq<string>, acc: Tr) -> Tr
+  requires k < parts(items)
+  decreases fuel, items, 0, parts(items) - k, 0
+{
+  match expr(cx, fuel, part(items, k), env, guards, acc.out) {
+    Tr(tt, o) =>
+      pairs(cx, fuel, items, true, t, k + 1, env, guards,
+            Tr("(" + col_op("put", t) + " " + acc.term + " (" + sort_of(part(items, k).ty) + "_0 " + tt + ") (" + sort_of(part(items, k).ty) + "_1 " + tt + "))", o)),
+  }
+}
+
+// --- calls -----------------------------------------------------------------------------------
+
+// A call: the callee's precondition is an obligation; its contract is a fact; a call inside the
+// same recursive cycle must make the measure smaller.
+fn call(cx: Ctx, fuel: nat, e: typed.TExpr, name: string, args: seq<string>, guards: seq<string>, out: Out) -> Tr
+  decreases fuel, e, 0, parts(e) + 2
+{
+  if fuel == 0 || !(name in cx.fns) { Tr(app(fn_sym(name), args), out) }
+  else { called(cx, fuel, e, cx.fns[name], app(fn_sym(name), args), args, guards, out) }
+}
+
+fn called(cx: Ctx, fuel: nat, e: typed.TExpr, callee: typed.TFn, term: string, args: seq<string>, guards: seq<string>, out: Out) -> Tr
+  requires fuel > 0
+  decreases fuel, e, 0, parts(e) + 1
+{
+  // the callee's contract is well-formed (proved when it was checked): its obligations are dropped
+  match contract_terms(cx, fuel - 1, callee.pre, 0, param_env(callee.params, args, 0, map_of([])), Trs([], Out([], [], out.n))) {
+    Trs(reqs, silent1) =>
+      match contract_terms(cx, fuel - 1, callee.post + callee.props, 0, put(param_env(callee.params, args, 0, map_of([])), "result", term), Trs([], silent1)) {
+        Trs(ens, silent2) =>
+          match type_facts(cx.data, callee.ret, term, silent2.n) {
+            Facts(ret, n1) =>
+              // the contract holds only when the arguments fit the parameter types as well as the requires
+              match arg_facts(cx.data, callee.params, args, 0, Facts([], n1)) {
+                Facts(argf, n2) =>
+                  decreasing(cx, fuel, e, callee, args, guards,
+                             Out(out.obs + pre_obs(guards, reqs, callee.name, e.start, e.stop, 0),
+                                 out.facts + ["(=> " + conj(argf + reqs) + " " + conj(ens + ret) + ")"] + silent2.facts, n2), term),
+              },
+          },
+      },
+  }
+}
+
+fn param_env(ps: seq<typed.TParam>, args: seq<string>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(args) { acc } else { param_env(ps, args, k + 1, put(acc, ps[k].name, args[k])) }
+}
+
+fn arg_facts(data: map<string, typed.Data>, ps: seq<typed.TParam>, args: seq<string>, k: nat, acc: Facts) -> Facts
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(args) { acc }
+  else {
+    match type_facts(data, ps[k].ty, args[k], acc.n) { Facts(fs, m) => arg_facts(data, ps, args, k + 1, Facts(acc.fs + fs, m)) }
+  }
+}
+
+fn pre_obs(guards: seq<string>, reqs: seq<string>, name: string, start: nat, stop: nat, k: nat) -> seq<Obligation>
+  decreases len(reqs) - k
+{
+  if k >= len(reqs) { [] }
+  else {
+    [Obligation(implies(guards, reqs[k]), "precondition of '" + name + "'" + (if len(reqs) > 1 { " (requires #" + strings.int_to_string(k + 1) + ")" } else { "" }), start, stop)]
+      + pre_obs(guards, reqs, name, start, stop, k + 1)
+  }
+}
+
+// The terms of contract clauses, from the k-th on.
+fn contract_terms(cx: Ctx, fuel: nat, xs: seq<typed.TExpr>, k: nat, env: map<string, string>, acc: Trs) -> Trs
+  decreases fuel + 1, 0, len(xs) - k
+{
+  if k >= len(xs) { acc }
+  else {
+    match expr(cx, fuel, xs[k], env, [], acc.out) { Tr(t, o) => contract_terms(cx, fuel, xs, k + 1, env, Trs(acc.terms + [t], o)) }
+  }
+}
+
+// A call inside the cycle of the function being checked makes its measure smaller.
+fn decreasing(cx: Ctx, fuel: nat, e: typed.TExpr, callee: typed.TFn, args: seq<string>, guards: seq<string>, out: Out, term: string) -> Tr
+  requires fuel > 0
+  decreases fuel, e, 0, parts(e)
+{
+  match cx.current {
+    Some(info) =>
+      if info.check_decreases && len(info.f.cycle) > 0 && contains(info.f.cycle, callee.name, 0) {
+        match info.initial {
+          Some(m0) =>
+            match callee.measure {
+              Some(d) =>
+                match info.f.measure {
+                  Some(fm) =>
+                    match expr(cx, fuel - 1, d, param_env(callee.params, args, 0, map_of([])), [], Out([], [], out.n)) {
+                      Tr(m1, silent) =>
+                        Tr(term, Out(out.obs + [Obligation(implies(guards, measure_less(fm.ty, m0, d.ty, m1)),
+                                                           "recursive call decreases the measure (and it stays >= 0)", e.start, e.stop)],
+                                     out.facts, silent.n)),
+                    },
+                  None => Tr(term, out),
+                },
+              None => Tr(term, out),
+            },
+          None => Tr(term, out),
+        }
+      }
+      else { Tr(term, out) },
+    None => Tr(term, out),
+  }
+}
