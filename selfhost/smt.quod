@@ -6,6 +6,7 @@
 
 import option
 import strings
+import typecheck
 import typed
 
 // --- sorts and names -------------------------------------------------------------------------
@@ -1893,4 +1894,684 @@ fn param_sorts(ps: seq<typed.TParam>, k: nat) -> seq<string>
   decreases len(ps) - k
 {
   if k >= len(ps) { [] } else { [sort_of(ps[k].ty)] + param_sorts(ps, k + 1) }
+}
+
+// --- the dialogue with the solver --------------------------------------------------------------
+
+// A check the host asks the solver for: the obligation it is about, in which function.
+struct Query {
+  // "goal": unsat proves the obligation; "requires": unsat means the requires can never hold
+  kind: string,
+  label: string,
+  start: nat,
+  stop: nat,
+  fn_name: string,
+}
+
+// What the verifier has said so far: the commands for the solver, the counter of fresh names, and
+// the checks, one for each `(check-sat)` among the commands, in order. Each check is written as if
+// the solver proved the obligation before it: the commands after a check do not depend on its answer.
+struct V {
+  lines: seq<string>,
+  n: nat,
+  queries: seq<Query>,
+}
+
+// The state along a path of a function: what the names stand for, what is known (the newest
+// first), whether the path goes on (no return yet), and the types of the names.
+struct St {
+  env: map<string, string>,
+  assume: seq<string>,
+  alive: bool,
+  types: map<string, typed.Ty>,
+}
+
+fn said(v: V, lines: seq<string>) -> V {
+  v with { lines: v.lines + lines }
+}
+
+// A new constant of type t, declared to the solver.
+fn const_of(v: V, base: string, t: typed.Ty) -> V {
+  v with { lines: v.lines + ["(declare-const " + fresh_name(base, v.n) + " " + sort_of(t) + ")"], n: v.n + 1 }
+}
+
+// Check an obligation in what is known; afterwards it is known.
+fn check(v: V, st: St, o: Obligation, fn_name: string) -> V {
+  v with {
+    lines: v.lines + ["(push 1)"] + asserted(reversed(st.assume, 0), 0) + ["(assert (not " + o.goal + "))", "(check-sat)", "(pop 1)"],
+    queries: v.queries + [Query("goal", o.label, o.start, o.stop, fn_name)],
+  }
+}
+
+fn asserted(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { ["(assert " + xs[k] + ")"] + asserted(xs, k + 1) }
+}
+
+fn ctx_of(data: map<string, typed.Data>, fns: map<string, typed.TFn>, literals: map<string, string>) -> Ctx {
+  Ctx(data, fns, literals, option.None)
+}
+
+// --- definitions -------------------------------------------------------------------------------
+
+// An expression function is also known by its definition, as an axiom guarded by its parameter
+// types and requires, and triggered only when a call appears. Only for functions known to terminate.
+fn define(cx: Ctx, v: V, f: typed.TFn) -> V {
+  match f.body {
+    TExprBody(e) =>
+      match expr(cx, 100, e, param_names(f.params, 0, map_of([])), [], Out([], [], v.n)) {
+        Tr(body, o1) =>
+          match param_facts(cx.data, f.params, 0, Facts([], o1.n)) {
+            Facts(pf, n2) =>
+              match contract_terms(cx, 100, f.pre, 0, param_names(f.params, 0, map_of([])), Trs([], Out([], [], n2))) {
+                Trs(reqs, o3) => definition(v with { n: o3.n }, f, "(=> " + conj(pf + reqs) + " (= " + app(fn_sym(f.name), p_names(f.params, 0)) + " " + body + "))"),
+              },
+          },
+      },
+    TStmtBody(_) => v,
+  }
+}
+
+fn definition(v: V, f: typed.TFn, d: string) -> V {
+  if len(f.params) == 0 { said(v, ["(assert " + d + ")"]) }
+  else {
+    said(v, ["(assert (forall (" + strings.join(p_binders(f.params, 0), " ") + ") (! " + d + " :pattern (" + app(fn_sym(f.name), p_names(f.params, 0)) + "))))"])
+  }
+}
+
+fn param_names(ps: seq<typed.TParam>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { acc } else { param_names(ps, k + 1, put(acc, ps[k].name, "p_" + ps[k].name)) }
+}
+
+fn p_names(ps: seq<typed.TParam>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { ["p_" + ps[k].name] + p_names(ps, k + 1) }
+}
+
+fn p_binders(ps: seq<typed.TParam>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { ["(p_" + ps[k].name + " " + sort_of(ps[k].ty) + ")"] + p_binders(ps, k + 1) }
+}
+
+fn param_facts(data: map<string, typed.Data>, ps: seq<typed.TParam>, k: nat, acc: Facts) -> Facts
+  decreases len(ps) - k
+{
+  if k >= len(ps) { acc }
+  else { match type_facts(data, ps[k].ty, "p_" + ps[k].name, acc.n) { Facts(fs, m) => param_facts(data, ps, k + 1, Facts(acc.fs + fs, m)) } }
+}
+
+// --- termination -------------------------------------------------------------------------------
+
+// The parameters of a function as constants: their names, and the facts of their types (the newest
+// first), after `st`.
+fn params_in(cx: Ctx, v: V, ps: seq<typed.TParam>, k: nat, st: St) -> Ps
+  decreases len(ps) - k
+{
+  if k >= len(ps) { Ps(v, st) }
+  else {
+    match type_facts(cx.data, ps[k].ty, fresh_name(ps[k].name, v.n), v.n + 1) {
+      Facts(fs, m) =>
+        params_in(cx, const_of(v, ps[k].name, ps[k].ty) with { n: m }, ps, k + 1,
+                  st with { env: put(st.env, ps[k].name, fresh_name(ps[k].name, v.n)), assume: reversed(fs, 0) + st.assume, types: put(st.types, ps[k].name, ps[k].ty) }),
+    }
+  }
+}
+
+struct Ps {
+  v: V,
+  st: St,
+}
+
+// Check that a recursive expression function terminates, before its definition is known: only the
+// "recursive call decreases" obligations of its body, under its requires.
+fn termination(cx: Ctx, v: V, f: typed.TFn) -> V {
+  match params_in(cx, said(v, ["(push 1)"]), f.params, 0, St(map_of([]), [], true, map_of([]))) {
+    Ps(v1, st1) =>
+      match contract_terms(cx, 100, f.pre, 0, st1.env, Trs([], Out([], [], v1.n))) {
+        Trs(reqs, silent1) =>
+          match measure_term(cx, f, st1.env, silent1) {
+            Tr(m, silent2) =>
+              match f.body {
+                TExprBody(e) =>
+                  match expr(cx with { current: option.Some(FnInfo(f, if option.is_some(f.measure) { option.Some(m) } else { option.None }, true)) },
+                             100, e, st1.env, [], Out([], [], silent2.n)) {
+                    Tr(_, o) =>
+                      said(decreases_checks(v1 with { n: o.n }, st1 with { assume: reversed(o.facts, 0) + reversed(silent2.facts, 0) + reversed(reqs, 0) + st1.assume }, o.obs, f.name, 0), ["(pop 1)"]),
+                  },
+                TStmtBody(_) => said(v1 with { n: silent2.n }, ["(pop 1)"]),
+              },
+          },
+      },
+  }
+}
+
+fn measure_term(cx: Ctx, f: typed.TFn, env: map<string, string>, out: Out) -> Tr {
+  match f.measure {
+    Some(d) => expr(cx, 100, d, env, [], out),
+    None => Tr("", out),
+  }
+}
+
+fn decreases_checks(v: V, st: St, obs: seq<Obligation>, fn_name: string, k: nat) -> V
+  decreases len(obs) - k
+{
+  if k >= len(obs) { v }
+  else if strings.starts_with(obs[k].label, "recursive call decreases") {
+    decreases_checks(check(v, st, obs[k], fn_name), st with { assume: [obs[k].goal] + st.assume }, obs, fn_name, k + 1)
+  }
+  else { decreases_checks(v, st, obs, fn_name, k + 1) }
+}
+
+// --- a program ---------------------------------------------------------------------------------
+
+// What the verifier says to the solver for a program, so far: the prelude, the definitions of the
+// expression functions, the termination of the recursive ones (each taken as proved), and the
+// obligations of each function. `timeout`: the time limit of a check, in milliseconds.
+fn program_lines(data: map<string, typed.Data>, fns: seq<typed.TFn>, timeout: nat) -> V {
+  match prelude(data, fns) {
+    Prelude(lines, literals) =>
+      functions(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals),
+      recursive_defs(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals),
+                     terminations(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals),
+                                  plain_defs(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals), V(lines, 0, []), fns, 0), fns, 0), fns, 0),
+      fns, timeout, 0),
+  }
+}
+
+fn fns_by_name(fs: seq<typed.TFn>, k: nat, acc: map<string, typed.TFn>) -> map<string, typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { fns_by_name(fs, k + 1, put(acc, fs[k].name, fs[k])) }
+}
+
+fn terminating(f: typed.TFn) -> bool {
+  f.is_expr_fn && len(f.cycle) > 0 && option.is_some(f.measure)
+}
+
+fn plain_defs(cx: Ctx, v: V, fs: seq<typed.TFn>, k: nat) -> V
+  decreases len(fs) - k
+{
+  if k >= len(fs) { v }
+  else if fs[k].is_expr_fn && len(fs[k].cycle) == 0 { plain_defs(cx, define(cx, v, fs[k]), fs, k + 1) }
+  else { plain_defs(cx, v, fs, k + 1) }
+}
+
+fn terminations(cx: Ctx, v: V, fs: seq<typed.TFn>, k: nat) -> V
+  decreases len(fs) - k
+{
+  if k >= len(fs) { v }
+  else if terminating(fs[k]) { terminations(cx, termination(cx, v, fs[k]), fs, k + 1) }
+  else { terminations(cx, v, fs, k + 1) }
+}
+
+fn recursive_defs(cx: Ctx, v: V, fs: seq<typed.TFn>, k: nat) -> V
+  decreases len(fs) - k
+{
+  if k >= len(fs) { v }
+  else if terminating(fs[k]) { recursive_defs(cx, define(cx, v, fs[k]), fs, k + 1) }
+  else { recursive_defs(cx, v, fs, k + 1) }
+}
+
+// --- paths ---------------------------------------------------------------------------------------
+
+// The verifier and the state after a step.
+struct VS {
+  v: V,
+  st: St,
+}
+
+// The same, with the term of an expression.
+struct Ev {
+  v: V,
+  st: St,
+  term: string,
+}
+
+// The term of an expression on the path: its facts become known, its obligations are checked.
+fn eval(cx: Ctx, v: V, st: St, e: typed.TExpr, fn_name: string) -> Ev {
+  match expr(cx, 100, e, st.env, [], Out([], [], v.n)) {
+    Tr(term, o) =>
+      match checks(v with { n: o.n }, st with { assume: reversed(o.facts, 0) + st.assume }, o.obs, fn_name, 0) {
+        VS(v2, st2) => Ev(v2, st2, term),
+      },
+  }
+}
+
+fn checks(v: V, st: St, obs: seq<Obligation>, fn_name: string, k: nat) -> VS
+  decreases len(obs) - k
+{
+  if k >= len(obs) { VS(v, st) }
+  else { checks(check(v, st, obs[k], fn_name), st with { assume: [obs[k].goal] + st.assume }, obs, fn_name, k + 1) }
+}
+
+// Prove a boolean property (an assertion, an invariant, a postcondition) on the path.
+fn prove(cx: Ctx, v: V, st: St, e: typed.TExpr, label: string, start: nat, stop: nat, fn_name: string) -> VS {
+  match eval(cx, v, st, e, fn_name) {
+    Ev(v1, st1, term) => VS(check(v1, st1, Obligation(term, label, start, stop), fn_name), st1 with { assume: [term] + st1.assume }),
+  }
+}
+
+fn assumed(cx: Ctx, v: V, st: St, e: typed.TExpr, fn_name: string) -> VS {
+  match eval(cx, v, st, e, fn_name) {
+    Ev(v1, st1, term) => VS(v1, st1 with { assume: [term] + st1.assume }),
+  }
+}
+
+fn assumed_all(cx: Ctx, v: V, st: St, es: seq<typed.TExpr>, fn_name: string, k: nat) -> VS
+  decreases len(es) - k
+{
+  if k >= len(es) { VS(v, st) }
+  else { match assumed(cx, v, st, es[k], fn_name) { VS(v1, st1) => assumed_all(cx, v1, st1, es, fn_name, k + 1) } }
+}
+
+// The ensures and the properties, proved of the result.
+fn ensured(cx: Ctx, v: V, st: St, f: typed.TFn, res: string, start: nat, stop: nat) -> V {
+  match proved_all(cx, v, st with { env: put(st.env, "result", res) }, f.post, "postcondition (ensures #", ")", start, stop, f.name, 0) {
+    VS(v1, st1) => proved_all(cx, v1, st1, f.props, "property #", "", start, stop, f.name, 0).v,
+  }
+}
+
+fn proved_all(cx: Ctx, v: V, st: St, es: seq<typed.TExpr>, before: string, after: string, start: nat, stop: nat, fn_name: string, k: nat) -> VS
+  decreases len(es) - k
+{
+  if k >= len(es) { VS(v, st) }
+  else {
+    match prove(cx, v, st, es[k], before + strings.int_to_string(k + 1) + after, start, stop, fn_name) {
+      VS(v1, st1) => proved_all(cx, v1, st1, es, before, after, start, stop, fn_name, k + 1),
+    }
+  }
+}
+
+// A name takes a new value: a new constant equal to its term.
+fn bind(cx: Ctx, v: V, st: St, name: string, t: typed.Ty, term: string) -> VS {
+  match type_facts(cx.data, t, fresh_name(name, v.n), v.n + 1) {
+    Facts(fs, m) =>
+      VS(const_of(v, name, t) with { n: m },
+         st with { env: put(st.env, name, fresh_name(name, v.n)), types: put(st.types, name, t),
+                   assume: reversed(fs, 0) + ["(= " + fresh_name(name, v.n) + " " + term + ")"] + st.assume }),
+  }
+}
+
+// --- statements ----------------------------------------------------------------------------------
+
+fn stmt(cx: Ctx, v: V, st: St, s: typed.TStmt, f: typed.TFn) -> VS
+  decreases s, 1
+{
+  match s.kind {
+    TLet(_, name, t, value) => match eval(cx, v, st, value, f.name) { Ev(v1, st1, term) => bind(cx, v1, st1, name, t, term) },
+    TAssign(name, value) =>
+      match eval(cx, v, st, value, f.name) {
+        Ev(v1, st1, term) => bind(cx, v1, st1, name, if name in st1.types { st1.types[name] } else { typed.TInt }, term),
+      },
+    TAssert(e) => prove(cx, v, st, e, "assertion", s.start, s.stop, f.name),
+    TReturn(e) => match eval(cx, v, st, e, f.name) { Ev(v1, st1, term) => VS(ensured(cx, v1, st1, f, term, s.start, s.stop), st1 with { alive: false }) },
+    TIf(c, _, _) =>
+      match eval(cx, v, st, c, f.name) {
+        Ev(v1, st1, tc) =>
+          match block(cx, v1, st1 with { assume: [tc] + st1.assume }, s, 0, 0, f) {
+            VS(v2, a) =>
+              match block(cx, v2, st1 with { assume: ["(not " + tc + ")"] + st1.assume }, s, 1, 0, f) {
+                VS(v3, b) => merge(v3, st1, tc, a, b),
+              },
+          },
+      },
+    TWhile(_, _, _, _) => looped(cx, v, st, s, f),
+  }
+}
+
+fn block(cx: Ctx, v: V, st: St, s: typed.TStmt, which: nat, k: nat, f: typed.TFn) -> VS
+  decreases s, 0, block_len(s, which) - k
+{
+  if k >= block_len(s, which) || !st.alive { VS(v, st) }
+  else { match stmt(cx, v, st, block_at(s, which, k), f) { VS(v1, st1) => block(cx, v1, st1, s, which, k + 1, f) } }
+}
+
+fn stmts(cx: Ctx, v: V, st: St, items: seq<typed.TStmt>, k: nat, f: typed.TFn) -> VS
+  decreases len(items) - k
+{
+  if k >= len(items) || !st.alive { VS(v, st) }
+  else { match stmt(cx, v, st, items[k], f) { VS(v1, st1) => stmts(cx, v1, st1, items, k + 1, f) } }
+}
+
+// Join the two branches of an if: the names that differ get a new version defined by an ite.
+fn merge(v: V, st: St, tc: string, a: St, b: St) -> VS {
+  if !a.alive && !b.alive { VS(v, st with { alive: false }) }
+  else if !b.alive { VS(v, a with { env: restricted(sorted(keys(st.env)), a.env, 0, map_of([])) }) }
+  else if !a.alive { VS(v, b with { env: restricted(sorted(keys(st.env)), b.env, 0, map_of([])) }) }
+  else {
+    versions(v, st, tc, a, b, sorted(keys(st.env)), 0,
+             st with { assume: ["(=> (not " + tc + ") " + conj(extra(b, st)) + ")", "(=> " + tc + " " + conj(extra(a, st)) + ")"] + st.assume, alive: true })
+  }
+}
+
+// What a branch learned: the facts it added before those of the state it started from.
+fn extra(x: St, st: St) -> seq<string> {
+  if len(x.assume) >= len(st.assume) { x.assume[..len(x.assume) - len(st.assume)] } else { [] }
+}
+
+fn restricted(names: seq<string>, env: map<string, string>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(names) - k
+{
+  if k >= len(names) { acc }
+  else if names[k] in env { restricted(names, env, k + 1, put(acc, names[k], env[names[k]])) }
+  else { restricted(names, env, k + 1, acc) }
+}
+
+fn versions(v: V, st: St, tc: string, a: St, b: St, names: seq<string>, k: nat, acc: St) -> VS
+  decreases len(names) - k
+{
+  if k >= len(names) { VS(v, acc) }
+  else if names[k] in a.env && names[k] in b.env && a.env[names[k]] != b.env[names[k]] {
+    versions(const_of(v, names[k], if names[k] in st.types { st.types[names[k]] } else { typed.TInt }), st, tc, a, b, names, k + 1,
+             acc with { env: put(acc.env, names[k], fresh_name(names[k], v.n)),
+                        assume: ["(= " + fresh_name(names[k], v.n) + " (ite " + tc + " " + a.env[names[k]] + " " + b.env[names[k]] + "))"] + acc.assume })
+  }
+  else { versions(v, st, tc, a, b, names, k + 1, acc) }
+}
+
+// --- loops -----------------------------------------------------------------------------------------
+
+// The names a block assigns, in order (with repeats).
+fn assigned_stmt(s: typed.TStmt) -> seq<string>
+  decreases s, 1
+{
+  match s.kind {
+    TAssign(n, _) => [n],
+    TIf(_, _, _) => assigned_block(s, 0, 0) + assigned_block(s, 1, 0),
+    TWhile(_, _, _, _) => assigned_block(s, 0, 0),
+    _ => [],
+  }
+}
+
+fn assigned_block(s: typed.TStmt, which: nat, k: nat) -> seq<string>
+  decreases s, 0, block_len(s, which) - k
+{
+  if k >= block_len(s, which) { [] } else { assigned_stmt(block_at(s, which, k)) + assigned_block(s, which, k + 1) }
+}
+
+fn distinct_in(xs: seq<string>, env: map<string, string>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc }
+  else if xs[k] in env && !contains(acc, xs[k], 0) { distinct_in(xs, env, k + 1, acc + [xs[k]]) }
+  else { distinct_in(xs, env, k + 1, acc) }
+}
+
+// The names the body assigns become new constants: what they held before is forgotten.
+fn havoc(cx: Ctx, v: V, st: St, names: seq<string>, types: map<string, typed.Ty>, k: nat) -> VS
+  decreases len(names) - k
+{
+  if k >= len(names) { VS(v, st) }
+  else {
+    match type_facts(cx.data, if names[k] in types { types[names[k]] } else { typed.TInt }, fresh_name(names[k], v.n), v.n + 1) {
+      Facts(fs, m) =>
+        havoc(cx, const_of(v, names[k], if names[k] in types { types[names[k]] } else { typed.TInt }) with { n: m },
+              st with { env: put(st.env, names[k], fresh_name(names[k], v.n)), assume: reversed(fs, 0) + st.assume }, names, types, k + 1),
+    }
+  }
+}
+
+fn invariant_label(cx: Ctx, inv: typed.TExpr, k: nat, what: string) -> string {
+  "invariant #" + strings.int_to_string(k + 1) + " `" + typecheck.etext(cx.data, inv) + "` " + what
+}
+
+fn invariants(cx: Ctx, v: V, st: St, invs: seq<typed.TExpr>, what: string, fn_name: string, k: nat) -> VS
+  decreases len(invs) - k
+{
+  if k >= len(invs) { VS(v, st) }
+  else {
+    match prove(cx, v, st, invs[k], invariant_label(cx, invs[k], k, what), invs[k].start, invs[k].stop, fn_name) {
+      VS(v1, st1) => invariants(cx, v1, st1, invs, what, fn_name, k + 1),
+    }
+  }
+}
+
+// A loop is replaced by its invariants: prove them on entry; forget the names the body assigns;
+// prove that one arbitrary iteration keeps them and makes the measure smaller; go on after the loop
+// knowing the invariants and the negated condition.
+fn looped(cx: Ctx, v: V, st: St, s: typed.TStmt, f: typed.TFn) -> VS
+  decreases s, 0, block_len(s, 0) + 2
+{
+  match s.kind {
+    TWhile(cond, invs, dec, _) =>
+      match invariants(cx, v, st, invs, "holds on entry to the loop", f.name, 0) {
+        VS(v1, entry) =>
+          match havoc(cx, v1, entry, distinct_in(assigned_block(s, 0, 0), st.env, 0, []), st.types, 0) {
+            VS(v2, h) =>
+              match assumed_all(cx, v2, h, invs, f.name, 0) {
+                VS(v3, l0) =>
+                  iterate(cx, v3, l0 with { assume: relevant_facts(env_consts(l0.env, sorted(keys(l0.env)), 0, set_of([])),
+                                                                    root_consts(l0.env, sorted(keys(l0.env)), param_set(f.params, 0, set_of([])),
+                                                                                distinct_in(assigned_block(s, 0, 0), st.env, 0, []), 0, set_of([])),
+                                                                    l0.assume) },
+                          s, cond, invs, dec, f),
+              },
+          },
+      },
+    _ => VS(v, st),
+  }
+}
+
+// One arbitrary iteration, then what holds after the loop.
+fn iterate(cx: Ctx, v: V, lp: St, s: typed.TStmt, cond: typed.TExpr, invs: seq<typed.TExpr>, dec: typed.TExpr, f: typed.TFn) -> VS
+  decreases s, 0, block_len(s, 0) + 1
+{
+  match eval(cx, v, lp, cond, f.name) {
+    Ev(v1, i0, tc) =>
+      match eval(cx, v1, i0 with { assume: [tc] + i0.assume }, dec, f.name) {
+        Ev(v2, i2, m0) =>
+          match block(cx, check(v2, i2, Obligation("(>= " + m0 + " 0)", "loop measure (decreases) is >= 0", dec.start, dec.stop), f.name),
+                      i2 with { assume: ["(>= " + m0 + " 0)"] + i2.assume }, s, 0, 0, f) {
+            VS(v3, fin) => after_loop(cx, if fin.alive { preserved(cx, v3, fin, invs, dec, m0, f) } else { v3 }, lp, cond, f),
+          },
+      },
+  }
+}
+
+fn preserved(cx: Ctx, v: V, fin: St, invs: seq<typed.TExpr>, dec: typed.TExpr, m0: string, f: typed.TFn) -> V {
+  match invariants(cx, v, fin, invs, "is preserved by the loop body", f.name, 0) {
+    VS(v1, e) =>
+      match eval(cx, v1, e, dec, f.name) {
+        Ev(v2, e2, m1) => check(v2, e2, Obligation("(< " + m1 + " " + m0 + ")", "loop measure (decreases) gets smaller", dec.start, dec.stop), f.name),
+      },
+  }
+}
+
+fn after_loop(cx: Ctx, v: V, lp: St, cond: typed.TExpr, f: typed.TFn) -> VS {
+  match eval(cx, v, lp, cond, f.name) {
+    Ev(v1, st, tc) => VS(v1, st with { assume: ["(not " + tc + ")"] + st.assume }),
+  }
+}
+
+fn param_set(ps: seq<typed.TParam>, k: nat, acc: set<string>) -> set<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { acc } else { param_set(ps, k + 1, add(acc, ps[k].name)) }
+}
+
+fn env_consts(env: map<string, string>, names: seq<string>, k: nat, acc: set<string>) -> set<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { acc }
+  else if names[k] in env { env_consts(env, names, k + 1, union(acc, consts_in(env[names[k]], 0, set_of([])))) }
+  else { env_consts(env, names, k + 1, acc) }
+}
+
+fn root_consts(env: map<string, string>, names: seq<string>, params: set<string>, modified: seq<string>, k: nat, acc: set<string>) -> set<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { acc }
+  else if names[k] in env && !(names[k] in params) && !contains(modified, names[k], 0) {
+    root_consts(env, names, params, modified, k + 1, union(acc, consts_in(env[names[k]], 0, set_of([]))))
+  }
+  else { root_consts(env, names, params, modified, k + 1, acc) }
+}
+
+// --- the facts a loop keeps --------------------------------------------------------------------
+
+fn is_start(c: char) -> bool {
+  (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+fn is_digit(c: char) -> bool {
+  c >= '0' && c <= '9'
+}
+
+fn ident_end(s: string, i: nat) -> nat
+  requires i <= len(s)
+  property i <= result && result <= len(s)
+  decreases len(s) - i
+{
+  if i < len(s) && (is_start(s[i]) || is_digit(s[i])) { ident_end(s, i + 1) } else { i }
+}
+
+fn digits_end(s: string, i: nat) -> nat
+  requires i <= len(s)
+  property i <= result && result <= len(s)
+  decreases len(s) - i
+{
+  if i < len(s) && is_digit(s[i]) { digits_end(s, i + 1) } else { i }
+}
+
+// Where a constant `name@n` that starts at i ends, or i if none starts there.
+fn const_end(s: string, i: nat) -> nat
+  requires i <= len(s)
+  property i <= result && result <= len(s)
+{
+  if i < len(s) && is_start(s[i]) && ident_end(s, i + 1) + 1 < len(s) && s[ident_end(s, i + 1)] == '@' && is_digit(s[ident_end(s, i + 1) + 1]) {
+    digits_end(s, ident_end(s, i + 1) + 1)
+  }
+  else { i }
+}
+
+// The constants written in a term (`name@n`), as the regular expression of Vcgen.fs finds them.
+fn all_consts(s: string, i: nat, acc: set<string>) -> set<string>
+  requires i <= len(s)
+  decreases len(s) - i
+{
+  if i >= len(s) { acc }
+  else if const_end(s, i) > i { all_consts(s, const_end(s, i), add(acc, s[i..const_end(s, i)])) }
+  else if is_start(s[i]) { all_consts(s, ident_end(s, i + 1), acc) }
+  else { all_consts(s, i + 1, acc) }
+}
+
+// The constants bound by a quantifier: `((name@n ` .
+fn bound_consts(s: string, i: nat, acc: set<string>) -> set<string>
+  requires i <= len(s)
+  decreases len(s) - i
+{
+  if i + 2 >= len(s) { acc }
+  else if s[i] == '(' && s[i + 1] == '(' && const_end(s, i + 2) > i + 2 && const_end(s, i + 2) < len(s) && s[const_end(s, i + 2)] == ' ' {
+    bound_consts(s, const_end(s, i + 2) + 1, add(acc, s[i + 2..const_end(s, i + 2)]))
+  }
+  else { bound_consts(s, i + 1, acc) }
+}
+
+fn consts_in(s: string, i: nat, acc: set<string>) -> set<string> {
+  diff(all_consts(s, 0, acc), bound_consts(s, 0, set_of([])))
+}
+
+// The facts about constants no longer in use mislead the solver inside a loop: a fact about dead
+// constants only is kept when it leads, through dead constants, to a name still in use; the facts
+// about live constants only are all kept. Dropping facts is always sound.
+fn relevant_facts(live: set<string>, roots: set<string>, facts: seq<string>) -> seq<string> {
+  kept_only(facts, kept_facts(fact_consts(facts, 0), live, roots, facts, len(facts) + 1, set_of([])), 0)
+}
+
+fn fact_consts(facts: seq<string>, k: nat) -> seq<set<string>>
+  decreases len(facts) - k
+{
+  if k >= len(facts) { [] } else { [consts_in(facts[k], 0, set_of([]))] + fact_consts(facts, k + 1) }
+}
+
+fn kept_facts(cs: seq<set<string>>, live: set<string>, needed: set<string>, facts: seq<string>, fuel: nat, kept: set<string>) -> set<string>
+  decreases fuel
+{
+  if fuel == 0 { kept }
+  else {
+    match one_pass(cs, live, needed, facts, 0, kept, false) {
+      Pass(n2, k2, changed) => if changed { kept_facts(cs, live, n2, facts, fuel - 1, k2) } else { k2 },
+    }
+  }
+}
+
+struct Pass {
+  needed: set<string>,
+  kept: set<string>,
+  changed: bool,
+}
+
+fn one_pass(cs: seq<set<string>>, live: set<string>, needed: set<string>, facts: seq<string>, k: nat, kept: set<string>, changed: bool) -> Pass
+  decreases len(facts) - k
+{
+  if k >= len(facts) || k >= len(cs) { Pass(needed, kept, changed) }
+  else if !(facts[k] in kept) && (len(diff(cs[k], live)) == 0 || len(inter(cs[k], needed)) > 0) {
+    one_pass(cs, live, union(needed, diff(cs[k], live)), facts, k + 1, add(kept, facts[k]), true)
+  }
+  else { one_pass(cs, live, needed, facts, k + 1, kept, changed) }
+}
+
+fn kept_only(facts: seq<string>, kept: set<string>, k: nat) -> seq<string>
+  decreases len(facts) - k
+{
+  if k >= len(facts) { [] } else if facts[k] in kept { [facts[k]] + kept_only(facts, kept, k + 1) } else { kept_only(facts, kept, k + 1) }
+}
+
+// --- functions ---------------------------------------------------------------------------------
+
+fn limits(ms: nat) -> seq<string> {
+  ["(set-option :rlimit " + strings.int_to_string(ms * 4000) + ")",
+   "(set-option :timeout " + strings.int_to_string(if ms * 16 > 2147483647 { 2147483647 } else { ms * 16 }) + ")"]
+}
+
+// Under an impossible precondition everything is proved: the requires must be satisfiable. A
+// contradiction is found fast: this check gets a short time limit.
+fn requires_check(v: V, st: St, f: typed.TFn, timeout: nat) -> V {
+  if len(f.pre) == 0 { v }
+  else {
+    v with {
+      lines: v.lines + ["(push 1)"] + asserted(reversed(st.assume, 0), 0) + limits(if timeout < 1000 { timeout } else { 1000 })
+               + ["(check-sat)"] + limits(timeout) + ["(pop 1)"],
+      queries: v.queries + [Query("requires", "precondition is satisfiable", f.start, f.stop, f.name)],
+    }
+  }
+}
+
+// The obligations of a function: under its parameter types and its requires, those of its body
+// and its ensures.
+fn function(cx: Ctx, v: V, f: typed.TFn, timeout: nat) -> V {
+  match params_in(cx, said(v, ["(push 1)"]), f.params, 0, St(map_of([]), [], true, map_of([]))) {
+    Ps(v1, st1) =>
+      match assumed_all(cx with { current: option.Some(FnInfo(f, option.None, !(f.is_expr_fn && len(f.cycle) > 0))) }, v1, st1, f.pre, f.name, 0) {
+        VS(v2, st2) => function_body(cx, requires_check(v2, st2, f, timeout), st2, f),
+      },
+  }
+}
+
+fn function_body(cx: Ctx, v: V, st: St, f: typed.TFn) -> V {
+  match f.measure {
+    Some(d) =>
+      match eval(cx with { current: option.Some(FnInfo(f, option.None, !(f.is_expr_fn && len(f.cycle) > 0))) }, v, st, d, f.name) {
+        Ev(v1, st1, m) => said(body_of(cx with { current: option.Some(FnInfo(f, option.Some(m), !(f.is_expr_fn && len(f.cycle) > 0))) }, v1, st1, f), ["(pop 1)"]),
+      },
+    None => said(body_of(cx with { current: option.Some(FnInfo(f, option.None, !(f.is_expr_fn && len(f.cycle) > 0))) }, v, st, f), ["(pop 1)"]),
+  }
+}
+
+fn body_of(cx: Ctx, v: V, st: St, f: typed.TFn) -> V {
+  match f.body {
+    TExprBody(e) => match eval(cx, v, st, e, f.name) { Ev(v1, st1, term) => ensured(cx, v1, st1, f, term, e.start, e.stop) },
+    TStmtBody(items) => stmts(cx, v, st, items, 0, f).v,
+  }
+}
+
+fn functions(cx: Ctx, v: V, fs: seq<typed.TFn>, timeout: nat, k: nat) -> V
+  decreases len(fs) - k
+{
+  if k >= len(fs) { v } else { functions(cx, function(cx, v, fs[k], timeout), fs, timeout, k + 1) }
 }
