@@ -90,13 +90,18 @@ let rec private substStmt (env: Map<string, TypeExpr>) (s: Stmt) : Stmt =
 let private collectionOperations =
     set [ "map_of"; "set_of"; "put"; "remove"; "add"; "keys"; "union"; "inter"; "diff"; "subset"; "sorted"; "sorted_keys" ]
 
-type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeDecl list) =
+type private Checker(file: string, fileOf: string -> string, initialFns: Map<string, FnDecl>, types: TypeDecl list) =
     let errors = ResizeArray<Diagnostic>()
     /// Where to report a key type that is not ordered: the place that wrote the type.
     let mutable keySpan: Span = { Start = { Line = 1; Col = 1 }; End = { Line = 1; Col = 1 } }
+    /// The function or the type that wrote it: its module has the file of the span.
+    let mutable keyOwner = ""
     let mutable fns = initialFns
     /// The copies of generic functions still to check: each with the name of its generic.
     let pending = Queue<FnDecl * string>()
+    /// The generics each copy was made through, outermost first: a generic that calls itself with other type
+    /// arguments at each level (`wrap<T>` calls `twice<T>`, which calls `wrap<Opt<T>>`) would need copies without end.
+    let copiedThrough = Dictionary<string, string list>()
     let mutable declared = types |> List.map (fun t -> t.TypeName, t) |> Map.ofList
     let resolved = Dictionary<string, DataDecl>()
     let order = ResizeArray<DataDecl>()
@@ -139,26 +144,35 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
                 let span = match declared.TryFind d.DataName with Some x -> x.TypeSpan | None -> { Start = { Line = 1; Col = 1 }; End = { Line = 1; Col = 1 } }
                 let what = if d.IsStruct then "struct" else "enum"
                 let shown = if d.Origin <> d.DataName then d.Origin else d.DataName
-                c.Error(span, "", "the " + what + " '" + shown + "' has no value that ends: "
+                c.ErrorIn(span, d.DataName, "the " + what + " '" + shown + "' has no value that ends: "
                                   + (if d.IsStruct then "it holds itself in a field" else "each of its cases holds itself")
                                   + ". A type that holds itself needs a way out: a case without it (as 'Leaf' in 'enum Tree { Leaf, Node(Tree, int, Tree) }'), or a sequence of it, which can be empty")
 
     member _.NextCopy() = if pending.Count > 0 then Some(pending.Dequeue()) else None
 
     /// Which types the parameters stand for, from a type and what is there instead. A conflict
-    /// keeps the first: the call is then checked against it, and says what is wrong.
+    /// keeps the first: the call is then checked against it, and says what is wrong. A `nat` given
+    /// for a parameter stands for an `int` (a `nat` is one), except as an argument of a data type:
+    /// `Opt<nat>` and `Opt<int>` are two types, and a value of one is not a value of the other.
     member private c.Unify(pattern: TypeExpr, actual: Ty, names: string list, env: Map<string, TypeExpr>) : Map<string, TypeExpr> =
+        c.UnifyIn(pattern, actual, names, env, false)
+
+    member private c.UnifyIn(pattern: TypeExpr, actual: Ty, names: string list, env: Map<string, TypeExpr>, exact: bool) : Map<string, TypeExpr> =
         match pattern, actual with
         | _, TyError -> env
         | TNamed(n, []), _ when List.contains n names ->
-            if env.ContainsKey n then env
-            else env.Add(n, typeExprOf (match actual with TyNat -> TyInt | t -> t))
-        | TSeq p, TySeq a -> c.Unify(p, a, names, env)
-        | TMap(pk, pv), TyMap(k, v) -> c.Unify(pv, v, names, c.Unify(pk, k, names, env))
-        | TSet p, TySet a -> c.Unify(p, a, names, env)
-        | TTuple ps, TyTuple xs when ps.Length = xs.Length -> List.fold2 (fun e p x -> c.Unify(p, x, names, e)) env ps xs
+            // a parameter bound to int by a lone nat is bound again to nat by an exact place: `first(n, o)`
+            // with `n: nat` and `o: Opt<nat>` is `first<nat>` (the marker `~T` says the binding came from a nat)
+            if env.ContainsKey n then
+                if exact && actual = TyNat && env.ContainsKey("~" + n) then env.Remove("~" + n).Add(n, typeExprOf TyNat) else env
+            elif actual = TyNat && not exact then env.Add(n, typeExprOf TyInt).Add("~" + n, typeExprOf TyInt)
+            else env.Add(n, typeExprOf actual)
+        | TSeq p, TySeq a -> c.UnifyIn(p, a, names, env, exact)
+        | TMap(pk, pv), TyMap(k, v) -> c.UnifyIn(pv, v, names, c.UnifyIn(pk, k, names, env, exact), exact)
+        | TSet p, TySet a -> c.UnifyIn(p, a, names, env, exact)
+        | TTuple ps, TyTuple xs when ps.Length = xs.Length -> List.fold2 (fun e p x -> c.UnifyIn(p, x, names, e, exact)) env ps xs
         | TNamed(n, args), TyData d when d.Origin = n && args.Length = d.TypeArgs.Length ->
-            List.fold2 (fun e p x -> c.Unify(p, x, names, e)) env args d.TypeArgs
+            List.fold2 (fun e p x -> c.UnifyIn(p, x, names, e, true)) env args d.TypeArgs
         | _ -> env
 
     /// The types of these arguments, for an inference only: errors are reported when they are checked.
@@ -186,6 +200,12 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
                 match fns.TryFind name with
                 | Some copy -> Some copy
                 | None ->
+                    let through = (match copiedThrough.TryGetValue ctx.FnName with | true, t -> t | _ -> []) @ [ f.Name ]
+                    if (through |> List.filter (fun g -> g = f.Name) |> List.length) > 8 then
+                        c.Error(e.Span, ctx.FnName, "the function '" + f.Name + "' calls itself with other type arguments at each level, so it would need copies without end: a generic function calls itself with the same type arguments ('" + f.Name + "<" + String.Join(", ", f.TypeParams) + ">')")
+                        None
+                    else
+                    copiedThrough.[name] <- through
                     let copy =
                         { f with
                             Name = name
@@ -239,17 +259,21 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
     member c.Ty(t: TypeExpr) : Ty = c.TyWithin(t, [])
 
     /// Where the types written next are reported if their keys are not ordered.
-    member _.KeyAt(span: Span) = keySpan <- span
-
-    member c.CheckKeyAt(t: Ty, span: Span) =
-        let saved = keySpan
+    member _.KeyAt(span: Span, owner: string) =
         keySpan <- span
+        keyOwner <- owner
+
+    member c.CheckKeyAt(t: Ty, span: Span, owner: string) =
+        let saved, savedOwner = keySpan, keyOwner
+        keySpan <- span
+        keyOwner <- owner
         c.CheckKey t
         keySpan <- saved
+        keyOwner <- savedOwner
 
     member c.CheckKey(t: Ty) =
         if not (isKeyType t) then
-            c.Error(keySpan, "", "the keys of a map, and the elements of a set, must be of an ordered type (int, nat, i32, i64, char, bool or string, or a tuple, a struct or an enum of those); '" + tyText t + "' is not one")
+            c.ErrorIn(keySpan, keyOwner, "the keys of a map, and the elements of a set, must be of an ordered type (int, nat, i32, i64, char, bool or string, or a tuple, a struct or an enum of those); '" + tyText t + "' is not one")
 
     member private c.TyWithin(t: TypeExpr, within: string list) : Ty =
         match t with
@@ -268,10 +292,10 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
             // a generic type that holds itself with other types (`Deep<seq<T>>` in `Deep<T>`) would need copies without end
             let copies = within |> List.filter (fun w -> w = "generic " + n) |> List.length
             if copies > 8 then
-                c.Error(d.TypeSpan, "", "the type '" + n + "' holds itself with other type arguments at each level, so it would need copies without end: a generic type holds itself with the same type arguments ('" + n + "<" + String.Join(", ", d.Generics) + ">')")
+                c.ErrorIn(d.TypeSpan, n, "the type '" + n + "' holds itself with other type arguments at each level, so it would need copies without end: a generic type holds itself with the same type arguments ('" + n + "<" + String.Join(", ", d.Generics) + ">')")
                 TyError
             elif args.Length <> d.Generics.Length then
-                c.Error(d.TypeSpan, "", "'" + n + "' takes " + string d.Generics.Length + " type(s), " + string args.Length + " given")
+                c.ErrorIn(d.TypeSpan, n, "'" + n + "' takes " + string d.Generics.Length + " type(s), " + string args.Length + " given")
                 TyError
             else
                 let tys = args |> List.map (fun a -> c.TyWithin(a, within))
@@ -298,10 +322,11 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
                     let near = known |> List.tryFind (fun k -> String.Equals(k, n, StringComparison.OrdinalIgnoreCase))
                     let hint = match near with Some k -> ": did you mean '" + k + "'?" | None -> ""
                     // where the type is written: the parameter, the `let` or the function that is being read
-                    c.Error(keySpan, "", "unknown type '" + n + "'" + hint)
+                    c.ErrorIn(keySpan, keyOwner, "unknown type '" + n + "'" + hint)
                     TyError
                 | Some d ->
                     keySpan <- d.TypeSpan
+                    keyOwner <- n
                     let origin, tys = match origins.TryGetValue n with | true, x -> x | _ -> n, []
                     // known by name first: a field that names the type again finds it
                     let data = { DataName = n; Origin = origin; TypeArgs = tys; IsStruct = d.IsStruct; DataCases = [] }
@@ -323,6 +348,12 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
                 List.map2 (fun (a: Expr) (name: string, t: Ty) ->
                     c.Coerce(c.Expr(a, ctx, Some t), t, ctx.FnName, "the field '" + name + "' of '" + case.CaseName + "'")) args case.Fields
             { Kind = ECons(k, parts); Ty = TyData data; Span = e.Span }
+
+    /// An error about a type, with no function: in the file of the module of `owner`.
+    member _.ErrorIn(span: Span, owner: string, message: string) =
+        errors.Add
+            { File = fileOf owner; Span = span; Kind = "type"; Status = "error"; Severity = Error
+              Fn = None; Property = None; Counterexample = []; Reason = None; Evidence = None; Message = message }
 
     member _.Error(span: Span, fn: string, message: string) =
         errors.Add
@@ -642,10 +673,10 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
              | _ -> c.Error(a.Span, ctx.FnName, name + "() takes a list written in place, as in " + name + (if name = "map_of" then "([(1, 2), (3, 4)])" else "([1, 2, 3])") + ": build a bigger " + (if name = "map_of" then "map" else "set") + " with " + (if name = "map_of" then "put" else "add") + ", for instance in a loop"))
             match name, ta.Ty with
             | "map_of", TySeq(TyTuple [ k; v ]) ->
-                c.CheckKeyAt(k, e.Span)
+                c.CheckKeyAt(k, e.Span, ctx.FnName)
                 mk (ECol(MapOf, [ ta ])) (TyMap(k, v))
             | "set_of", TySeq t ->
-                c.CheckKeyAt(t, e.Span)
+                c.CheckKeyAt(t, e.Span, ctx.FnName)
                 mk (ECol(SetOf, [ ta ])) (TySet t)
             | _, TyError -> fail ()
             | _, t ->
@@ -925,7 +956,7 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
             let mk k : TStmt list = [ { Kind = k; Span = s.Span } ]
             match s.Kind with
             | Let(isMut, name, ty, value) ->
-                let declared = ty |> Option.map (fun t -> c.KeyAt s.Span; c.Ty t)
+                let declared = ty |> Option.map (fun t -> c.KeyAt(s.Span, f.Name); c.Ty t)
                 let tv = c.Expr(value, code, declared)
                 let vty, tv =
                     match declared with
@@ -1073,13 +1104,13 @@ type private Checker(file: string, initialFns: Map<string, FnDecl>, types: TypeD
 
     member c.Function(f: FnDecl, cycle: int option) : TFn =
         let recursive = cycle.IsSome
-        c.KeyAt f.Span
+        c.KeyAt(f.Span, f.Name)
         let ret = c.Ty f.Ret
         lemmaCalls <- 0
         c.Push()
         let ps =
             f.Params |> List.map (fun p ->
-                c.KeyAt p.Span
+                c.KeyAt(p.Span, f.Name)
                 let t = c.Ty p.Type
                 c.Declare(p.Name, { Ty = t; IsMutable = false; What = "parameter" }, p.Span, f.Name)
                 { Name = p.Name; Ty = t; Span = p.Span })
@@ -1214,7 +1245,15 @@ let private recursiveFns (fns: FnDecl list) : Map<string, int> =
     result
 
 /// Check a parsed program. Returns the typed program and every type error found.
-let check (file: string) (program: Program) : TProgram * Diagnostic list =
+let rec check (file: string) (program: Program) : TProgram * Diagnostic list = checkModules file Map.empty program
+
+/// Check a flattened program (see Modules.fs): an error about a type of module `m`, with no function,
+/// goes in the file of `m`.
+and checkModules (file: string) (files: Map<string, string>) (program: Program) : TProgram * Diagnostic list =
+    let fileOf (owner: string) =
+        match Modules.split owner with
+        | Some m, _ when files.ContainsKey m -> files.[m]
+        | _ -> file
     let dups = ResizeArray<Diagnostic>()
     let mutable fns = Map.empty
     for f in program.Fns do
@@ -1229,21 +1268,28 @@ let check (file: string) (program: Program) : TProgram * Diagnostic list =
         else
             fns <- fns.Add(f.Name, f)
     let recursive = recursiveFns program.Fns
-    let checker = Checker(file, fns, program.Types)
+    let checker = Checker(file, fileOf, fns, program.Types)
     // a name means one thing: the two cases of two enums, or a case and a function, would need a qualifier
     let names = Dictionary<string, string>()
+    let typeNames = HashSet<string>()
     for t in program.Types do
         let what = if t.IsStruct then "struct" else "enum"
+        // two types of one name: the second would replace the first, without a word
+        if not (typeNames.Add t.TypeName) then
+            dups.Add
+                { File = fileOf t.TypeName; Span = t.TypeSpan; Kind = "type"; Status = "error"; Severity = Error; Fn = None
+                  Property = None; Counterexample = []; Reason = None; Evidence = None; Message = "a type named '" + t.TypeName + "' is already defined" }
+        else
         for name, fields in t.TypeCases do
             if names.ContainsKey name || fns.ContainsKey name then
                 dups.Add
-                    { File = file; Span = t.TypeSpan; Kind = "type"; Status = "error"; Severity = Error; Fn = None
+                    { File = fileOf t.TypeName; Span = t.TypeSpan; Kind = "type"; Status = "error"; Severity = Error; Fn = None
                       Property = None; Counterexample = []; Reason = None; Evidence = None
                       Message = "'" + name + "' of this " + what + " is already the name of " + (match names.TryGetValue name with | true, w -> w | _ -> "a function") }
             names.[name] <- "a case or a struct"
             if (fields |> List.map fst |> List.distinct).Length <> fields.Length then
                 dups.Add
-                    { File = file; Span = t.TypeSpan; Kind = "type"; Status = "error"; Severity = Error; Fn = None
+                    { File = fileOf t.TypeName; Span = t.TypeSpan; Kind = "type"; Status = "error"; Severity = Error; Fn = None
                       Property = None; Counterexample = []; Reason = None; Evidence = None; Message = "'" + name + "' has two fields of the same name" }
     for t in program.Types do
         if t.Generics.IsEmpty then checker.Ty(TNamed(t.TypeName, [])) |> ignore

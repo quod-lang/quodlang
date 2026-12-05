@@ -197,3 +197,22 @@ let ``an unknown type is reported where it is written, with the spelling of a ty
     Assert.Equal("unknown type 'Int': did you mean 'int'?", d.Message)
     Assert.Equal(1, d.Span.Start.Line)
     Assert.Equal(15, d.Span.Start.Col)
+
+[<Fact>]
+let ``a generic takes a data type of nat as it is`` () =
+    let opt = "enum Opt<T> { No, Yes(T) }\n"
+    assertOk (opt + "fn is_yes<T>(o: Opt<T>) -> bool { match o { Yes(_) => true, No => false } }\nfn f(a: Opt<nat>) -> bool { is_yes(a) }")
+    assertOk (opt + "fn value_or<T>(o: Opt<T>, d: T) -> T { match o { Yes(v) => v, No => d } }\nfn f(a: Opt<nat>) -> nat { value_or(a, 0) }")
+    // a lone nat first: the data type of nat after it says what T is
+    assertOk (opt + "fn first<T>(x: T, o: Opt<T>) -> T { x }\nfn f(n: nat, o: Opt<nat>) -> nat { first(n, o) }")
+    // an int first: T is int, and an Opt<nat> is not an Opt<int>
+    assertError "has type Opt__nat, but Opt__int is expected" (opt + "fn first<T>(x: T, o: Opt<T>) -> T { x }\nfn f(i: int, o: Opt<nat>) -> int { first(i, o) }")
+
+[<Fact>]
+let ``a generic function that calls itself with other types at each level is refused`` () =
+    let src = "enum Opt<T> { No, Yes(T) }\nfn deep<T>(x: T, n: nat) -> nat\n  decreases n\n{ if n == 0 { 0 } else { deep(Yes(x), n - 1) } }\nfn f(x: int) -> nat { deep(x, 3) }"
+    assertError "the function 'deep' calls itself with other type arguments at each level" src
+
+[<Fact>]
+let ``two types of one name are refused`` () =
+    assertError "a type named 'E' is already defined" "enum E { A, B }\nenum E { C }\nfn f(e: E) -> int { 0 }"

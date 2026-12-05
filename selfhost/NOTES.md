@@ -136,8 +136,8 @@ gave the same output on:
 
 Together these inputs reach every message of `Typecheck.fs` and `Modules.fs`.
 
-One difference is left on purpose: an error in a type of an imported module, with no function,
-is reported by the compiler in the program's file, with the line of the module (see 4 below).
+Before 0.15.2, one difference was left on purpose: an error in a type of an imported module was
+reported by the compiler in the program's file (see 4 below). Both now put it in the module's file.
 The Python takes 3 s to check the 70 files.
 
 The state of the checker is a value. The compiler keeps it in mutable fields: the errors, the
@@ -145,20 +145,24 @@ scopes, the counters that name locals, the copies of generics still to check. He
 takes a `St` and gives it back with what it built. A `match` on the pair names both parts, as a
 `let` would.
 
-### What it showed about the compiler
+### What it showed about the compiler (all four fixed in 0.15.2)
 
-1. **A generic used with `Opt<nat>` is refused.** With `fn is_yes<T>(o: Opt<T>) -> bool`,
-   `is_yes(a)` for `a: Opt<nat>` gives "argument 'o' has type Opt__nat, but Opt__int is
+1. **A generic used with `Opt<nat>` was refused.** With `fn is_yes<T>(o: Opt<T>) -> bool`,
+   `is_yes(a)` for `a: Opt<nat>` gave "argument 'o' has type Opt__nat, but Opt__int is
    expected". The type argument is inferred as `int`, since `nat` becomes `int` when two types
    are joined. A `nat` alone is accepted where an `int` is expected; a type that holds one is not.
-2. **Polymorphic recursion makes `quod check` run forever.** A generic function that calls
+   Now a `nat` stays a `nat` inside the arguments of a data type.
+2. **Polymorphic recursion made `quod check` run forever.** A generic function that calls
    itself through another one with a larger type argument needs a new copy at each level. The
    compiler stops at 8 levels for types, but not for functions; it ran out of memory (25 GB) on
-   one such program. The Quod version runs long too, but ends: its queue of copies has a fuel.
-3. **Two types of the same name are accepted.** The last one wins, without an error.
-4. **An error in a type of an imported module is put in the wrong file.** Such an error has no
-   function, so `Modules.inFile` keeps the program's file, while the span is that of the module.
-   The message then points at a line of the program that has nothing to do with it.
+   one such program. Both checkers now stop at 8 levels for functions too.
+3. **Two types of the same name were accepted.** The last one won, without an error. They are now
+   refused.
+4. **An error in a type of an imported module was put in the wrong file.** Such an error has no
+   function, so `Modules.inFile` kept the program's file, while the span is that of the module.
+   The message then pointed at a line of the program that has nothing to do with it. The checker
+   now keeps, with the place where a type is written, the function or the type that wrote it, and
+   reports the error in the file of its module.
 
 ### What it showed about the language and the solver
 

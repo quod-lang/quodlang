@@ -62,7 +62,7 @@ let check (file: string) (src: string) (s: Settings) : Outcome =
         let settle (ds: Diagnostic list) = match lockPath with Some l -> Seal.annotate sealedFns (Seal.settle l file proposals ds) | None -> ds
         let withoutLemmas (t: Typed.TProgram) = if lemmas.IsEmpty then t else { t with Fns = t.Fns |> List.filter (fun f -> not (lemmaNames.Contains f.Name)) }
         let inFiles = settle >> List.map (Modules.inFile loaded.Files)
-        let typed, typeErrors = Typecheck.check file loaded.Program
+        let typed, typeErrors = Typecheck.checkModules file loaded.Files loaded.Program
         let refused = if typeErrors.IsEmpty then ContractStyle.beforeProofs file typed @ Capabilities.check file typed else []
         // nothing was proved: no proposal is said to be
         let notProved = inFiles >> List.filter (fun d -> d.Status <> "sealed-proposal")

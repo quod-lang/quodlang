@@ -671,3 +671,15 @@ let ``the maps library is proved with the program and runs`` () =
                 p.WaitForExit()
                 Assert.Equal("[('a', 2), ('b', 1)]\n22\n10\n-1", out)
         | other -> failwithf "%A" other)
+
+[<Fact>]
+let ``an error in a type of an imported module is reported in its file`` () =
+    rejectedWith "'lib.Box' takes 1 type(s), 2 given" "lib.quod"
+        [ "lib", "enum Box<T> { Empty, Full(T) }\nstruct Pair { b: Box<int, int> }\n"
+          "main", "import lib\n\nfn f(p: lib.Pair) -> int {\n  0\n}\n" ]
+    rejectedWith "a type named 'lib.E' is already defined" "lib.quod"
+        [ "lib", "enum E { A }\nenum E { B }\n"
+          "main", "import lib\n\nfn f() -> int {\n  0\n}\n" ]
+    rejectedWith "unknown type 'Nope'" "lib.quod"
+        [ "lib", "fn g(x: Nope) -> int {\n  0\n}\n"
+          "main", "import lib\n\nfn f() -> int {\n  0\n}\n" ]

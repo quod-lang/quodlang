@@ -393,7 +393,7 @@ let private run (args: JsonElement) : ToolResult =
             match Modules.load file src with
             | Result.Error ds -> failTool ("the program does not parse or import:\n" + reportText ds)
             | Ok loaded ->
-            match Typecheck.check file loaded.Program with
+            match Typecheck.checkModules file loaded.Files loaded.Program with
             | t, [] -> t
             | _, errs -> failTool ("the program does not type-check:\n" + reportText (errs |> List.map (Modules.inFile loaded.Files)))
         with QuodError d -> failTool ("the program does not parse:\n" + reportText (Parser.syntaxDiagnostics file src d))

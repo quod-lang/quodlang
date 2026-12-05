@@ -151,6 +151,8 @@ struct Diag {
   stop: nat,
   fn_name: string,
   message: string,
+  // the function or the type the error is about: the module of its name has the file of the span
+  owner: string,
 }
 
 // The structs and enums, each after those it holds, and the functions.

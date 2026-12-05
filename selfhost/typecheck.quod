@@ -34,6 +34,8 @@ struct St {
   // where an error about a type is reported: the place that wrote the type
   key_start: nat,
   key_stop: nat,
+  // the function or the type that wrote it: its module has the file of the span
+  key_owner: string,
   // the innermost scope last
   scopes: seq<map<string, Binding>>,
   // the values matched by `match` statements, each in a local of its own (`match__1`)
@@ -56,6 +58,9 @@ struct Glob {
   // its proof obligations too large for the solver, see NOTES)
   copies: set<string>,
   pending: seq<Pending>,
+  // the generics each copy was made through, outermost first: a generic that calls itself with other
+  // type arguments at each level would need copies without end
+  through: map<string, seq<string>>,
 }
 
 struct Inst {
@@ -100,19 +105,24 @@ struct RT {
 }
 
 fn err(st: St, start: nat, stop: nat, fn_name: string, message: string) -> St {
-  St(st.errs + [typed.Diag(start, stop, fn_name, message)], st.key_start, st.key_stop, st.scopes, st.temps, st.lemmas, st.g)
+  St(st.errs + [typed.Diag(start, stop, fn_name, message, fn_name)], st.key_start, st.key_stop, st.key_owner, st.scopes, st.temps, st.lemmas, st.g)
 }
 
 fn err_at(st: St, e: typed.TExpr, ctx: Ctx, message: string) -> St {
   err(st, e.start, e.stop, ctx.fn_name, message)
 }
 
-fn with_key(st: St, start: nat, stop: nat) -> St {
-  St(st.errs, start, stop, st.scopes, st.temps, st.lemmas, st.g)
+fn with_key(st: St, start: nat, stop: nat, owner: string) -> St {
+  St(st.errs, start, stop, owner, st.scopes, st.temps, st.lemmas, st.g)
+}
+
+// An error about a type, with no function: in the file of the module of `owner`.
+fn err_in(st: St, start: nat, stop: nat, owner: string, message: string) -> St {
+  St(st.errs + [typed.Diag(start, stop, "", message, owner)], st.key_start, st.key_stop, st.key_owner, st.scopes, st.temps, st.lemmas, st.g)
 }
 
 fn with_scopes(st: St, scopes: seq<map<string, Binding>>) -> St {
-  St(st.errs, st.key_start, st.key_stop, scopes, st.temps, st.lemmas, st.g)
+  St(st.errs, st.key_start, st.key_stop, st.key_owner, scopes, st.temps, st.lemmas, st.g)
 }
 
 fn retyped(e: typed.TExpr, t: typed.Ty) -> typed.TExpr {
@@ -575,11 +585,11 @@ fn bind(st: St, name: string, b: Binding) -> St {
 // The state while types are resolved: the data types known so far (a type being resolved is
 // already there, without its cases), and their order, each after those it holds.
 fn with_g(st: St, g: Glob) -> St {
-  St(st.errs, st.key_start, st.key_stop, st.scopes, st.temps, st.lemmas, g)
+  St(st.errs, st.key_start, st.key_stop, st.key_owner, st.scopes, st.temps, st.lemmas, g)
 }
 
 fn with_data(st: St, data: map<string, typed.Data>, order: seq<string>) -> St {
-  with_g(st, Glob(data, order, st.g.decls, st.g.origins, st.g.copies, st.g.pending))
+  with_g(st, Glob(data, order, st.g.decls, st.g.origins, st.g.copies, st.g.pending, st.g.through))
 }
 
 fn lower_code(c: char) -> nat {
@@ -638,7 +648,7 @@ fn near_basic(n: string) -> string {
 }
 
 fn unknown_type(st: St, n: string) -> St {
-  err(st, st.key_start, st.key_stop, "", "unknown type '" + n + "'"
+  err_in(st, st.key_start, st.key_stop, st.key_owner, "unknown type '" + n + "'"
       + (if near_basic(n) != "" { ": did you mean '" + near_basic(n) + "'?" }
          else if near_type(st.g.decls, n, 0) != "" { ": did you mean '" + near_type(st.g.decls, n, 0) + "'?" }
          else { "" }))
@@ -647,7 +657,7 @@ fn unknown_type(st: St, n: string) -> St {
 fn check_key(st: St, t: typed.Ty) -> St {
   if key_type(st.g.data, t) { st }
   else {
-    err(st, st.key_start, st.key_stop, "",
+    err_in(st, st.key_start, st.key_stop, st.key_owner,
       "the keys of a map, and the elements of a set, must be of an ordered type (int, nat, i32, i64, char, bool or string, or a tuple, a struct or an enum of those); '"
       + ty_text(t) + "' is not one")
   }
@@ -753,24 +763,33 @@ fn subst_parts(env: map<string, tree.Ty>, t: tree.Ty, k: nat) -> seq<tree.Ty>
 // Which types the parameters stand for, from a type and what is there instead. A conflict keeps
 // the first: the call is then checked against it, and says what is wrong. A `nat` stands for an
 // `int` (see NOTES: `is_some` of an `Option<nat>` is refused for it).
-fn unify(data: map<string, typed.Data>, pattern: tree.Ty, actual: typed.Ty, names: seq<string>, env: map<string, tree.Ty>) -> map<string, tree.Ty>
+// A `nat` given for a parameter stands for an `int`, except as an argument of a data type, where it is
+// exact (`Opt<nat>` is not `Opt<int>`); an exact `nat` replaces an `int` that came from a lone `nat`
+// (marked `~T`).
+fn unify(data: map<string, typed.Data>, pattern: tree.Ty, actual: typed.Ty, names: seq<string>, env: map<string, tree.Ty>, exact: bool) -> map<string, tree.Ty>
   decreases pattern
 {
   if actual == typed.TError { env }
   else {
     match pattern {
       TyNamed(n, args) =>
-        if len(args) == 0 && has_name(names, n, 0) {
-          if n in env { env } else { put(env, n, syntax_of(if actual == typed.TNat { typed.TInt } else { actual })) }
-        }
+        if len(args) == 0 && has_name(names, n, 0) { bind_param(env, n, actual, exact) }
         else { unify_named(data, pattern, actual, names, env) },
-      TySeq(p) => match actual { TSeq(a) => unify(data, p, a, names, env), _ => env },
-      TySet(p) => match actual { TSet(a) => unify(data, p, a, names, env), _ => env },
-      TyMap(pk, pv) => match actual { TMap(k, v) => unify(data, pv, v, names, unify(data, pk, k, names, env)), _ => env },
-      TyTuple(ps) => match actual { TTuple(xs) => if len(ps) == len(xs) { unify_parts(data, pattern, xs, names, env, 0) } else { env }, _ => env },
+      TySeq(p) => match actual { TSeq(a) => unify(data, p, a, names, env, exact), _ => env },
+      TySet(p) => match actual { TSet(a) => unify(data, p, a, names, env, exact), _ => env },
+      TyMap(pk, pv) => match actual { TMap(k, v) => unify(data, pv, v, names, unify(data, pk, k, names, env, exact), exact), _ => env },
+      TyTuple(ps) => match actual { TTuple(xs) => if len(ps) == len(xs) { unify_parts(data, pattern, xs, names, env, 0, exact) } else { env }, _ => env },
       _ => env,
     }
   }
+}
+
+fn bind_param(env: map<string, tree.Ty>, n: string, actual: typed.Ty, exact: bool) -> map<string, tree.Ty> {
+  if n in env {
+    if exact && actual == typed.TNat && ("~" + n) in env { put(remove(env, "~" + n), n, tree.TyNat) } else { env }
+  }
+  else if actual == typed.TNat && !exact { put(put(env, n, tree.TyInt), "~" + n, tree.TyInt) }
+  else { put(env, n, syntax_of(actual)) }
 }
 
 // `Option<T>` against a copy of `Option`: its type arguments, one by one.
@@ -780,19 +799,19 @@ fn unify_named(data: map<string, typed.Data>, pattern: tree.Ty, actual: typed.Ty
   match pattern {
     TyNamed(n, args) =>
       match actual {
-        TData(d) => if d in data && data[d].origin == n && len(args) == len(data[d].args) { unify_parts(data, pattern, data[d].args, names, env, 0) } else { env },
+        TData(d) => if d in data && data[d].origin == n && len(args) == len(data[d].args) { unify_parts(data, pattern, data[d].args, names, env, 0, true) } else { env },
         _ => env,
       },
     _ => env,
   }
 }
 
-fn unify_parts(data: map<string, typed.Data>, pattern: tree.Ty, xs: seq<typed.Ty>, names: seq<string>, env: map<string, tree.Ty>, k: nat) -> map<string, tree.Ty>
+fn unify_parts(data: map<string, typed.Data>, pattern: tree.Ty, xs: seq<typed.Ty>, names: seq<string>, env: map<string, tree.Ty>, k: nat, exact: bool) -> map<string, tree.Ty>
   decreases pattern, 0, tree_arity(pattern) - k
 {
   match pattern {
-    TyTuple(ps) => if k >= len(ps) || k >= len(xs) { env } else { unify_parts(data, pattern, xs, names, unify(data, ps[k], xs[k], names, env), k + 1) },
-    TyNamed(_, ps) => if k >= len(ps) || k >= len(xs) { env } else { unify_parts(data, pattern, xs, names, unify(data, ps[k], xs[k], names, env), k + 1) },
+    TyTuple(ps) => if k >= len(ps) || k >= len(xs) { env } else { unify_parts(data, pattern, xs, names, unify(data, ps[k], xs[k], names, env, exact), k + 1, exact) },
+    TyNamed(_, ps) => if k >= len(ps) || k >= len(xs) { env } else { unify_parts(data, pattern, xs, names, unify(data, ps[k], xs[k], names, env, exact), k + 1, exact) },
     _ => env,
   }
 }
@@ -884,12 +903,12 @@ fn rty_generic(st: St, t: tree.Ty, within: seq<string>, fuel: nat) -> RT
     TyNamed(n, args) =>
       if decl_index(st.g.decls, n, 0) >= len(st.g.decls) { RT(typed.TError, st) }
       else if count_of(within, n, 0) > 8 {
-        RT(typed.TError, err(st, st.g.decls[decl_index(st.g.decls, n, 0)].start, st.g.decls[decl_index(st.g.decls, n, 0)].stop, "",
+        RT(typed.TError, err_in(st, st.g.decls[decl_index(st.g.decls, n, 0)].start, st.g.decls[decl_index(st.g.decls, n, 0)].stop, n,
           "the type '" + n + "' holds itself with other type arguments at each level, so it would need copies without end: a generic type holds itself with the same type arguments ('"
           + n + "<" + generics_text(st.g.decls[decl_index(st.g.decls, n, 0)].generics, 0) + ">')"))
       }
       else if len(args) != len(st.g.decls[decl_index(st.g.decls, n, 0)].generics) {
-        RT(typed.TError, err(st, st.g.decls[decl_index(st.g.decls, n, 0)].start, st.g.decls[decl_index(st.g.decls, n, 0)].stop, "",
+        RT(typed.TError, err_in(st, st.g.decls[decl_index(st.g.decls, n, 0)].start, st.g.decls[decl_index(st.g.decls, n, 0)].stop, n,
           "'" + n + "' takes " + strings.int_to_string(len(st.g.decls[decl_index(st.g.decls, n, 0)].generics)) + " type(s), " + strings.int_to_string(len(args)) + " given"))
       }
       else {
@@ -921,7 +940,7 @@ fn declare_copy(st: St, d: tree.TypeDecl, name: string, tys: seq<typed.Ty>) -> S
   else {
     with_g(st, Glob(st.g.data, st.g.order,
                     st.g.decls + [tree.TypeDecl(name, [], d.is_struct, subst_cases(type_env(d.generics, tys, 0), d.cases, 0), d.start, d.stop)],
-                    put(st.g.origins, name, Inst(d.name, tys)), st.g.copies, st.g.pending))
+                    put(st.g.origins, name, Inst(d.name, tys)), st.g.copies, st.g.pending, st.g.through))
   }
 }
 
@@ -950,7 +969,7 @@ fn rty_named(st: St, n: string, within: seq<string>, fuel: nat) -> RT
   else if decl_index(st.g.decls, n, 0) >= len(st.g.decls) { RT(typed.TError, unknown_type(st, n)) }
   else if fuel == 0 { RT(typed.TData(n), st) }
   else {
-    rty_decl(with_data(with_key(st, st.g.decls[decl_index(st.g.decls, n, 0)].start, st.g.decls[decl_index(st.g.decls, n, 0)].stop),
+    rty_decl(with_data(with_key(st, st.g.decls[decl_index(st.g.decls, n, 0)].start, st.g.decls[decl_index(st.g.decls, n, 0)].stop, n),
                        put(st.g.data, n, new_data(st, st.g.decls[decl_index(st.g.decls, n, 0)], []) ), st.g.order),
              st.g.decls[decl_index(st.g.decls, n, 0)], within, fuel - 1)
   }
@@ -1680,10 +1699,10 @@ fn of_hint(name: string, expected: option.Option<typed.Ty>) -> option.Option<typ
   }
 }
 
-fn key_at(env: Env, st: St, t: typed.Ty, e: tree.Expr) -> St {
+fn key_at(env: Env, st: St, t: typed.Ty, e: tree.Expr, owner: string) -> St {
   if key_type(st.g.data, t) { st }
   else {
-    err(st, e.start, e.stop, "",
+    err_in(st, e.start, e.stop, owner,
         "the keys of a map, and the elements of a set, must be of an ordered type (int, nat, i32, i64, char, bool or string, or a tuple, a struct or an enum of those); '"
         + ty_text(t) + "' is not one")
   }
@@ -1725,11 +1744,11 @@ fn of_written(st: St, ctx: Ctx, name: string, ta: typed.TExpr, a: tree.Expr) -> 
 fn of_result(env: Env, st: St, ctx: Ctx, e: tree.Expr, name: string, ta: typed.TExpr, a: tree.Expr) -> R {
   match ta.ty {
     TSeq(x) =>
-      if name == "set_of" { R(mk(e, typed.KCol("SetOf", [ta]), typed.TSet(x)), key_at(env, st, x, e)) }
+      if name == "set_of" { R(mk(e, typed.KCol("SetOf", [ta]), typed.TSet(x)), key_at(env, st, x, e, ctx.fn_name)) }
       else {
         match x {
           TTuple(kv) =>
-            if len(kv) == 2 { R(mk(e, typed.KCol("MapOf", [ta]), typed.TMap(kv[0], kv[1])), key_at(env, st, kv[0], e)) }
+            if len(kv) == 2 { R(mk(e, typed.KCol("MapOf", [ta]), typed.TMap(kv[0], kv[1])), key_at(env, st, kv[0], e, ctx.fn_name)) }
             else { R(fail(e), errs(st, a, ctx, "map_of() takes a sequence of (key, value) pairs, this is a " + ty_text(ta.ty))) },
           _ => R(fail(e), errs(st, a, ctx, "map_of() takes a sequence of (key, value) pairs, this is a " + ty_text(ta.ty))),
         }
@@ -1958,7 +1977,7 @@ fn args_from(env: Env, st: St, ctx: Ctx, e: tree.Expr, f: tree.FnDecl, i: nat, a
 fn hint_collection(st: St, before: nat, name: string) -> St {
   if !is_collection_op(name) || len(st.errs) <= before { st }
   else {
-    St(st.errs[..before] + hinted(st.errs, before, name), st.key_start, st.key_stop, st.scopes, st.temps, st.lemmas, st.g)
+    St(st.errs[..before] + hinted(st.errs, before, name), st.key_start, st.key_stop, st.key_owner, st.scopes, st.temps, st.lemmas, st.g)
   }
 }
 
@@ -1967,7 +1986,7 @@ fn hinted(ds: seq<typed.Diag>, k: nat, name: string) -> seq<typed.Diag>
 {
   if k >= len(ds) { [] }
   else {
-    [typed.Diag(ds[k].start, ds[k].stop, ds[k].fn_name, ds[k].message + " ('" + name + "' is also an operation on maps and sets; the function of this name in your program hides it, so rename the function to use the operation)")]
+    [typed.Diag(ds[k].start, ds[k].stop, ds[k].fn_name, ds[k].message + " ('" + name + "' is also an operation on maps and sets; the function of this name in your program hides it, so rename the function to use the operation)", ds[k].owner)]
     + hinted(ds, k + 1, name)
   }
 }
@@ -2418,7 +2437,7 @@ fn check_let(env: Env, st: St, f: FnInfo, s: tree.Stmt) -> RB {
     SLet(m, name, t, v) =>
       match t {
         Some(tt) =>
-          match env_ty(env, with_key(st, s.start, s.stop), tt) {
+          match env_ty(env, with_key(st, s.start, s.stop, f.name), tt) {
             RT(dt, st1) =>
               match check_expr(env, st1, code_ctx(f.name), v, option.Some(dt)) {
                 R(tv0, st2) =>
@@ -2505,7 +2524,7 @@ fn loop_measure(env: Env, st: St, f: FnInfo, s: tree.Stmt, dec: option.Option<tr
 }
 
 fn bump_lemmas(st: St) -> St {
-  St(st.errs, st.key_start, st.key_stop, st.scopes, st.temps, st.lemmas + 1, st.g)
+  St(st.errs, st.key_start, st.key_stop, st.key_owner, st.scopes, st.temps, st.lemmas + 1, st.g)
 }
 
 // `name(args);`: a lemma call, a proof step.
@@ -2555,7 +2574,7 @@ struct RP {
 }
 
 fn bump_temps(st: St) -> St {
-  St(st.errs, st.key_start, st.key_stop, st.scopes, st.temps + 1, st.lemmas, st.g)
+  St(st.errs, st.key_start, st.key_stop, st.key_owner, st.scopes, st.temps + 1, st.lemmas, st.g)
 }
 
 fn is_var(e: typed.TExpr) -> bool {
@@ -2745,7 +2764,7 @@ fn check_params(env: Env, st: St, f: tree.FnDecl, k: nat, acc: seq<typed.TParam>
 {
   if k == len(f.params) { RPs(acc, st) }
   else {
-    match env_ty(env, with_key(st, f.params[k].start, f.params[k].stop), f.params[k].ty) {
+    match env_ty(env, with_key(st, f.params[k].start, f.params[k].stop, f.name), f.params[k].ty) {
       RT(t, st1) =>
         check_params(env, declare(st1, f.params[k].name, Binding(t, false, "parameter"), f.params[k].start, f.params[k].stop, f.name), f,
                      k + 1, acc + [typed.TParam(f.params[k].name, t, f.params[k].start, f.params[k].stop)]),
@@ -2771,12 +2790,12 @@ fn result_of(f: tree.FnDecl, ret: typed.Ty) -> option.Option<typed.Ty> {
 }
 
 fn with_lemmas(st: St, n: nat) -> St {
-  St(st.errs, st.key_start, st.key_stop, st.scopes, st.temps, n, st.g)
+  St(st.errs, st.key_start, st.key_stop, st.key_owner, st.scopes, st.temps, n, st.g)
 }
 
 // The signature, then the contract, then the body.
 fn check_fn(env: Env, st: St, f: tree.FnDecl, cycle: seq<string>) -> RF {
-  match env_ty(env, with_key(st, f.start, f.stop), f.ret) {
+  match env_ty(env, with_key(st, f.start, f.stop, f.name), f.ret) {
     RT(ret, st1) =>
       match check_params(env, push(with_lemmas(st1, 0)), f, 0, []) {
         RPs(ps, st2) =>
@@ -3078,8 +3097,8 @@ fn decl_named(decls: seq<tree.TypeDecl>, name: string) -> option.Option<tree.Typ
 
 fn not_finite(st: St, decls: seq<tree.TypeDecl>, d: typed.Data) -> St {
   match decl_named(decls, d.name) {
-    Some(x) => err(st, x.start, x.stop, "", infinite_text(d)),
-    None => err(st, 0, 0, "", infinite_text(d)),
+    Some(x) => err_in(st, x.start, x.stop, d.name, infinite_text(d)),
+    None => err_in(st, 0, 0, d.name, infinite_text(d)),
   }
 }
 
@@ -3117,10 +3136,10 @@ fn fn_dups(fs: seq<tree.FnDecl>, k: nat, d: Dups) -> Dups
 {
   if k >= len(fs) { d }
   else if fs[k].name in d.fns {
-    fn_dups(fs, k + 1, Dups(d.errs + [typed.Diag(fs[k].start, fs[k].stop, fs[k].name, "a function named '" + fs[k].name + "' is already defined")], d.fns))
+    fn_dups(fs, k + 1, Dups(d.errs + [typed.Diag(fs[k].start, fs[k].stop, fs[k].name, "a function named '" + fs[k].name + "' is already defined", fs[k].name)], d.fns))
   }
   else if fs[k].name == "len" {
-    fn_dups(fs, k + 1, Dups(d.errs + [typed.Diag(fs[k].start, fs[k].stop, fs[k].name, "'len' is a built-in function and cannot be redefined")], d.fns))
+    fn_dups(fs, k + 1, Dups(d.errs + [typed.Diag(fs[k].start, fs[k].stop, fs[k].name, "'len' is a built-in function and cannot be redefined", fs[k].name)], d.fns))
   }
   else { fn_dups(fs, k + 1, Dups(d.errs, put(d.fns, fs[k].name, fs[k]))) }
 }
@@ -3143,13 +3162,18 @@ struct Names {
   errs: seq<typed.Diag>,
   // what each name already is
   seen: map<string, string>,
+  // the types seen so far: two types of one name, and the second would replace the first
+  types: set<string>,
 }
 
 fn case_names(ts: seq<tree.TypeDecl>, fns: map<string, tree.FnDecl>, k: nat, j: nat, acc: Names) -> Names
   decreases len(ts) - k, case_count(ts, k) - j
 {
   if k >= len(ts) { acc }
-  else if j >= len(ts[k].cases) { case_names(ts, fns, k + 1, 0, acc) }
+  else if j == 0 && ts[k].name in acc.types {
+    case_names(ts, fns, k + 1, 0, Names(acc.errs + [typed.Diag(ts[k].start, ts[k].stop, "", "a type named '" + ts[k].name + "' is already defined", ts[k].name)], acc.seen, acc.types))
+  }
+  else if j >= len(ts[k].cases) { case_names(ts, fns, k + 1, 0, Names(acc.errs, acc.seen, add(acc.types, ts[k].name))) }
   else { case_names(ts, fns, k, j + 1, case_name_one(ts[k], ts[k].cases[j], fns, acc)) }
 }
 
@@ -3157,10 +3181,10 @@ fn case_name_one(t: tree.TypeDecl, c: tree.Case, fns: map<string, tree.FnDecl>, 
   Names(acc.errs
           + (if c.name in acc.seen || c.name in fns {
                [typed.Diag(t.start, t.stop, "", "'" + c.name + "' of this " + (if t.is_struct { "struct" } else { "enum" })
-                  + " is already the name of " + (if c.name in acc.seen { acc.seen[c.name] } else { "a function" }))]
+                  + " is already the name of " + (if c.name in acc.seen { acc.seen[c.name] } else { "a function" }), t.name)]
              } else { [] })
-          + (if has_twice(c.fields, 0) { [typed.Diag(t.start, t.stop, "", "'" + c.name + "' has two fields of the same name")] } else { [] }),
-        put(acc.seen, c.name, "a case or a struct"))
+          + (if has_twice(c.fields, 0) { [typed.Diag(t.start, t.stop, "", "'" + c.name + "' has two fields of the same name", t.name)] } else { [] }),
+        put(acc.seen, c.name, "a case or a struct"), acc.types)
 }
 
 fn has_twice(fs: seq<tree.Field>, k: nat) -> bool
@@ -3209,7 +3233,7 @@ struct Checked {
 fn check_program(p: tree.Program) -> Checked {
   match fn_dups(p.fns, 0, Dups([], map_of([]))) {
     Dups(dup_errs, fns) =>
-      program_start(p, dup_errs, fns, resolve_all(St([], 0, 0, [], 0, 0, Glob(map_of([]), [], p.types, map_of([]), set_of([]), [])), p.types, 0)),
+      program_start(p, dup_errs, fns, resolve_all(St([], 0, 0, "", [], 0, 0, Glob(map_of([]), [], p.types, map_of([]), set_of([]), [], map_of([]))), p.types, 0)),
   }
 }
 
@@ -3228,7 +3252,7 @@ fn program_rest(p: tree.Program, dup_errs: seq<typed.Diag>, fns: map<string, tre
 
 fn program_end(p: tree.Program, dup_errs: seq<typed.Diag>, fns: map<string, tree.FnDecl>, all: seq<typed.TFn>, st: St) -> Checked {
   Checked(typed.TProgram(data_in(st.g.data, st.g.order, 0), all),
-          case_names(p.types, fns, 0, 0, Names(dup_errs, map_of([]))).errs + run_by_errs(st.g.data, all, all, 0)
+          case_names(p.types, fns, 0, 0, Names(dup_errs, map_of([]), set_of([]))).errs + run_by_errs(st.g.data, all, all, 0)
             + check_finite(st, st.g.decls, st.g.data, st.g.order).errs)
 }
 
@@ -3263,7 +3287,7 @@ fn fn_named(fs: seq<typed.TFn>, name: string, k: nat) -> option.Option<typed.TFn
 }
 
 fn refuse(f: typed.TFn, message: string) -> seq<typed.Diag> {
-  [typed.Diag(f.start, f.stop, f.name, message)]
+  [typed.Diag(f.start, f.stop, f.name, message, f.name)]
 }
 
 fn run_by_one(d: map<string, typed.Data>, all: seq<typed.TFn>, f: typed.TFn, name: string) -> seq<typed.Diag> {
@@ -3640,7 +3664,7 @@ fn quiet_types(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> RTs
   decreases e, 1, 6
 {
   match quiet_from(env, st, ctx, e, 0, []) {
-    RTs(tys, st2) => RTs(tys, St(st2.errs[..min_nat(len(st.errs), len(st2.errs))], st2.key_start, st2.key_stop, st2.scopes, st2.temps, st2.lemmas, st2.g)),
+    RTs(tys, st2) => RTs(tys, St(st2.errs[..min_nat(len(st.errs), len(st2.errs))], st2.key_start, st2.key_stop, st2.key_owner, st2.scopes, st2.temps, st2.lemmas, st2.g)),
   }
 }
 
@@ -3662,7 +3686,7 @@ fn quiet_from(env: Env, st: St, ctx: Ctx, e: tree.Expr, i: nat, acc: seq<typed.T
 fn unify_all(data: map<string, typed.Data>, patterns: seq<tree.Ty>, tys: seq<typed.Ty>, names: seq<string>, env: map<string, tree.Ty>, k: nat) -> map<string, tree.Ty>
   decreases len(patterns) - k
 {
-  if k >= len(patterns) || k >= len(tys) { env } else { unify_all(data, patterns, tys, names, unify(data, patterns[k], tys[k], names, env), k + 1) }
+  if k >= len(patterns) || k >= len(tys) { env } else { unify_all(data, patterns, tys, names, unify(data, patterns[k], tys[k], names, env, false), k + 1) }
 }
 
 fn param_types(ps: seq<tree.Param>, k: nat) -> seq<tree.Ty>
@@ -3740,7 +3764,14 @@ fn check_generic(env: Env, st: St, ctx: Ctx, e: tree.Expr, f: tree.FnDecl, expec
           GE(tenv) =>
             match unknown_param(f.generics, tenv, 0) {
               Some(n) => R(fail(e), errs(st1, e, ctx, "nothing here says what the type parameter " + n + " of '" + f.name + "' is: give a variable or a result its type")),
-              None => match copy_of(st1, f, tenv) { RC(copy, st2) => call_fn(refresh(env, st2), st2, ctx, e, copy) },
+              None =>
+                match copy_of(st1, f, tenv, ctx.fn_name) {
+                  RC(copy, deep, st2) =>
+                    if deep {
+                      R(fail(e), errs(st2, e, ctx, "the function '" + f.name + "' calls itself with other type arguments at each level, so it would need copies without end: a generic function calls itself with the same type arguments ('" + f.name + "<" + strings.join(f.generics, ", ") + ">')"))
+                    }
+                    else { call_fn(refresh(env, st2), st2, ctx, e, copy) },
+                },
             },
         },
     }
@@ -3753,23 +3784,36 @@ struct GE {
 
 fn generic_env(st: St, f: tree.FnDecl, from_args: map<string, tree.Ty>, expected: option.Option<typed.Ty>) -> GE {
   match expected {
-    Some(t) => GE(unify(st.g.data, f.ret, t, f.generics, from_args)),
+    Some(t) => GE(unify(st.g.data, f.ret, t, f.generics, from_args, false)),
     None => GE(from_args),
   }
 }
 
+// A copy, or `deep`: making it would go one level too far (see `through`).
 struct RC {
   f: tree.FnDecl,
+  deep: bool,
   st: St,
 }
 
 // The copy of `f` for these types: made and queued the first time.
-fn copy_of(st: St, f: tree.FnDecl, tenv: map<string, tree.Ty>) -> RC {
+fn copy_of(st: St, f: tree.FnDecl, tenv: map<string, tree.Ty>, caller: string) -> RC {
   match types_for(st, f.generics, tenv, 0, []) {
     RTs(tys, st1) =>
-      if (f.name + "__" + suffixes(tys, 0)) in st1.g.copies { RC(copied(f, tenv, f.name + "__" + suffixes(tys, 0)), st1) }
-      else { new_copy(st1, f, tenv, f.name + "__" + suffixes(tys, 0)) },
+      if (f.name + "__" + suffixes(tys, 0)) in st1.g.copies { RC(copied(f, tenv, f.name + "__" + suffixes(tys, 0)), false, st1) }
+      else if times_in(through_of(st1, caller) + [f.name], f.name, 0) > 8 { RC(f, true, st1) }
+      else { new_copy(st1, f, tenv, f.name + "__" + suffixes(tys, 0), through_of(st1, caller) + [f.name]) },
   }
+}
+
+fn through_of(st: St, name: string) -> seq<string> {
+  if name in st.g.through { st.g.through[name] } else { [] }
+}
+
+fn times_in(xs: seq<string>, x: string, k: nat) -> nat
+  decreases len(xs) - k
+{
+  if k >= len(xs) { 0 } else if xs[k] == x { 1 + times_in(xs, x, k + 1) } else { times_in(xs, x, k + 1) }
 }
 
 fn types_for(st: St, names: seq<string>, tenv: map<string, tree.Ty>, k: nat, acc: seq<typed.Ty>) -> RTs
@@ -3783,10 +3827,10 @@ fn types_for(st: St, names: seq<string>, tenv: map<string, tree.Ty>, k: nat, acc
   }
 }
 
-fn new_copy(st: St, f: tree.FnDecl, tenv: map<string, tree.Ty>, name: string) -> RC {
-  RC(copied(f, tenv, name),
+fn new_copy(st: St, f: tree.FnDecl, tenv: map<string, tree.Ty>, name: string, through: seq<string>) -> RC {
+  RC(copied(f, tenv, name), false,
      with_g(st, Glob(st.g.data, st.g.order, st.g.decls, st.g.origins, add(st.g.copies, name),
-                     st.g.pending + [Pending(name, f.name, tenv)])))
+                     st.g.pending + [Pending(name, f.name, tenv)], put(st.g.through, name, through))))
 }
 
 fn copied(f: tree.FnDecl, tenv: map<string, tree.Ty>, name: string) -> tree.FnDecl {
