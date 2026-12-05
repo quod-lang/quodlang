@@ -56,6 +56,7 @@ let rec private expr (rename: Span -> string -> string) (e: Expr) : Expr =
         | Slice(a, b, c) -> Slice(go a, Option.map go b, Option.map go c)
         | Proj(a, k) -> Proj(go a, k)
         | Field(a, n) -> Field(go a, n)
+        | With(a, fs) -> With(go a, fs |> List.map (fun (n, v) -> n, go v))
         | Match(a, arms) -> Match(go a, arms |> List.map (fun x -> { x with Body = go x.Body }))
         | Call("len", args) -> Call("len", List.map go args)
         | Call(f, args) -> Call(rename e.Span f, List.map go args)

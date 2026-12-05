@@ -495,6 +495,39 @@ type private Checker(file: string, fileOf: string -> string, initialFns: Map<str
             | t ->
                 c.Error(e.Span, ctx.FnName, "'." + name + "' needs a struct, this is " + tyText t + (match t with TyData _ -> ": an enum is read with 'match'" | _ -> ""))
                 fail ()
+        | With(a, fields) ->
+            let ta = c.Expr(a, ctx, expected)
+            match ta.Ty with
+            | TyData d when d.IsStruct ->
+                let case = d.DataCases.[0]
+                let given = Dictionary<int, TExpr>()
+                let mutable ok = true
+                for name, v in fields do
+                    match case.Fields |> List.tryFindIndex (fun (f, _) -> f = name) with
+                    | None ->
+                        c.Error(v.Span, ctx.FnName, "'" + d.DataName + "' has no field '" + name + "'")
+                        ok <- false
+                    | Some i when given.ContainsKey i ->
+                        c.Error(v.Span, ctx.FnName, "the field '" + name + "' appears twice in this 'with'")
+                        ok <- false
+                    | Some i ->
+                        let t = snd case.Fields.[i]
+                        given.[i] <- c.Coerce(c.Expr(v, ctx, Some t), t, ctx.FnName, "the field '" + name + "' of '" + case.CaseName + "'")
+                if not ok then fail ()
+                else
+                    // a variable is read again for each field kept; any other value is computed once, by a `match`
+                    let rec plain (x: TExpr) = match x.Kind with EVar _ | EResult -> true | EField(y, _, _) -> plain y | _ -> false
+                    let kept i (f: string, t: Ty) = if plain ta then mk (EField(ta, 0, i)) t else mk (EVar("with__" + f)) t
+                    let parts = case.Fields |> List.mapi (fun i f -> match given.TryGetValue i with | true, v -> v | _ -> kept i f)
+                    let built = mk (ECons(0, parts)) ta.Ty
+                    if plain ta then built
+                    else
+                        let names = case.Fields |> List.mapi (fun i (f, _) -> if given.ContainsKey i then "_" else "with__" + f)
+                        mk (EMatch(ta, [ (0, names, built) ])) ta.Ty
+            | TyError -> fail ()
+            | t ->
+                c.Error(a.Span, ctx.FnName, "'with' needs a struct, this is " + tyText t)
+                fail ()
         | Match(scrutinee, arms) ->
             let ts = c.Expr(scrutinee, ctx, None)
             match ts.Ty with
@@ -1176,6 +1209,7 @@ let rec private callsExpr (acc: HashSet<string>) (e: Expr) =
     | QuantIn(_, _, a, b) -> go a; go b
     | IntLit _ | BoolLit _ | CharLit _ | StrLit _ | Var _ | Result -> ()
     | Field(a, _) -> go a
+    | With(a, fs) -> go a; fs |> List.iter (snd >> go)
     | Match(a, arms) -> go a; arms |> List.iter (fun x -> go x.Body)
 
 let rec private callsStmts (acc: HashSet<string>) (ss: Stmt list) =

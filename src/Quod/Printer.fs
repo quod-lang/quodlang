@@ -60,6 +60,7 @@ let rec exprText (e: Expr) : string =
     | IntLit v -> v.ToString()
     | BoolLit b -> if b then "true" else "false"
     | Field(a, n) -> wrap 10 a + "." + n
+    | With(a, fs) -> wrap 10 a + " with { " + String.Join(", ", fs |> List.map (fun (n, v) -> n + ": " + exprText v)) + " }"
     | Match(s, arms) ->
         let arm (a: MatchArm) =
             (match a.Case with Some c -> c | None -> "_")

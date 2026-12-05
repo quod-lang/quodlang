@@ -159,6 +159,7 @@ fn decide(f: Field, threshold: i32) -> Decision
 ```
 
 - A case's fields may be named, `Accepted(value: int)`, for who reads them outside Quod; in a `match`, they are given in order. A value is built like a call, in the order of its fields: `Field("total", 80)`, `Accepted(3)`. A case without fields is its name: `ToReview`. A struct's fields are read with `f.name`; an enum's with `match`.
+- **`f with { name: v, ... }` is `f` with these fields changed** (since 1.0): `p with { x: p.x + 1 }` is `Point(p.x + 1, p.y)`, the other fields kept. It names at least one field, each once; the value has the type of `f`, and `f` is computed once. It works in contracts too: `ensures result == st with { count: st.count + 1 }`. `with` is a word only here: a variable may still have this name.
 - **`match` covers every case:** a case forgotten is a compile error that names it. `_` covers those not named before it, and comes last. A new case then falls into it silently, so prefer naming them in a contract.
 - **`match` is an expression, or a statement** (since 0.15): when the cases are blocks, `match` is a statement, in a statement function or a lemma. A block may hold `let`s, assignments, calls of lemmas and `return`s, and end with the function's value when the `match` ends the body. Once the first case is a block, every case is one; a block may be empty, `Leaf => {}`. The value matched is computed once.
 

@@ -32,6 +32,7 @@ let rec private callsIn (e: Expr) : string list =
     | Index(a, b) | Binary(_, a, b) | Member(a, b) -> callsIn a @ callsIn b
     | Slice(a, b, c) -> callsIn a @ List.collect callsIn (Option.toList b) @ List.collect callsIn (Option.toList c)
     | Proj(a, _) | Field(a, _) | Unary(_, a) -> callsIn a
+    | With(a, fs) -> callsIn a @ (fs |> List.collect (snd >> callsIn))
     | Match(a, arms) -> callsIn a @ (arms |> List.collect (fun m -> callsIn m.Body))
     | IfExpr(a, b, c) -> callsIn a @ callsIn b @ callsIn c
     | Quant(_, _, a, b, c) -> callsIn a @ callsIn b @ callsIn c
@@ -91,6 +92,7 @@ let rec private renameExpr (r: string -> string) (e: Expr) : Expr =
         | Slice(a, b, c) -> Slice(go a, Option.map go b, Option.map go c)
         | Proj(a, k) -> Proj(go a, k)
         | Field(a, n) -> Field(go a, n)
+        | With(a, fs) -> With(go a, fs |> List.map (fun (n, v) -> n, go v))
         | Match(a, arms) -> Match(go a, arms |> List.map (fun x -> { x with Case = Option.map r x.Case; Body = go x.Body }))
         | Call(f, args) -> Call(r f, List.map go args)
         | Unary(op, a) -> Unary(op, go a)
@@ -319,6 +321,7 @@ let rec private withResult (e: Expr) : Expr =
         | Slice(a, b, c) -> Slice(go a, Option.map go b, Option.map go c)
         | Proj(a, k) -> Proj(go a, k)
         | Field(a, n) -> Field(go a, n)
+        | With(a, fs) -> With(go a, fs |> List.map (fun (n, v) -> n, go v))
         | Match(a, arms) -> Match(go a, arms |> List.map (fun x -> { x with Body = go x.Body }))
         | Call(f, args) -> Call(f, List.map go args)
         | Unary(op, a) -> Unary(op, go a)

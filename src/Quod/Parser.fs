@@ -333,6 +333,24 @@ type private Parser(file: string, toks: Token[]) =
                     p.Next() |> ignore
                     e <- p.Mk(Field(e, field), start)
                 | _ -> p.FailHere "a tuple component number or a field name after '.' (as in 't.0', 'f.name')"
+            // `with` is a word only here: an existing variable or function may have this name
+            elif p.Peek.Kind = TkIdent "with" && (p.PeekAt 1).Kind = TkSymbol "{" then
+                p.Next() |> ignore
+                p.Sym "{"
+                let fields = ResizeArray<string * Expr>()
+                let field () =
+                    match p.Peek.Kind with
+                    | TkIdent name ->
+                        p.Next() |> ignore
+                        p.Sym ":"
+                        fields.Add((name, p.Expr()))
+                    | _ -> p.FailHere "a field name in 'with { ... }' (as in 'p with { x: 1 }')"
+                field ()
+                while p.IsSym "," do
+                    p.Next() |> ignore
+                    if not (p.IsSym "}") then field ()
+                p.Sym "}"
+                e <- p.Mk(With(e, List.ofSeq fields), start)
             else
                 go <- false
         e

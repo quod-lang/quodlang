@@ -571,7 +571,7 @@ fn postfix(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   }
 }
 
-// `[i]`, `[a..b]`, `.0` or `.name`, as long as there is one.
+// `[i]`, `[a..b]`, `.0`, `.name` or `with { ... }`, as long as there is one.
 fn postfix_rest(ts: seq<lexer.Token>, j: nat, e: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && j < len(ts)
   property match result { Got(_, n) => j <= n && n < len(ts), Stuck(_, _) => true }
@@ -582,9 +582,43 @@ fn postfix_rest(ts: seq<lexer.Token>, j: nat, e: tree.Expr, s: nat) -> Parsed<tr
       Stuck(m, p) => Stuck(m, p),
       Got(e2, n) => postfix_rest(ts, n, e2, s),
     }
+  } else if word(ts, j, "with") && sym(ts, j + 1, "{") {
+    match with_fields(ts, j + 2, [], []) {
+      Stuck(m, p) => Stuck(m, p),
+      Got(w, n) => postfix_rest(ts, n, tree.Expr(tree.EWith(e, w.0, w.1), s, end_at(ts, n)), s),
+    }
   } else {
     Got(e, j)
   }
+}
+
+// `a: x, b: y }`, just after `with {`: at least one field, and a comma may end the list.
+fn with_fields(ts: seq<lexer.Token>, k: nat, names: seq<string>, values: seq<tree.Expr>) -> Parsed<(seq<string>, seq<tree.Expr>)>
+  requires ok(ts) && k < len(ts)
+  property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
+  decreases len(ts) - k, 40
+{
+  if !is_ident(ts, k) { Stuck(here(ts, k, "a field name in 'with { ... }' (as in 'p with { x: 1 }')"), at(ts, k)) }
+  else if !sym(ts, k + 1, ":") { Stuck(here(ts, k + 1, "':'"), at(ts, k + 1)) }
+  else {
+    match expr(ts, k + 2) {
+      Stuck(m, p) => Stuck(m, p),
+      Got(v, m) => with_next(ts, m, names + [ident(ts, k)], values + [v]),
+    }
+  }
+}
+
+// After a field and its value: `,` and the next field, or `}`.
+fn with_next(ts: seq<lexer.Token>, m: nat, names: seq<string>, values: seq<tree.Expr>) -> Parsed<(seq<string>, seq<tree.Expr>)>
+  requires ok(ts) && m < len(ts)
+  property match result { Got(_, n) => m < n && n < len(ts), Stuck(_, _) => true }
+  decreases len(ts) - m, 39
+{
+  if sym(ts, m, ",") {
+    if sym(ts, m + 1, "}") { Got((names, values), m + 2) } else { with_fields(ts, m + 1, names, values) }
+  }
+  else if sym(ts, m, "}") { Got((names, values), m + 1) }
+  else { Stuck(here(ts, m, "'}'"), at(ts, m)) }
 }
 
 fn selector(ts: seq<lexer.Token>, j: nat, e: tree.Expr, s: nat) -> Parsed<tree.Expr>

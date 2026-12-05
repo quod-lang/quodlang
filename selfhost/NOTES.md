@@ -252,8 +252,32 @@ compiler is needed only for the proofs.
 7. **Two forms were refused that a writer reaches for:** `match (if ...)` does not parse, and
    `set_of` takes only a literal list. Each needed a helper.
 
+## Struct update (December 2026)
+
+`p with { x: 1 }` was added to the language and to both compilers in the same change. The
+compiler in Quod follows the F# one: its parser reads the new form, `modules.quod` renames the
+calls inside it, and its type checker lowers it the same way. Nothing changed in the two
+generators: the form becomes a constructor call, `P(1, p.y)`, when `p` is a variable or a field of
+one, and a `match` that reads the value once otherwise. Both compilers give the same Python, the
+same errors and the same typed trees on a set of programs that use it, and the fixpoint holds.
+
+### What it showed
+
+1. **Adding to the language costs about twice the work, and the second half is checked.** The
+   mirror was written after the F# change, and the comparison found no difference.
+2. **A value passed as an argument is no longer known to be part of the tree.** `with_field`
+   first took the value of the field as a parameter; its measure (`decreases e, ...`) could not
+   be proved, because nothing said that the value was inside `e`. It now reads the value from
+   `e` itself.
+3. **Repeated large terms make the solver time out.** `with_parts` named the place of the field
+   (`field_index(struct_fields(...), ...)`) five times, and two of its preconditions needed 60 s.
+   Moving the work on one field into `with_field`, which takes that place as a parameter, made
+   every obligation pass within the default time limit.
+4. **`in` works on maps and sets, not on sequences.** A search function (`place_in`) took its
+   place.
+
 ### Next
 
 - The C# generator, with the choice of the version of C#.
-- A Quod-in-Quod compiler that covers the whole command line would be the mark of 1.0.0; the
-  open decisions of the language (struct update) come first.
+- A Quod-in-Quod compiler that covers the whole command line would be the mark of 1.0.0.
+- Use `with` in the compiler in Quod itself, where it rebuilds a state field by field.

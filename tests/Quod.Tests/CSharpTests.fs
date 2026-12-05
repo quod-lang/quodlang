@@ -572,3 +572,15 @@ let ``a match statement of a single case returns from its block in C#`` () =
     let src = "enum Box { B(int) }\nfn get(b: Box) -> int ensures result == (match b { B(x) => x }) {\n  match b {\n    B(x) => {\n      return x;\n    }\n  }\n}\nfn demo() -> int { get(B(42)) }\n"
     let got = buildAndRun "net10.0" [ generated 0 src Set.empty false ] [ "        Case(\"demo\", () => T0.P.Demo());" ]
     Assert.Equal("42", got.["demo"])
+
+// --- struct update (1.0) ----------------------------------------------------------------------
+
+[<Fact>]
+let ``a struct update builds a new value in C#, a computed one read once`` () =
+    let src =
+        "struct Pt { x: int, y: nat, name: string }\n"
+        + "fn origin() -> Pt { Pt(0, 0, \"o\") }\n"
+        + "fn shift(p: Pt, d: int) -> Pt ensures result.x == p.x + d { p with { x: p.x + d } }\n"
+        + "fn demo() -> int { let a = shift(origin(), 5); let b = origin() with { y: 2 }; a.x * 10 + b.y }\n"
+    let got = buildAndRun "net10.0" [ generated 0 src Set.empty false ] [ "        Case(\"demo\", () => T0.P.Demo());" ]
+    Assert.Equal("52", got.["demo"])

@@ -344,6 +344,7 @@ fn calls_expr(e: tree.Expr) -> seq<Callee>
     ESlice(a, lo, hi) => calls_expr(a) + (match lo { Some(x) => calls_expr(x), None => [] }) + (match hi { Some(x) => calls_expr(x), None => [] }),
     EProj(a, _) => calls_expr(a),
     EField(a, _) => calls_expr(a),
+    EWith(a, _, _) => calls_expr(a) + calls_parts(e, 0),
     EMatch(a, _) => calls_expr(a) + calls_arms(e, 0),
     ECall(f, _) => (if f == "len" { [] } else { [Callee(f, e.start, e.stop)] }) + calls_parts(e, 0),
     EUnary(_, a) => calls_expr(a),
@@ -362,6 +363,7 @@ fn part_count(e: tree.Expr) -> nat {
     ESeq(xs) => len(xs),
     ETuple(xs) => len(xs),
     ECall(_, xs) => len(xs),
+    EWith(_, _, xs) => len(xs),
     EMatch(_, arms) => len(arms),
     _ => 0,
   }
@@ -374,6 +376,7 @@ fn calls_parts(e: tree.Expr, k: nat) -> seq<Callee>
     ESeq(xs) => if k >= len(xs) { [] } else { calls_expr(xs[k]) + calls_parts(e, k + 1) },
     ETuple(xs) => if k >= len(xs) { [] } else { calls_expr(xs[k]) + calls_parts(e, k + 1) },
     ECall(_, xs) => if k >= len(xs) { [] } else { calls_expr(xs[k]) + calls_parts(e, k + 1) },
+    EWith(_, _, xs) => if k >= len(xs) { [] } else { calls_expr(xs[k]) + calls_parts(e, k + 1) },
     _ => [],
   }
 }
@@ -563,6 +566,7 @@ fn ren_expr(r: Ren, e: tree.Expr) -> tree.Expr
                                                        match hi { Some(x) => option.Some(ren_expr(r, x)), None => hi }),
       EProj(a, k) => tree.EProj(ren_expr(r, a), k),
       EField(a, n) => tree.EField(ren_expr(r, a), n),
+      EWith(a, ns, _) => tree.EWith(ren_expr(r, a), ns, ren_parts(r, e, 0)),
       EMatch(a, _) => tree.EMatch(ren_expr(r, a), ren_arms(r, e, 0)),
       ECall(f, _) => tree.ECall(if f == "len" { f } else { ren_call(r, f) }, ren_parts(r, e, 0)),
       EUnary(o, a) => tree.EUnary(o, ren_expr(r, a)),
@@ -583,6 +587,7 @@ fn ren_parts(r: Ren, e: tree.Expr, k: nat) -> seq<tree.Expr>
     ESeq(xs) => if k >= len(xs) { [] } else { [ren_expr(r, xs[k])] + ren_parts(r, e, k + 1) },
     ETuple(xs) => if k >= len(xs) { [] } else { [ren_expr(r, xs[k])] + ren_parts(r, e, k + 1) },
     ECall(_, xs) => if k >= len(xs) { [] } else { [ren_expr(r, xs[k])] + ren_parts(r, e, k + 1) },
+    EWith(_, _, xs) => if k >= len(xs) { [] } else { [ren_expr(r, xs[k])] + ren_parts(r, e, k + 1) },
     _ => [],
   }
 }

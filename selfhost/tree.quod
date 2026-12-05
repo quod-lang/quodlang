@@ -39,6 +39,8 @@ enum ExprKind {
   ESlice(Expr, option.Option<Expr>, option.Option<Expr>),
   EProj(Expr, nat),
   EField(Expr, string),
+  // `f with { a: x, b: y }`: the struct, the names of the fields changed and their values
+  EWith(Expr, seq<string>, seq<Expr>),
   EMatch(Expr, seq<Arm>),
   ECall(string, seq<Expr>),
   EUnary(string, Expr),

@@ -58,6 +58,8 @@ and ExprKind =
     | Proj of Expr * int
     /// `f.name`
     | Field of Expr * string
+    /// `f with { name: e, ... }`: the struct `f` with these fields changed
+    | With of Expr * (string * Expr) list
     /// `match e { Case(a, _) => x, Other => y, _ => z }`
     | Match of Expr * MatchArm list
     /// `f(args)`; `len` is a built-in function called the same way
