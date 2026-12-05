@@ -202,3 +202,58 @@ takes a `St` and gives it back with what it built. A `match` on the pair names b
   the reference alone?
 - The proof obligations: the checker builds the typed tree; the next piece turns it into what the
   solver reads.
+
+## The Python generator (December 2026, Quod 0.15.3)
+
+`codegen.quod` turns the typed tree into Python, as `CodegenPython.fs` and the parts of
+`Codegen.fs` it uses do: about 2,330 lines, verified with `--timeout 60` in about 5 min 30 s
+(1,478 proof obligations, with those of the modules it imports). It covers the whole language:
+expressions, statements, `match`, loops and the rewriting of a tail call as a loop, updates in
+place of a list or map that is not used again, the checks of contracts at run time, records and
+sums, generics, modules and the four preludes. `module_code(p, m, source, version, mode)` gives
+the Python of one module; `mode` is `proved`, `checked` or `allrequires`, as in the compiler.
+
+**It matches the generator of the compiler.** Both sides generated the Python of each module of
+each program, in the three modes, and the outputs were compared as text. They are the same on:
+- **the 103 files of the repository that check;**
+- **2,369 more files**: the programs and mutants of the comparison of the type checker that type-check;
+- **a file written by hand** for the forms the corpus does not reach (`.extend(`, `.pop(`,
+  `sorted` with a key);
+- **the files of this folder**, this generator among them (5.5 MB of Python).
+
+**It reaches a fixpoint.** The Python that this generator writes for the compiler of Quod in Quod
+(lexer, parser, modules, type checker, generator) runs, and given the same files it writes the
+same Python again, byte for byte. The compiler in Quod now compiles itself to Python; the F#
+compiler is needed only for the proofs.
+
+### What it showed
+
+1. **`--function` made the work possible.** A change to one function was checked in seconds
+   instead of minutes; the whole file was checked at the end of each part.
+2. **One function needed more than the default time limit.** `gen_items`, which glues a block of
+   statements together, proves in 1 min 24 s with `--timeout 60`; at 10 s its measure and an
+   index were not proved. It was split once (`glued`), and a `match` was moved into it; the rest
+   was time.
+3. **Arithmetic on `nat` in a large function makes the solver time out.** About 40 obligations
+   of the form `n + fresh_count(e) >= 0` timed out in the functions that generate statements.
+   Small helpers that hold the sum (`after(n, e)`, `lo_after`, `arms_after`), each with its own
+   contract, removed all of them.
+4. **Structural recursion through a generic accessor works.** The tree has many kinds of node;
+   instead of one function per kind, `parts(e)` and `part(e, k)` give the children of any node,
+   and the functions that walk the tree decrease `e, 0, parts(e) - k`. The solver proves these
+   measures quickly, and refused a deliberate fault in one.
+5. **Mutable counters become a mirror function.** The compiler names its temporaries with a
+   counter it increments while it writes. Here `fresh_count(e)` says how many names an
+   expression takes, in the order the compiler takes them, and each statement returns the text
+   and the next free number (`Out { text, n }`).
+6. **Error hints of the parser look inside strings.** After a real syntax error, the hint
+   "Quod has no 'for' loop" was given for the word `for` inside a string literal of the
+   generated text. To fix in the compiler.
+7. **Two forms were refused that a writer reaches for:** `match (if ...)` does not parse, and
+   `set_of` takes only a literal list. Each needed a helper.
+
+### Next
+
+- The C# generator, with the choice of the version of C#.
+- A Quod-in-Quod compiler that covers the whole command line would be the mark of 1.0.0; the
+  open decisions of the language (struct update) come first.

@@ -1,0 +1,2331 @@
+// The Python generator of Quod, written in Quod: the fourth piece of a compiler of Quod in Quod. It
+// reads the typed tree of typecheck.quod (typed.quod) and writes, for each module of the program, the
+// Python module that src/Quod/CodegenPython.fs writes, character for character: the preludes, a class
+// per case of a data type, and two definitions per function, the public one, which checks what is
+// cheap to check, and the implementation, which Quod code calls.
+//
+// The parts it shares with the other backends are here too (src/Quod/Codegen.fs): the view of the
+// flattened program from one module, the helpers only contracts call, the lists extended in place,
+// and the expression functions that end by calling themselves, which run as loops.
+//
+// The compiler names some locals with a counter (`_quod_m3`, `_quod_k4`) that grows as the code is
+// written. Here a function gets the value of the counter before it, and `fresh_count` says how many
+// names an expression takes, so that the parts of an expression get their numbers in the order the
+// compiler writes them.
+//
+// The recursion on an expression goes through `part(e, k)`, the k-th part of e: each call is on a
+// part of what it was given (`decreases e`, then `decreases e, 0, parts(e) - k` for the walk of
+// its parts). Statements are walked the same way, through the blocks of a statement.
+
+import typed
+import option
+import strings
+
+// --- names -------------------------------------------------------------------------------------
+
+// Python keywords and soft keywords: a Quod name equal to one of them gets `__q` (no Quod name has `__`).
+fn reserved(n: string) -> bool {
+  n in set_of(["False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
+               "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global",
+               "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise",
+               "return", "try", "while", "with", "yield", "match", "case", "type", "_"])
+}
+
+fn py_name(n: string) -> string {
+  if reserved(n) || strings.starts_with(n, "_quod_") { n + "__q" } else { n }
+}
+
+// The first dot of a name from k: its module ends there (`lib.f`).
+fn dot_from(n: string, k: nat) -> nat
+  requires k <= len(n)
+  property k <= result && result <= len(n)
+  decreases len(n) - k
+{
+  if k == len(n) || n[k] == '.' { k } else { dot_from(n, k + 1) }
+}
+
+fn has_module(n: string) -> bool {
+  dot_from(n, 0) < len(n)
+}
+
+fn module_of(n: string) -> string {
+  n[..dot_from(n, 0)]
+}
+
+// A name without its module: `m.first` is `first`.
+fn short_name(n: string) -> string {
+  if has_module(n) { n[dot_from(n, 0) + 1..] } else { n }
+}
+
+fn is_capability(m: string) -> bool {
+  m in set_of(["console", "files", "clock", "rand", "net"])
+}
+
+// What Quod code calls: the implementation, in this module or through another one; a capability,
+// written in Python by hand, by its name.
+fn impl_name(f: string) -> string {
+  if has_module(f) {
+    if is_capability(module_of(f)) { "_quod_m_" + module_of(f) + "." + py_name(short_name(f)) }
+    else { "_quod_m_" + module_of(f) + "._quod_f_" + short_name(f) }
+  }
+  else { "_quod_f_" + f }
+}
+
+fn is_lemma_binding(n: string) -> bool {
+  strings.starts_with(n, "lemma.")
+}
+
+fn num(k: int) -> string {
+  strings.int_to_string(k)
+}
+
+fn joined(xs: seq<string>, sep: string) -> string {
+  strings.join(xs, sep)
+}
+
+// A text inside a Python string literal: its backslashes and quotes escaped.
+fn esc(s: string, k: nat) -> string
+  decreases len(s) - k
+{
+  if k >= len(s) { "" }
+  else if s[k] == '\\' { "\\\\" + esc(s, k + 1) }
+  else if s[k] == '"' { "\\\"" + esc(s, k + 1) }
+  else { [s[k]] + esc(s, k + 1) }
+}
+
+fn literal(s: string) -> string {
+  "\"" + esc(s, 0) + "\""
+}
+
+// --- literals ----------------------------------------------------------------------------------
+
+fn lower_digit(v: nat) -> char
+  requires v < 16
+{
+  if v < 10 { char_of(48 + v) } else { char_of(87 + v) }
+}
+
+fn lower_hex(v: nat, width: nat) -> string
+  decreases width
+{
+  if width == 0 { "" } else { lower_hex(v / 16, width - 1) + [lower_digit(v % 16)] }
+}
+
+// A scalar value in a Python string literal, the same whatever the encoding of the file.
+fn py_char(v: int) -> string {
+  if v == 92 { "\\\\" }
+  else if v == 34 { "\\\"" }
+  else if v == 10 { "\\n" }
+  else if v == 13 { "\\r" }
+  else if v == 9 { "\\t" }
+  else if v < 0 { "?" }
+  else if v < 32 || v == 127 { "\\x" + lower_hex(v, 2) }
+  else if v < 127 { [char_of(v)] }
+  else if v <= 65535 { "\\u" + lower_hex(v, 4) }
+  else { "\\U" + lower_hex(v, 8) }
+}
+
+fn py_chars(xs: seq<typed.TExpr>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" } else { py_char(int_of(xs[k])) + py_chars(xs, k + 1) }
+}
+
+// --- types -------------------------------------------------------------------------------------
+
+fn arity(t: typed.Ty) -> nat {
+  match t { TTuple(ts) => len(ts), _ => 0 }
+}
+
+fn py_type(t: typed.Ty) -> string
+  decreases t
+{
+  match t {
+    TBool => "bool",
+    TChar => "str",
+    TSeq(e) => if e == typed.TChar { "str" } else { "list[" + py_type(e) + "]" },
+    TMap(k, v) => "dict[" + py_type(k) + ", " + py_type(v) + "]",
+    TSet(e) => "frozenset[" + py_type(e) + "]",
+    TTuple(_) => "tuple[" + py_types(t, 0) + "]",
+    TData(n) => py_name(short_name(n)),
+    _ => "int",
+  }
+}
+
+fn py_types(t: typed.Ty, k: nat) -> string
+  decreases t, arity(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { "" } else { comma(k) + py_type(ts[k]) + py_types(t, k + 1) },
+    _ => "",
+  }
+}
+
+fn ty_text(t: typed.Ty) -> string
+  decreases t
+{
+  match t {
+    TInt => "int",
+    TNat => "nat",
+    TBool => "bool",
+    TChar => "char",
+    TI32 => "i32",
+    TI64 => "i64",
+    TData(n) => n,
+    TSeq(e) => if e == typed.TChar { "string" } else { "seq<" + ty_text(e) + ">" },
+    TMap(k, v) => "map<" + ty_text(k) + ", " + ty_text(v) + ">",
+    TSet(e) => "set<" + ty_text(e) + ">",
+    TTuple(_) => "(" + ty_texts(t, 0) + ")",
+    TError => "<error>",
+  }
+}
+
+fn ty_texts(t: typed.Ty, k: nat) -> string
+  decreases t, arity(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { "" } else { comma(k) + ty_text(ts[k]) + ty_texts(t, k + 1) },
+    _ => "",
+  }
+}
+
+fn is_bounded(t: typed.Ty) -> bool {
+  t == typed.TI32 || t == typed.TI64
+}
+
+fn low(t: typed.Ty) -> string {
+  if t == typed.TI32 { "-2147483648" } else { "-9223372036854775808" }
+}
+
+fn high(t: typed.Ty) -> string {
+  if t == typed.TI32 { "2147483647" } else { "9223372036854775807" }
+}
+
+fn is_col_type(t: typed.Ty) -> bool {
+  match t { TSeq(_) => true, TMap(_, _) => true, TSet(_) => true, _ => false }
+}
+
+fn is_set_type(t: typed.Ty) -> bool {
+  match t { TSet(_) => true, _ => false }
+}
+
+// The data types of the whole program, by name.
+fn data_map(ts: seq<typed.Data>, k: nat, acc: map<string, typed.Data>) -> map<string, typed.Data>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { acc } else { data_map(ts, k + 1, put(acc, ts[k].name, ts[k])) }
+}
+
+fn field_tys(fs: seq<typed.DField>, k: nat) -> seq<typed.Ty>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k].ty] + field_tys(fs, k + 1) }
+}
+
+fn case_tys(cs: seq<typed.DCase>, k: nat) -> seq<typed.Ty>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] } else { field_tys(cs[k].fields, 0) + case_tys(cs, k + 1) }
+}
+
+// Does a type hold, anywhere in it, a char (`chars`) or a data type not in `defined` (otherwise)?
+// A data type is walked once.
+fn found(t: typed.Ty, chars: bool, defined: set<string>) -> bool {
+  if chars { t == typed.TChar } else { match t { TData(n) => !(n in defined), _ => false } }
+}
+
+fn holds(d: map<string, typed.Data>, t: typed.Ty, chars: bool, defined: set<string>, depth: nat, seen: set<string>) -> bool
+  decreases depth, t
+{
+  found(t, chars, defined)
+  || (match t {
+        TSeq(e) => holds(d, e, chars, defined, depth, seen),
+        TSet(e) => holds(d, e, chars, defined, depth, seen),
+        TMap(k, v) => holds(d, k, chars, defined, depth, seen) || holds(d, v, chars, defined, depth, seen),
+        TTuple(_) => holds_parts(d, t, chars, defined, depth, seen, 0),
+        TData(n) =>
+          if n in seen || depth == 0 || !(n in d) { false }
+          else { holds_fields(d, t, case_tys(d[n].cases, 0), 0, chars, defined, depth, add(seen, n)) },
+        _ => false,
+      })
+}
+
+fn holds_parts(d: map<string, typed.Data>, t: typed.Ty, chars: bool, defined: set<string>, depth: nat, seen: set<string>, k: nat) -> bool
+  decreases depth, t, arity(t) - k
+{
+  match t {
+    TTuple(ts) => k < len(ts) && (holds(d, ts[k], chars, defined, depth, seen) || holds_parts(d, t, chars, defined, depth, seen, k + 1)),
+    _ => false,
+  }
+}
+
+fn holds_fields(d: map<string, typed.Data>, t: typed.Ty, fs: seq<typed.Ty>, k: nat, chars: bool, defined: set<string>, depth: nat, seen: set<string>) -> bool
+  requires 0 < depth
+  decreases depth, t, len(fs) - k
+{
+  k < len(fs) && (holds(d, fs[k], chars, defined, depth - 1, seen) || holds_fields(d, t, fs, k + 1, chars, defined, depth, seen))
+}
+
+fn holds_char(d: map<string, typed.Data>, t: typed.Ty) -> bool {
+  holds(d, t, true, set_of([]), len(keys(d)) + 1, set_of([]))
+}
+
+fn holds_later(d: map<string, typed.Data>, t: typed.Ty, defined: set<string>) -> bool {
+  holds(d, t, false, defined, len(keys(d)) + 1, set_of([]))
+}
+
+// A sequence of integers under a sequence, a set, a map or a tuple: Python does not check it by default.
+fn bounded_inside(t: typed.Ty) -> bool
+  decreases t
+{
+  match t {
+    TI32 => true,
+    TI64 => true,
+    TSeq(e) => bounded_inside(e),
+    TSet(e) => bounded_inside(e),
+    TMap(k, v) => bounded_inside(k) || bounded_inside(v),
+    TTuple(_) => bounded_parts(t, 0),
+    _ => false,
+  }
+}
+
+fn bounded_parts(t: typed.Ty, k: nat) -> bool
+  decreases t, arity(t) - k
+{
+  match t { TTuple(ts) => k < len(ts) && (bounded_inside(ts[k]) || bounded_parts(t, k + 1)), _ => false }
+}
+
+fn bound_in_list(t: typed.Ty) -> bool
+  decreases t
+{
+  match t {
+    TSeq(e) => bounded_inside(e),
+    TSet(e) => bounded_inside(e),
+    TMap(k, v) => bounded_inside(k) || bounded_inside(v),
+    TTuple(_) => bound_list_parts(t, 0),
+    _ => false,
+  }
+}
+
+fn bound_list_parts(t: typed.Ty, k: nat) -> bool
+  decreases t, arity(t) - k
+{
+  match t { TTuple(ts) => k < len(ts) && (bound_in_list(ts[k]) || bound_list_parts(t, k + 1)), _ => false }
+}
+
+fn nat_inside(t: typed.Ty) -> bool
+  decreases t
+{
+  match t {
+    TNat => true,
+    TSeq(e) => nat_inside(e),
+    TSet(e) => nat_inside(e),
+    TMap(k, v) => nat_inside(k) || nat_inside(v),
+    TTuple(_) => nat_parts(t, 0),
+    _ => false,
+  }
+}
+
+fn nat_parts(t: typed.Ty, k: nat) -> bool
+  decreases t, arity(t) - k
+{
+  match t { TTuple(ts) => k < len(ts) && (nat_inside(ts[k]) || nat_parts(t, k + 1)), _ => false }
+}
+
+fn nat_in_list(t: typed.Ty) -> bool
+  decreases t
+{
+  match t {
+    TSeq(e) => nat_inside(e),
+    TSet(e) => nat_inside(e),
+    TMap(k, v) => nat_inside(k) || nat_inside(v),
+    TTuple(_) => nat_list_parts(t, 0),
+    _ => false,
+  }
+}
+
+fn nat_list_parts(t: typed.Ty, k: nat) -> bool
+  decreases t, arity(t) - k
+{
+  match t { TTuple(ts) => k < len(ts) && (nat_in_list(ts[k]) || nat_list_parts(t, k + 1)), _ => false }
+}
+
+// --- the parts of an expression -------------------------------------------------------------------
+
+// How many parts an expression has, and the k-th, in the order of its constructor (a missing bound
+// of a slice is not a part).
+fn parts(e: typed.TExpr) -> nat {
+  match e.kind {
+    KSeq(xs) => len(xs),
+    KTuple(xs) => len(xs),
+    KIndex(_, _) => 2,
+    KSlice(_, lo, hi) => 1 + (if option.is_some(lo) { 1 } else { 0 }) + (if option.is_some(hi) { 1 } else { 0 }),
+    KProj(_, _) => 1,
+    KCons(_, xs) => len(xs),
+    KField(_, _, _) => 1,
+    KMatch(_, arms) => 1 + len(arms),
+    KLen(_) => 1,
+    KCol(_, xs) => len(xs),
+    KQuantIn(_, _, _, _) => 2,
+    KCall(_, xs) => len(xs),
+    KNeg(_) => 1,
+    KNot(_) => 1,
+    KArith(_, _, _) => 2,
+    KConcat(_, _) => 2,
+    KCmp(_, _, _) => 2,
+    KEq(_, _) => 2,
+    KLogic(_, _, _) => 2,
+    KIf(_, _, _) => 3,
+    KQuant(_, _, _, _, _) => 3,
+    KToNat(_) => 1,
+    KConvert(_) => 1,
+    _ => 0,
+  }
+}
+
+fn part(e: typed.TExpr, k: nat) -> typed.TExpr
+  requires k < parts(e)
+{
+  match e.kind {
+    KSeq(xs) => xs[k],
+    KTuple(xs) => xs[k],
+    KIndex(a, b) => if k == 0 { a } else { b },
+    KSlice(s, lo, hi) =>
+      if k == 0 { s }
+      else {
+        match lo {
+          Some(x) => if k == 1 { x } else { match hi { Some(y) => y, None => s } },
+          None => match hi { Some(y) => y, None => s },
+        }
+      },
+    KProj(a, _) => a,
+    KCons(_, xs) => xs[k],
+    KField(a, _, _) => a,
+    KMatch(s, arms) => if k == 0 { s } else { arms[k - 1].body },
+    KLen(a) => a,
+    KCol(_, xs) => xs[k],
+    KQuantIn(_, _, c, b) => if k == 0 { c } else { b },
+    KCall(_, xs) => xs[k],
+    KNeg(a) => a,
+    KNot(a) => a,
+    KArith(_, a, b) => if k == 0 { a } else { b },
+    KConcat(a, b) => if k == 0 { a } else { b },
+    KCmp(_, a, b) => if k == 0 { a } else { b },
+    KEq(a, b) => if k == 0 { a } else { b },
+    KLogic(_, a, b) => if k == 0 { a } else { b },
+    KIf(c, a, b) => if k == 0 { c } else if k == 1 { a } else { b },
+    KQuant(_, _, lo, hi, b) => if k == 0 { lo } else if k == 1 { hi } else { b },
+    KToNat(a) => a,
+    KConvert(a) => a,
+    _ => e,
+  }
+}
+
+fn at(xs: seq<typed.TExpr>, k: nat, other: typed.TExpr) -> typed.TExpr {
+  if k < len(xs) { xs[k] } else { other }
+}
+
+// The expression with these parts in place of its own, and `f` for the name it calls.
+fn rebuilt(e: typed.TExpr, ps: seq<typed.TExpr>, f: string) -> typed.TExpr {
+  typed.TExpr(rebuilt_kind(e, ps, f), e.ty, e.start, e.stop)
+}
+
+fn rebuilt_kind(e: typed.TExpr, ps: seq<typed.TExpr>, f: string) -> typed.TKind {
+  match e.kind {
+    KSeq(_) => typed.KSeq(ps),
+    KTuple(_) => typed.KTuple(ps),
+    KIndex(a, b) => typed.KIndex(at(ps, 0, a), at(ps, 1, b)),
+    KSlice(s, lo, hi) =>
+      match lo {
+        Some(x) => typed.KSlice(at(ps, 0, s), option.Some(at(ps, 1, x)), match hi { Some(y) => option.Some(at(ps, 2, y)), None => hi }),
+        None => typed.KSlice(at(ps, 0, s), lo, match hi { Some(y) => option.Some(at(ps, 1, y)), None => hi }),
+      },
+    KProj(a, k) => typed.KProj(at(ps, 0, a), k),
+    KCons(k, _) => typed.KCons(k, ps),
+    KField(a, k, i) => typed.KField(at(ps, 0, a), k, i),
+    KMatch(s, arms) => typed.KMatch(at(ps, 0, s), rearmed(arms, ps, 0)),
+    KLen(a) => typed.KLen(at(ps, 0, a)),
+    KCol(op, _) => typed.KCol(op, ps),
+    KQuantIn(q, v, c, b) => typed.KQuantIn(q, v, at(ps, 0, c), at(ps, 1, b)),
+    KCall(_, _) => typed.KCall(f, ps),
+    KNeg(a) => typed.KNeg(at(ps, 0, a)),
+    KNot(a) => typed.KNot(at(ps, 0, a)),
+    KArith(op, a, b) => typed.KArith(op, at(ps, 0, a), at(ps, 1, b)),
+    KConcat(a, b) => typed.KConcat(at(ps, 0, a), at(ps, 1, b)),
+    KCmp(op, a, b) => typed.KCmp(op, at(ps, 0, a), at(ps, 1, b)),
+    KEq(a, b) => typed.KEq(at(ps, 0, a), at(ps, 1, b)),
+    KLogic(op, a, b) => typed.KLogic(op, at(ps, 0, a), at(ps, 1, b)),
+    KIf(c, a, b) => typed.KIf(at(ps, 0, c), at(ps, 1, a), at(ps, 2, b)),
+    KQuant(q, v, lo, hi, b) => typed.KQuant(q, v, at(ps, 0, lo), at(ps, 1, hi), at(ps, 2, b)),
+    KToNat(a) => typed.KToNat(at(ps, 0, a)),
+    KConvert(a) => typed.KConvert(at(ps, 0, a)),
+    _ => e.kind,
+  }
+}
+
+fn rearmed(arms: seq<typed.TArm>, ps: seq<typed.TExpr>, k: nat) -> seq<typed.TArm>
+  decreases len(arms) - k
+{
+  if k >= len(arms) { [] }
+  else { [typed.TArm(arms[k].case, arms[k].names, at(ps, k + 1, arms[k].body))] + rearmed(arms, ps, k + 1) }
+}
+
+fn data_of(t: typed.Ty) -> string {
+  match t { TData(n) => n, _ => "" }
+}
+
+// --- the parts of a statement ------------------------------------------------------------------
+
+// The statements of a block of s: 0 the block of an if or of a while, 1 the else block.
+fn block_of(s: typed.TStmt, which: nat) -> seq<typed.TStmt> {
+  match s.kind {
+    TIf(_, a, b) => if which == 0 { a } else { b },
+    TWhile(_, _, _, b) => if which == 0 { b } else { [] },
+    _ => [],
+  }
+}
+
+fn block_len(s: typed.TStmt, which: nat) -> nat {
+  len(block_of(s, which))
+}
+
+fn block_at(s: typed.TStmt, which: nat, k: nat) -> typed.TStmt
+  requires k < block_len(s, which)
+{
+  match s.kind {
+    TIf(_, a, b) => if which == 0 { a[k] } else { b[k] },
+    TWhile(_, _, _, b) => if which == 0 { b[k] } else { s },
+    _ => s,
+  }
+}
+
+// A block as the one block of a statement that holds it, to walk it as a part of that statement.
+fn holder(items: seq<typed.TStmt>) -> typed.TStmt {
+  typed.TStmt(typed.TIf(typed.TExpr(typed.KBool(true), typed.TBool, 0, 0), items, []), 0, 0)
+}
+
+// --- what the backends share (Codegen.fs) ------------------------------------------------------------
+
+// Does this expression build a new list, map or set, which nothing else refers to?
+fn is_fresh(e: typed.TExpr) -> bool
+  decreases e
+{
+  match e.kind {
+    KSeq(_) => true,
+    KConcat(_, _) => true,
+    KSlice(_, _, _) => true,
+    KCol(op, _) => op in set_of(["MapOf", "SetOf", "Put", "MapRemove", "SetAdd", "SetRemove", "Keys", "Union", "Inter", "Diff", "Sorted"]),
+    KIf(_, a, b) => is_fresh(a) && is_fresh(b),
+    _ => false,
+  }
+}
+
+// The variables an expression uses as a whole value that may be kept (`whole`: the value itself is
+// only read, in a concatenation, a length, an index, a slice, a comparison or a return).
+fn uses(e: typed.TExpr, whole: bool) -> set<string>
+  decreases e
+{
+  match e.kind {
+    KVar(n) => if whole { set_of([]) } else { set_of([n]) },
+    KConcat(_, _) => uses_from(e, 0, true, true),
+    KEq(_, _) => uses_from(e, 0, true, true),
+    KLen(_) => uses_from(e, 0, true, true),
+    KIndex(_, _) => uses_from(e, 0, true, false),
+    KSlice(_, _, _) => uses_from(e, 0, true, false),
+    KQuantIn(_, _, _, _) => uses_from(e, 0, true, false),
+    KCol(op, xs) =>
+      if op == "Put" && len(xs) == 3 { uses_from(e, 0, true, false) }
+      else if op == "MapOf" || op == "SetOf" { uses_from(e, 0, false, false) }
+      else { uses_from(e, 0, true, true) },
+    _ => uses_from(e, 0, false, false),
+  }
+}
+
+fn uses_from(e: typed.TExpr, k: nat, first: bool, rest: bool) -> set<string>
+  decreases e, 0, parts(e) - k
+{
+  if k >= parts(e) { set_of([]) }
+  else { union(uses(part(e, k), if k == 0 { first } else { rest }), uses_from(e, k + 1, first, rest)) }
+}
+
+// The mutable lists, maps and sets that always hold a value of their own: changed in place.
+fn appendable(items: seq<typed.TStmt>, checked: bool) -> set<string> {
+  diff(cands(holder(items)), shared(holder(items), checked))
+}
+
+fn cands(s: typed.TStmt) -> set<string>
+  decreases s
+{
+  match s.kind {
+    TLet(m, n, t, v) => if !is_lemma_binding(n) && m && is_col_type(t) && is_fresh(v) { set_of([n]) } else { set_of([]) },
+    TIf(_, _, _) => union(cands_block(s, 0, 0), cands_block(s, 1, 0)),
+    TWhile(_, _, _, _) => cands_block(s, 0, 0),
+    _ => set_of([]),
+  }
+}
+
+fn cands_block(s: typed.TStmt, which: nat, k: nat) -> set<string>
+  decreases s, 1, block_len(s, which) - k
+{
+  if k >= block_len(s, which) { set_of([]) } else { union(cands(block_at(s, which, k)), cands_block(s, which, k + 1)) }
+}
+
+fn shared(s: typed.TStmt, checked: bool) -> set<string>
+  decreases s
+{
+  match s.kind {
+    TLet(m, n, t, v) =>
+      if is_lemma_binding(n) { set_of([]) }
+      else { union(if m && is_col_type(t) && is_fresh(v) { set_of([]) } else { set_of([n]) }, uses(v, false)) },
+    TAssign(n, v) => union(if is_fresh(v) { set_of([]) } else { set_of([n]) }, uses(v, false)),
+    TIf(c, _, _) => union(uses(c, false), union(shared_block(s, 0, 0, checked), shared_block(s, 1, 0, checked))),
+    TWhile(c, invs, _, _) => union(uses(c, false), union(if checked { uses_all(invs, 0) } else { set_of([]) }, shared_block(s, 0, 0, checked))),
+    TAssert(e) => if checked { uses(e, false) } else { set_of([]) },
+    TReturn(e) => uses(e, true),
+  }
+}
+
+fn shared_block(s: typed.TStmt, which: nat, k: nat, checked: bool) -> set<string>
+  decreases s, 1, block_len(s, which) - k
+{
+  if k >= block_len(s, which) { set_of([]) } else { union(shared(block_at(s, which, k), checked), shared_block(s, which, k + 1, checked)) }
+}
+
+fn uses_all(xs: seq<typed.TExpr>, k: nat) -> set<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { set_of([]) } else { union(uses(xs[k], false), uses_all(xs, k + 1)) }
+}
+
+// A requires cheap enough to check at every public call: no quantifier, and no call, which could hide one.
+fn cheap(e: typed.TExpr) -> bool
+  decreases e
+{
+  match e.kind {
+    KQuant(_, _, _, _, _) => false,
+    KQuantIn(_, _, _, _) => false,
+    KCall(_, _) => false,
+    KMatch(_, _) => false,
+    _ => cheap_from(e, 0),
+  }
+}
+
+fn cheap_from(e: typed.TExpr, k: nat) -> bool
+  decreases e, 0, parts(e) - k
+{
+  k >= parts(e) || (cheap(part(e, k)) && cheap_from(e, k + 1))
+}
+
+// --- tail calls --------------------------------------------------------------------------------------
+
+// The statements and the count of names a part of the loop took.
+struct TI {
+  items: seq<typed.TStmt>,
+  temps: nat,
+}
+
+fn is_recursive(f: typed.TFn) -> bool {
+  len(f.cycle) > 0
+}
+
+fn is_tail(f: typed.TFn, e: typed.TExpr) -> bool {
+  match e.kind { KCall(n, _) => n == f.name, _ => false }
+}
+
+fn has_tail(f: typed.TFn, e: typed.TExpr) -> bool
+  decreases e
+{
+  match e.kind {
+    KIf(_, a, b) => has_tail(f, a) || has_tail(f, b),
+    KLogic(op, _, b) => (op == "&&" || op == "||") && has_tail(f, b),
+    KMatch(_, _) => tail_arms(f, e, 1),
+    KToNat(x) => has_tail(f, x),
+    _ => is_tail(f, e),
+  }
+}
+
+fn tail_arms(f: typed.TFn, e: typed.TExpr, k: nat) -> bool
+  decreases e, 0, parts(e) - k
+{
+  k < parts(e) && (has_tail(f, part(e, k)) || tail_arms(f, e, k + 1))
+}
+
+fn stmt_at(k: typed.TStmtKind, e: typed.TExpr) -> typed.TStmt {
+  typed.TStmt(k, e.start, e.stop)
+}
+
+fn boolean(e: typed.TExpr, b: bool) -> typed.TExpr {
+  typed.TExpr(typed.KBool(b), typed.TBool, e.start, e.stop)
+}
+
+fn ret(e: typed.TExpr, t: nat) -> TI {
+  TI([stmt_at(typed.TReturn(e), e)], t)
+}
+
+fn tail_name(k: nat) -> string {
+  "_quod_tail" + num(k)
+}
+
+// An expression that ends by a call of f to itself, as statements: the call assigns the parameters,
+// and the loop that holds them goes round again.
+fn tail_items(d: map<string, typed.Data>, f: typed.TFn, e: typed.TExpr, t: nat) -> TI
+  decreases e
+{
+  match e.kind {
+    KIf(c, a, b) =>
+      if has_tail(f, e) {
+        match tail_items(d, f, a, t) {
+          TI(sa, t1) => match tail_items(d, f, b, t1) { TI(sb, t2) => TI([stmt_at(typed.TIf(c, sa, sb), e)], t2) },
+        }
+      }
+      else { ret(e, t) },
+    KLogic(op, a, b) =>
+      if op == "&&" && has_tail(f, b) {
+        match tail_items(d, f, b, t) { TI(sb, t1) => TI([stmt_at(typed.TIf(a, sb, [stmt_at(typed.TReturn(boolean(e, false)), e)]), e)], t1) }
+      }
+      else if op == "||" && has_tail(f, b) {
+        match tail_items(d, f, b, t) { TI(sb, t1) => TI([stmt_at(typed.TIf(a, [stmt_at(typed.TReturn(boolean(e, true)), e)], sb), e)], t1) }
+      }
+      else { ret(e, t) },
+    KToNat(x) => if has_tail(f, x) { tail_items(d, f, x, t) } else { ret(e, t) },
+    KMatch(s, _) =>
+      if has_tail(f, e) {
+        match tail_chain(d, f, e, typed.TExpr(typed.KVar(tail_name(t + 1)), s.ty, s.start, s.stop), 0, t + 1) {
+          TI(xs, t1) => TI([stmt_at(typed.TLet(false, tail_name(t + 1), s.ty, s), e)] + xs, t1),
+        }
+      }
+      else { ret(e, t) },
+    KCall(_, args) => if is_tail(f, e) { TI(tail_lets(f, args, t, 0) + tail_sets(f, e, t, 0), t + len(f.params)) } else { ret(e, t) },
+    _ => ret(e, t),
+  }
+}
+
+// The arms of a match, from the k-th, each but the last as an if on its case.
+fn tail_chain(d: map<string, typed.Data>, f: typed.TFn, e: typed.TExpr, held: typed.TExpr, k: nat, t: nat) -> TI
+  decreases e, 0, parts(e) - k
+{
+  match e.kind {
+    KMatch(_, arms) =>
+      if k >= len(arms) { TI([], t) }
+      else {
+        match tail_items(d, f, arms[k].body, t) {
+          TI(body, t1) =>
+            if k + 1 == len(arms) { TI(arm_lets(d, e, held, k) + body, t1) }
+            else {
+              match tail_chain(d, f, e, held, k + 1, t1) {
+                TI(rest, t2) => TI([stmt_at(typed.TIf(case_test(e, held, k), arm_lets(d, e, held, k) + body, rest), e)], t2),
+              }
+            }
+        }
+      },
+    _ => TI([], t),
+  }
+}
+
+// Whether the held value is of the case of the k-th arm: a match that says so.
+fn case_test(e: typed.TExpr, held: typed.TExpr, k: nat) -> typed.TExpr {
+  match e.kind {
+    KMatch(_, arms) => if k < len(arms) { typed.TExpr(typed.KMatch(held, test_arms(e, arms, arms[k].case, 0)), typed.TBool, e.start, e.stop) } else { e },
+    _ => e,
+  }
+}
+
+fn test_arms(e: typed.TExpr, arms: seq<typed.TArm>, c: nat, k: nat) -> seq<typed.TArm>
+  decreases len(arms) - k
+{
+  if k >= len(arms) { [] }
+  else { [typed.TArm(arms[k].case, blanks(arms[k].names, 0), boolean(e, arms[k].case == c))] + test_arms(e, arms, c, k + 1) }
+}
+
+fn blanks(ns: seq<string>, k: nat) -> seq<string>
+  decreases len(ns) - k
+{
+  if k >= len(ns) { [] } else { ["_"] + blanks(ns, k + 1) }
+}
+
+// The names of the k-th arm, each bound to its field of the held value.
+fn arm_lets(d: map<string, typed.Data>, e: typed.TExpr, held: typed.TExpr, k: nat) -> seq<typed.TStmt> {
+  match e.kind {
+    KMatch(_, arms) =>
+      if k < len(arms) && data_of(held.ty) in d && arms[k].case < len(d[data_of(held.ty)].cases) {
+        field_lets(e, held, arms[k].case, arms[k].names, d[data_of(held.ty)].cases[arms[k].case].fields, 0)
+      }
+      else { [] },
+    _ => [],
+  }
+}
+
+fn field_lets(e: typed.TExpr, held: typed.TExpr, c: nat, ns: seq<string>, fs: seq<typed.DField>, i: nat) -> seq<typed.TStmt>
+  decreases len(ns) - i
+{
+  if i >= len(ns) { [] }
+  else if ns[i] == "_" || i >= len(fs) { field_lets(e, held, c, ns, fs, i + 1) }
+  else {
+    [stmt_at(typed.TLet(false, ns[i], fs[i].ty, typed.TExpr(typed.KField(held, c, i), fs[i].ty, e.start, e.stop)), e)]
+    + field_lets(e, held, c, ns, fs, i + 1)
+  }
+}
+
+fn tail_lets(f: typed.TFn, args: seq<typed.TExpr>, t: nat, k: nat) -> seq<typed.TStmt>
+  decreases len(f.params) - k
+{
+  if k >= len(f.params) || k >= len(args) { [] }
+  else { [stmt_at(typed.TLet(false, tail_name(t + k + 1), f.params[k].ty, args[k]), args[k])] + tail_lets(f, args, t, k + 1) }
+}
+
+fn tail_sets(f: typed.TFn, e: typed.TExpr, t: nat, k: nat) -> seq<typed.TStmt>
+  decreases len(f.params) - k
+{
+  if k >= len(f.params) { [] }
+  else {
+    [stmt_at(typed.TAssign(f.params[k].name, typed.TExpr(typed.KVar(tail_name(t + k + 1)), f.params[k].ty, e.start, e.stop)), e)]
+    + tail_sets(f, e, t, k + 1)
+  }
+}
+
+fn param_vars(f: typed.TFn, e: typed.TExpr, k: nat) -> seq<typed.TExpr>
+  decreases len(f.params) - k
+{
+  if k >= len(f.params) { [] }
+  else { [typed.TExpr(typed.KVar(f.params[k].name), f.params[k].ty, e.start, e.stop)] + param_vars(f, e, k + 1) }
+}
+
+fn with_body(f: typed.TFn, b: typed.TBody) -> typed.TFn {
+  typed.TFn(f.name, f.params, f.ret, f.pre, f.post, f.props, f.relax, f.measure, b, f.is_expr_fn, f.cycle, f.is_lemma, f.run_by, f.is_private, f.start, f.stop)
+}
+
+fn loop_of(e: typed.TExpr, items: seq<typed.TStmt>) -> typed.TBody {
+  typed.TStmtBody([stmt_at(typed.TWhile(boolean(e, true), [], typed.TExpr(typed.KInt(0), typed.TInt, e.start, e.stop), items), e)])
+}
+
+fn last_return(items: seq<typed.TStmt>) -> option.Option<typed.TExpr> {
+  if len(items) == 0 { option.None }
+  else { match items[len(items) - 1].kind { TReturn(e) => option.Some(e), _ => option.None } }
+}
+
+// An expression function that ends by calling itself runs as a loop, whatever the length of its
+// input; a function run by another is that call. What is proved is the function: this is only how it runs.
+fn tail_to_loop(d: map<string, typed.Data>, f: typed.TFn) -> typed.TFn {
+  match f.body {
+    TExprBody(e) =>
+      match f.run_by {
+        Some(g) => with_body(f, typed.TExprBody(typed.TExpr(typed.KCall(g, param_vars(f, e, 0)), f.ret, e.start, e.stop))),
+        None => if is_recursive(f) && has_tail(f, e) { with_body(f, loop_of(e, tail_items(d, f, e, 0).items)) } else { f },
+      },
+    TStmtBody(items) =>
+      match last_return(items) {
+        Some(e) =>
+          if is_recursive(f) && !option.is_some(f.run_by) && has_tail(f, e) {
+            with_body(f, loop_of(e, items[..len(items) - 1] + tail_items(d, f, e, 0).items))
+          }
+          else { f },
+        None => f,
+      },
+  }
+}
+
+// --- modules: the flattened program, seen from one module -----------------------------------------
+
+// Is the name of module m ("" for the file itself)?
+fn mine(m: string, n: string) -> bool {
+  if m == "" { !has_module(n) } else { has_module(n) && module_of(n) == m }
+}
+
+fn short_in(m: string, n: string) -> string {
+  if m != "" && mine(m, n) { short_name(n) } else { n }
+}
+
+// The calls of an expression, with the module's own functions under their short names.
+fn rn(e: typed.TExpr, m: string) -> typed.TExpr
+  decreases e
+{
+  rebuilt(e, rn_from(e, m, 0), match e.kind { KCall(f, _) => short_in(m, f), _ => "" })
+}
+
+fn rn_from(e: typed.TExpr, m: string, k: nat) -> seq<typed.TExpr>
+  decreases e, 0, parts(e) - k
+{
+  if k >= parts(e) { [] } else { [rn(part(e, k), m)] + rn_from(e, m, k + 1) }
+}
+
+fn rn_all(xs: seq<typed.TExpr>, m: string, k: nat) -> seq<typed.TExpr>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [rn(xs[k], m)] + rn_all(xs, m, k + 1) }
+}
+
+fn rn_stmt(s: typed.TStmt, m: string) -> typed.TStmt
+  decreases s
+{
+  typed.TStmt(
+    match s.kind {
+      TLet(mu, n, t, v) => typed.TLet(mu, n, t, rn(v, m)),
+      TAssign(n, v) => typed.TAssign(n, rn(v, m)),
+      TIf(c, _, _) => typed.TIf(rn(c, m), rn_block(s, 0, 0, m), rn_block(s, 1, 0, m)),
+      TWhile(c, invs, dm, _) => typed.TWhile(rn(c, m), rn_all(invs, m, 0), rn(dm, m), rn_block(s, 0, 0, m)),
+      TAssert(x) => typed.TAssert(rn(x, m)),
+      TReturn(x) => typed.TReturn(rn(x, m)),
+    },
+    s.start, s.stop)
+}
+
+fn rn_block(s: typed.TStmt, which: nat, k: nat, m: string) -> seq<typed.TStmt>
+  decreases s, 1, block_len(s, which) - k
+{
+  if k >= block_len(s, which) { [] } else { [rn_stmt(block_at(s, which, k), m)] + rn_block(s, which, k + 1, m) }
+}
+
+fn rn_fn(f: typed.TFn, m: string) -> typed.TFn {
+  typed.TFn(short_in(m, f.name), f.params, f.ret, rn_all(f.pre, m, 0), rn_all(f.post, m, 0), rn_all(f.props, m, 0),
+            match f.relax { Some(l) => option.Some(typed.TLoose(l.left, l.right, rn(l.relation, m))), None => f.relax },
+            match f.measure { Some(x) => option.Some(rn(x, m)), None => f.measure },
+            match f.body {
+              TExprBody(x) => typed.TExprBody(rn(x, m)),
+              TStmtBody(items) => typed.TStmtBody(rn_block(holder(items), 0, 0, m)),
+            },
+            f.is_expr_fn, f.cycle, f.is_lemma,
+            match f.run_by { Some(g) => option.Some(short_in(m, g)), None => f.run_by },
+            f.is_private, f.start, f.stop)
+}
+
+fn types_of(ts: seq<typed.Data>, m: string, k: nat) -> seq<typed.Data>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] } else if mine(m, ts[k].name) { [ts[k]] + types_of(ts, m, k + 1) } else { types_of(ts, m, k + 1) }
+}
+
+fn fns_of(fs: seq<typed.TFn>, m: string, k: nat) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else if mine(m, fs[k].name) { [rn_fn(fs[k], m)] + fns_of(fs, m, k + 1) } else { fns_of(fs, m, k + 1) }
+}
+
+// The types and functions of module m ("" for the file itself), the functions under their short names.
+// A call to another module keeps its full name, by which the generator knows it is one.
+fn module_view(p: typed.TProgram, m: string) -> typed.TProgram {
+  typed.TProgram(types_of(p.types, m, 0), fns_of(p.fns, m, 0))
+}
+
+// The names an expression calls, and the data types it builds or matches on.
+fn calls(e: typed.TExpr) -> set<string>
+  decreases e
+{
+  union(
+    match e.kind {
+      KCall(f, _) => set_of([f]),
+      KCons(_, _) => if data_of(e.ty) == "" { set_of([]) } else { set_of([data_of(e.ty)]) },
+      KMatch(s, _) => if data_of(s.ty) == "" { set_of([]) } else { set_of([data_of(s.ty)]) },
+      _ => set_of([]),
+    },
+    calls_from(e, 0))
+}
+
+fn calls_from(e: typed.TExpr, k: nat) -> set<string>
+  decreases e, 0, parts(e) - k
+{
+  if k >= parts(e) { set_of([]) } else { union(calls(part(e, k)), calls_from(e, k + 1)) }
+}
+
+fn calls_all(xs: seq<typed.TExpr>, k: nat) -> set<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { set_of([]) } else { union(calls(xs[k]), calls_all(xs, k + 1)) }
+}
+
+// The calls of statements: in the code only (`code`: not the lemmas, the assertions, the invariants
+// and the measures), or all of them.
+fn calls_stmt(s: typed.TStmt, code: bool) -> set<string>
+  decreases s
+{
+  match s.kind {
+    TLet(_, n, _, v) => if code && is_lemma_binding(n) { set_of([]) } else { calls(v) },
+    TAssign(_, v) => calls(v),
+    TReturn(v) => calls(v),
+    TAssert(v) => if code { set_of([]) } else { calls(v) },
+    TIf(c, _, _) => union(calls(c), union(calls_block(s, 0, 0, code), calls_block(s, 1, 0, code))),
+    TWhile(c, invs, dm, _) =>
+      union(calls(c), union(if code { set_of([]) } else { union(calls_all(invs, 0), calls(dm)) }, calls_block(s, 0, 0, code))),
+  }
+}
+
+fn calls_block(s: typed.TStmt, which: nat, k: nat, code: bool) -> set<string>
+  decreases s, 1, block_len(s, which) - k
+{
+  if k >= block_len(s, which) { set_of([]) } else { union(calls_stmt(block_at(s, which, k), code), calls_block(s, which, k + 1, code)) }
+}
+
+// What the code of a function calls: its body (not when another function runs it), and that one.
+fn code_calls(f: typed.TFn) -> set<string> {
+  union(
+    match f.body {
+      TExprBody(e) => if option.is_some(f.run_by) { set_of([]) } else { calls(e) },
+      TStmtBody(items) => calls_block(holder(items), 0, 0, true),
+    },
+    match f.run_by { Some(g) => set_of([g]), None => set_of([]) })
+}
+
+// Everything a function names: its contract, its measure and its body.
+fn all_calls(f: typed.TFn) -> set<string> {
+  union(calls_all(f.pre, 0), union(calls_all(f.post, 0), union(calls_all(f.props, 0),
+  union(match f.relax { Some(l) => calls(l.relation), None => set_of([]) },
+  union(match f.measure { Some(x) => calls(x), None => set_of([]) },
+  match f.body {
+    TExprBody(e) => calls(e),
+    TStmtBody(items) => calls_block(holder(items), 0, 0, false),
+  })))))
+}
+
+fn fn_index(fs: seq<typed.TFn>, k: nat, acc: map<string, typed.TFn>) -> map<string, typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { fn_index(fs, k + 1, put(acc, fs[k].name, fs[k])) }
+}
+
+fn root_names(fs: seq<typed.TFn>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else if !fs[k].is_private || fs[k].is_lemma { [fs[k].name] + root_names(fs, k + 1) } else { root_names(fs, k + 1) }
+}
+
+fn call_total(fs: seq<typed.TFn>, k: nat) -> nat
+  decreases len(fs) - k
+{
+  if k >= len(fs) { 0 } else { len(sorted(code_calls(fs[k]))) + call_total(fs, k + 1) }
+}
+
+// The names the code reaches from the roots, one name at a time from a list of names to visit.
+fn reach(by: map<string, typed.TFn>, todo: seq<string>, needed: set<string>, fuel: nat) -> set<string>
+  decreases fuel
+{
+  if fuel == 0 || len(todo) == 0 { needed }
+  else if todo[0] in needed { reach(by, todo[1..], needed, fuel - 1) }
+  else if todo[0] in by { reach(by, sorted(code_calls(by[todo[0]])) + todo[1..], add(needed, todo[0]), fuel - 1) }
+  else { reach(by, todo[1..], add(needed, todo[0]), fuel - 1) }
+}
+
+fn keep_needed(fs: seq<typed.TFn>, needed: set<string>, k: nat) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else if fs[k].name in needed { [fs[k]] + keep_needed(fs, needed, k + 1) } else { keep_needed(fs, needed, k + 1) }
+}
+
+// A private function that only contracts and proofs call has no use in the code: it is left out.
+fn without_contract_only_helpers(v: typed.TProgram) -> typed.TProgram {
+  typed.TProgram(v.types,
+    keep_needed(v.fns, reach(fn_index(v.fns, 0, map_of([])), root_names(v.fns, 0), set_of([]), len(root_names(v.fns, 0)) + call_total(v.fns, 0) + 1), 0))
+}
+
+fn modules_named(names: seq<string>, k: nat) -> set<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { set_of([]) } else if has_module(names[k]) { add(modules_named(names, k + 1), module_of(names[k])) } else { modules_named(names, k + 1) }
+}
+
+fn view_calls(fs: seq<typed.TFn>, k: nat) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { set_of([]) } else { union(all_calls(fs[k]), view_calls(fs, k + 1)) }
+}
+
+fn type_names(ts: seq<typed.Data>, k: nat) -> seq<string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] } else { [ts[k].name] + type_names(ts, k + 1) }
+}
+
+fn fn_names(fs: seq<typed.TFn>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k].name] + fn_names(fs, k + 1) }
+}
+
+// The modules a view calls, in order.
+fn called_modules(v: typed.TProgram) -> seq<string> {
+  sorted(diff(modules_named(sorted(view_calls(v.fns, 0)), 0), modules_named(type_names(v.types, 0), 0)))
+}
+
+fn distinct_modules(names: seq<string>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { acc }
+  else if has_module(names[k]) && !has_text(acc, module_of(names[k]), 0) { distinct_modules(names, k + 1, acc + [module_of(names[k])]) }
+  else { distinct_modules(names, k + 1, acc) }
+}
+
+fn has_text(xs: seq<string>, s: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == s || has_text(xs, s, k + 1))
+}
+
+// The imported modules of a flattened program, in the order of their types, then of their functions.
+fn imported_modules(p: typed.TProgram) -> seq<string> {
+  distinct_modules(type_names(p.types, 0) + fn_names(p.fns, 0), 0, [])
+}
+
+// --- expressions -------------------------------------------------------------------------------------
+
+// What the generation of a function knows: the data types, the functions checked at run time (by
+// their short names), the types of this module, whether this function is checked, and the
+// variables it changes in place.
+struct Cx {
+  d: map<string, typed.Data>,
+  checks: set<string>,
+  local: set<string>,
+  checking: bool,
+  in_place: set<string>,
+}
+
+// How many names writing an expression takes: one for each match and each removal from a map.
+fn fresh_count(e: typed.TExpr) -> nat
+  decreases e
+{
+  (match e.kind { KMatch(_, _) => 1, KCol(op, _) => if op == "MapRemove" { 1 } else { 0 }, _ => 0 }) + fresh_from(e, 0)
+}
+
+fn fresh_from(e: typed.TExpr, k: nat) -> nat
+  decreases e, 0, parts(e) - k
+{
+  if k >= parts(e) { 0 } else { fresh_count(part(e, k)) + fresh_from(e, k + 1) }
+}
+
+// The Python class of a case: a copy of a generic has a name of its own for each case.
+fn case_class(d: map<string, typed.Data>, n: string, k: nat) -> string {
+  if n in d && k < len(d[n].cases) {
+    py_name(if d[n].origin != d[n].name { short_name(n) + "_" + short_name(d[n].cases[k].name) } else { short_name(d[n].cases[k].name) })
+  }
+  else { "?" }
+}
+
+// Through its module if the type is not of this one, or else through an alias no local can shadow.
+fn qualified(cx: Cx, n: string, cls: string) -> string {
+  if has_module(n) && !(n in cx.local) { "_quod_m_" + module_of(n) + "." + cls } else { "_quod_c_" + cls }
+}
+
+// What a bounded type promises, where a function checked at run time computes it.
+fn fit(cx: Cx, t: typed.Ty, term: string) -> string {
+  if cx.checking && is_bounded(t) { "_quod_fit(" + term + ", " + low(t) + ", " + high(t) + ", \"" + ty_text(t) + "\")" } else { term }
+}
+
+fn field_name(d: map<string, typed.Data>, t: typed.Ty, k: nat, i: nat) -> string {
+  if data_of(t) in d && k < len(d[data_of(t)].cases) && i < len(d[data_of(t)].cases[k].fields) { d[data_of(t)].cases[k].fields[i].name } else { "?" }
+}
+
+// The Python of an expression; n is the counter of names before it.
+fn py(cx: Cx, e: typed.TExpr, n: nat) -> string
+  decreases e
+{
+  match e.kind {
+    KInt(v) => if e.ty == typed.TChar { "\"" + py_char(v) + "\"" } else if v < 0 { "(" + num(v) + ")" } else { num(v) },
+    KBool(b) => if b { "True" } else { "False" },
+    KVar(x) => py_name(x),
+    KResult => "_quod_result",
+    KSeq(xs) =>
+      if e.ty == typed.TSeq(typed.TChar) {
+        if all_ints(xs, 0) { "\"" + py_chars(xs, 0) + "\"" } else { "\"\".join([" + py_items(cx, e, 0, n) + "])" }
+      }
+      else { "[" + py_items(cx, e, 0, n) + "]" },
+    KTuple(_) => "(" + py_items(cx, e, 0, n) + ")",
+    KIndex(s, i) =>
+      if cx.checking { "_quod_at(" + py(cx, s, n) + ", " + py(cx, i, after(n, s)) + ")" }
+      else { py(cx, s, n) + "[" + py(cx, i, after(n, s)) + "]" },
+    KSlice(s, lo, hi) => py_slice(cx, e, n),
+    KProj(t, k) => py(cx, t, n) + "[" + num(k) + "]",
+    KCol(_, _) => py_col(cx, e, n),
+    KQuantIn(q, v, c, b) => quant_fn(q) + "(" + py(cx, b, n) + " for " + py_name(v) + " in " + py(cx, c, after(n, b)) + ")",
+    KCons(k, _) => qualified(cx, data_of(e.ty), case_class(cx.d, data_of(e.ty), k)) + "(" + py_items(cx, e, 0, n) + ")",
+    KField(a, k, i) => py(cx, a, n) + "." + py_name(field_name(cx.d, a.ty, k, i)),
+    KMatch(s, arms) =>
+      "(lambda _quod_m" + num(n + 1) + ": " + py_chain(cx, e, 0, n + 1, "_quod_m" + num(n + 1)) + ")(" + py(cx, s, arms_after(n, e)) + ")",
+    KLen(s) => "_quod_len(" + py(cx, s, n) + ")",
+    KCall(f, _) => impl_name(f) + "(" + py_items(cx, e, 0, n) + ")",
+    KNeg(x) => fit(cx, e.ty, "(-" + py(cx, x, n) + ")"),
+    KNot(x) => "(not " + py(cx, x, n) + ")",
+    KArith(op, a, b) =>
+      fit(cx, e.ty,
+        if op == "/" { "_quod_div(" + py(cx, a, n) + ", " + py(cx, b, after(n, a)) + ")" }
+        else if op == "%" { "_quod_mod(" + py(cx, a, n) + ", " + py(cx, b, after(n, a)) + ")" }
+        else { "(" + py(cx, a, n) + " " + op + " " + py(cx, b, after(n, a)) + ")" }),
+    KConcat(a, b) => "(" + py(cx, a, n) + " + " + py(cx, b, after(n, a)) + ")",
+    KCmp(op, a, b) => "(" + py(cx, a, n) + " " + op + " " + py(cx, b, after(n, a)) + ")",
+    KEq(a, b) => "(" + py(cx, a, n) + " == " + py(cx, b, after(n, a)) + ")",
+    KLogic(op, a, b) =>
+      if op == "&&" { "(" + py(cx, a, n) + " and " + py(cx, b, after(n, a)) + ")" }
+      else if op == "||" { "(" + py(cx, a, n) + " or " + py(cx, b, after(n, a)) + ")" }
+      else if op == "==>" { "((not " + py(cx, a, n) + ") or " + py(cx, b, after(n, a)) + ")" }
+      else { "(" + py(cx, a, n) + " == " + py(cx, b, after(n, a)) + ")" },
+    KIf(c, a, b) => "(" + py(cx, a, n) + " if " + py(cx, c, after(n, a)) + " else " + py(cx, b, after(after(n, a), c)) + ")",
+    KQuant(q, v, lo, hi, b) =>
+      quant_fn(q) + "(" + py(cx, b, n) + " for " + py_name(v) + " in _quod_range(" + py(cx, lo, after(n, b)) + ", "
+      + py(cx, hi, after(after(n, b), lo)) + "))",
+    KToNat(x) => if cx.checking { "_quod_fit_nat(" + py(cx, x, n) + ")" } else { py(cx, x, n) },
+    KConvert(x) =>
+      if is_bounded(e.ty) { fit(cx, e.ty, py(cx, x, n)) }
+      else if cx.checking && e.ty == typed.TChar { "_quod_fit_char(" + py(cx, x, n) + ")" }
+      else { (if e.ty == typed.TChar { "_quod_chr(" } else { "_quod_ord(" }) + py(cx, x, n) + ")" },
+  }
+}
+
+fn quant_fn(q: bool) -> string {
+  if q { "_quod_all" } else { "_quod_any" }
+}
+
+// The parts of e from the k-th, with commas.
+fn py_items(cx: Cx, e: typed.TExpr, k: nat, n: nat) -> string
+  decreases e, 0, parts(e) - k
+{
+  if k >= parts(e) { "" } else { comma(k) + py(cx, part(e, k), n) + py_items(cx, e, k + 1, after(n, part(e, k))) }
+}
+
+fn py_slice(cx: Cx, e: typed.TExpr, n: nat) -> string
+  decreases e, 0
+{
+  match e.kind {
+    KSlice(s, lo, hi) =>
+      if cx.checking {
+        "_quod_slice(" + py(cx, s, n) + ", "
+        + (match lo { Some(x) => py(cx, x, after(n, s)), None => "0" }) + ", "
+        + (match hi { Some(y) => py(cx, y, lo_after(after(n, s), lo)), None => "_quod_len(" + py(cx, s, n) + ")" }) + ")"
+      }
+      else {
+        py(cx, s, n) + "["
+        + (match lo { Some(x) => py(cx, x, after(n, s)), None => "" }) + ":"
+        + (match hi { Some(y) => py(cx, y, lo_after(after(n, s), lo)), None => "" }) + "]"
+      },
+    _ => "",
+  }
+}
+
+// The counter after an expression, after an optional one, after the arms of a match (and its own name).
+fn after(n: nat, e: typed.TExpr) -> nat {
+  n + fresh_count(e)
+}
+
+fn lo_after(n: nat, o: option.Option<typed.TExpr>) -> nat {
+  n + lo_count(o)
+}
+
+fn arms_after(n: nat, e: typed.TExpr) -> nat {
+  n + 1 + fresh_from(e, 1)
+}
+
+fn lo_count(o: option.Option<typed.TExpr>) -> nat {
+  match o { Some(x) => fresh_count(x), None => 0 }
+}
+
+// The arms of a match from the k-th, each but the last as a test of the case of the value.
+fn py_chain(cx: Cx, e: typed.TExpr, k: nat, n: nat, m: string) -> string
+  decreases e, 0, parts(e) - k
+{
+  match e.kind {
+    KMatch(s, arms) =>
+      if k >= len(arms) { "" }
+      else if k + 1 == len(arms) { py_arm(cx, e, k, n, m) }
+      else {
+        "(" + py_arm(cx, e, k, n, m) + " if _quod_type(" + m + ") is " + qualified(cx, data_of(s.ty), case_class(cx.d, data_of(s.ty), arms[k].case))
+        + " else " + py_chain(cx, e, k + 1, after(n, arms[k].body), m) + ")"
+      },
+    _ => "",
+  }
+}
+
+// An arm: its value, under a lambda for each name of its case.
+fn py_arm(cx: Cx, e: typed.TExpr, k: nat, n: nat, m: string) -> string
+  decreases e, 0, parts(e) - k, 0
+{
+  match e.kind {
+    KMatch(s, arms) => if k < len(arms) { lambdas(cx.d, s.ty, arms[k].case, arms[k].names, 0, m, py(cx, arms[k].body, n)) } else { "" },
+    _ => "",
+  }
+}
+
+fn lambdas(d: map<string, typed.Data>, t: typed.Ty, c: nat, names: seq<string>, i: nat, m: string, inner: string) -> string
+  decreases len(names) - i
+{
+  if i >= len(names) { inner }
+  else if names[i] == "_" { lambdas(d, t, c, names, i + 1, m, inner) }
+  else { "(lambda " + py_name(names[i]) + ": " + lambdas(d, t, c, names, i + 1, m, inner) + ")(" + m + "." + py_name(field_name(d, t, c, i)) + ")" }
+}
+
+// An operation on a map (a dict) or a set (a frozenset): each gives a new one.
+fn py_col(cx: Cx, e: typed.TExpr, n: nat) -> string
+  decreases e, 0
+{
+  match e.kind {
+    KCol(op, xs) =>
+      if op == "MapOf" && len(xs) == 1 { "{" + entries(cx, e, 0, n) + "}" }
+      else if op == "SetOf" && len(xs) == 1 {
+        if parts(xs[0]) == 0 { "_quod_frozenset()" } else { "_quod_frozenset([" + py_items(cx, xs[0], 0, n) + "])" }
+      }
+      else if op == "Put" && len(xs) == 3 { "{**" + py(cx, xs[0], n) + ", " + py(cx, xs[1], after(n, xs[0])) + ": " + py(cx, xs[2], after(after(n, xs[0]), xs[1])) + "}" }
+      else if op == "MapRemove" && len(xs) == 2 {
+        "{_quod_k" + num(n + 1) + "_k: _quod_k" + num(n + 1) + "_v for _quod_k" + num(n + 1) + "_k, _quod_k" + num(n + 1) + "_v in " + py(cx, xs[0], n + 1)
+        + ".items() if _quod_k" + num(n + 1) + "_k != " + py(cx, xs[1], after(n + 1, xs[0])) + "}"
+      }
+      else if op == "SetAdd" && len(xs) == 2 { "(" + py(cx, xs[0], n) + " | _quod_frozenset([" + py(cx, xs[1], after(n, xs[0])) + "]))" }
+      else if op == "SetRemove" && len(xs) == 2 { "(" + py(cx, xs[0], n) + " - _quod_frozenset([" + py(cx, xs[1], after(n, xs[0])) + "]))" }
+      else if op == "Keys" && len(xs) == 1 { "_quod_frozenset(" + py(cx, xs[0], n) + ")" }
+      else if op == "Sorted" && len(xs) == 1 {
+        if sorts_by_key(xs[0].ty) { "_quod_sorted(" + py(cx, xs[0], n) + ", key=lambda _quod_o: " + sort_key(cx.d, elem_of(xs[0].ty), "_quod_o", len(keys(cx.d)) + 1) + ")" }
+        else { "_quod_sorted(" + py(cx, xs[0], n) + ")" }
+      }
+      else if op == "Has" && len(xs) == 2 { "(" + py(cx, xs[1], n) + " in " + py(cx, xs[0], after(n, xs[1])) + ")" }
+      else if op == "Get" && len(xs) == 2 {
+        if cx.checking { "_quod_get(" + py(cx, xs[0], n) + ", " + py(cx, xs[1], after(n, xs[0])) + ")" }
+        else { py(cx, xs[0], n) + "[" + py(cx, xs[1], after(n, xs[0])) + "]" }
+      }
+      else if len(xs) == 2 { "(" + py(cx, xs[0], n) + " " + set_op(op) + " " + py(cx, xs[1], after(n, xs[0])) + ")" }
+      else { "" },
+    _ => "",
+  }
+}
+
+fn set_op(op: string) -> string {
+  if op == "Union" { "|" } else if op == "Inter" { "&" } else if op == "Diff" { "-" } else { "<=" }
+}
+
+// The entries of a map_of: `k: v` for a pair written as one, or else the pair spread.
+fn entries(cx: Cx, e: typed.TExpr, k: nat, n: nat) -> string
+  decreases e, 0, entry_count(e) - k
+{
+  match e.kind {
+    KCol(_, xs) =>
+      if len(xs) != 1 { "" }
+      else {
+        match xs[0].kind {
+          KSeq(items) =>
+            if k >= len(items) { "" }
+            else { comma(k) + entry(cx, e, k, n) + entries(cx, e, k + 1, after(n, items[k])) },
+          _ => "",
+        }
+      },
+    _ => "",
+  }
+}
+
+fn entry_count(e: typed.TExpr) -> nat {
+  match e.kind {
+    KCol(_, xs) => if len(xs) == 1 { match xs[0].kind { KSeq(items) => len(items), _ => 0 } } else { 0 },
+    _ => 0,
+  }
+}
+
+fn entry(cx: Cx, e: typed.TExpr, k: nat, n: nat) -> string
+  decreases e, 0, entry_count(e) - k, 0
+{
+  match e.kind {
+    KCol(_, xs) =>
+      if len(xs) != 1 { "" }
+      else {
+        match xs[0].kind {
+          KSeq(items) =>
+            if k >= len(items) { "" }
+            else {
+              match items[k].kind {
+                KTuple(ps) => if len(ps) == 2 { py(cx, ps[0], n) + ": " + py(cx, ps[1], after(n, ps[0])) } else { "**_quod_dict([" + py(cx, items[k], n) + "])" },
+                _ => "**_quod_dict([" + py(cx, items[k], n) + "])",
+              }
+            },
+          _ => "",
+        }
+      },
+    _ => "",
+  }
+}
+
+fn elem_of(t: typed.Ty) -> typed.Ty {
+  match t { TSet(x) => x, _ => t }
+}
+
+fn sorts_by_key(t: typed.Ty) -> bool {
+  match t { TSet(x) => match x { TTuple(_) => true, TData(_) => true, _ => false }, _ => false }
+}
+
+// What Python sorts by, for a tuple or a struct: the tuple of its parts' keys.
+fn sort_key(d: map<string, typed.Data>, t: typed.Ty, term: string, depth: nat) -> string
+  decreases depth, t
+{
+  match t {
+    TTuple(_) => "(" + key_parts(d, t, term, 0, depth) + ")",
+    TData(n) =>
+      if depth > 0 && n in d && len(d[n].cases) > 0 { "(" + key_fields(d, t, d[n].cases[0].fields, term, 0, depth) + ")" }
+      else { term },
+    _ => term,
+  }
+}
+
+fn key_parts(d: map<string, typed.Data>, t: typed.Ty, term: string, k: nat, depth: nat) -> string
+  decreases depth, t, arity(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { "" } else { sort_key(d, ts[k], term + "[" + num(k) + "]", depth) + ", " + key_parts(d, t, term, k + 1, depth) },
+    _ => "",
+  }
+}
+
+fn key_fields(d: map<string, typed.Data>, t: typed.Ty, fs: seq<typed.DField>, term: string, k: nat, depth: nat) -> string
+  requires depth > 0
+  decreases depth, t, len(fs) - k
+{
+  if k >= len(fs) { "" } else { sort_key(d, fs[k].ty, term + "." + py_name(fs[k].name), depth - 1) + ", " + key_fields(d, t, fs, term, k + 1, depth) }
+}
+
+// An argument from Python as the generated code expects it: sequences as lists, tuples as tuples.
+fn normalize(t: typed.Ty, term: string) -> string
+  decreases t
+{
+  match t {
+    TChar => "_quod_char(" + term + ")",
+    TSeq(e) =>
+      if e == typed.TChar { "_quod_str(" + term + ")" }
+      else if normalize(e, "_quod_x") == "_quod_x" { "_quod_seq(" + term + ")" }
+      else { "[" + normalize(e, "_quod_x") + " for _quod_x in " + term + "]" },
+    TTuple(_) => "(" + normal_parts(t, term, 0) + ")",
+    TSet(e) => "_quod_frozenset(" + (if normalize(e, "_quod_x") == "_quod_x" { term } else { "(" + normalize(e, "_quod_x") + " for _quod_x in " + term + ")" }) + ")",
+    TMap(k, v) =>
+      if normalize(k, "_quod_k") == "_quod_k" && normalize(v, "_quod_v") == "_quod_v" { "_quod_dict(" + term + ")" }
+      else { "{" + normalize(k, "_quod_k") + ": " + normalize(v, "_quod_v") + " for _quod_k, _quod_v in " + term + ".items()}" },
+    _ => term,
+  }
+}
+
+fn normal_parts(t: typed.Ty, term: string, k: nat) -> string
+  decreases t, arity(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { "" } else { comma(k) + normalize(ts[k], term + "[" + num(k) + "]") + normal_parts(t, term, k + 1) },
+    _ => "",
+  }
+}
+
+// The test that a value's nats are >= 0 and its bounded integers in their bounds ("" if it has none
+// to test). Under a sequence, only with `deep`: it costs a pass over it.
+fn nat_test(t: typed.Ty, term: string, deep: bool, depth: nat) -> string
+  decreases t
+{
+  match t {
+    TNat => "(" + term + " >= 0)",
+    TI32 => "(" + low(t) + " <= " + term + " <= " + high(t) + ")",
+    TI64 => "(" + low(t) + " <= " + term + " <= " + high(t) + ")",
+    TSeq(e) => if deep { all_of(nat_test(e, "_quod_n" + num(depth), deep, depth + 1), "_quod_n" + num(depth), term) } else { "" },
+    TSet(e) => if deep { all_of(nat_test(e, "_quod_n" + num(depth), deep, depth + 1), "_quod_n" + num(depth), term) } else { "" },
+    TMap(k, v) =>
+      if !deep { "" }
+      else {
+        pairs_of(nat_test(k, "_quod_n" + num(depth), deep, depth + 1), nat_test(v, "_quod_p" + num(depth), deep, depth + 1), depth, term)
+      },
+    TTuple(_) => anded(nat_parts_test(t, term, deep, depth, 0)),
+    _ => "",
+  }
+}
+
+fn all_of(inner: string, x: string, term: string) -> string {
+  if inner == "" { "" } else { "_quod_all(" + inner + " for " + x + " in " + term + ")" }
+}
+
+fn pairs_of(tk: string, tv: string, depth: nat, term: string) -> string {
+  if tk == "" && tv == "" { "" }
+  else {
+    "_quod_all(" + joined((if tk == "" { [] } else { [tk] }) + (if tv == "" { [] } else { [tv] }), " and ")
+    + " for _quod_n" + num(depth) + ", _quod_p" + num(depth) + " in " + term + ".items())"
+  }
+}
+
+fn anded(tests: seq<string>) -> string {
+  if len(tests) == 0 { "" } else { "(" + joined(tests, " and ") + ")" }
+}
+
+fn nat_parts_test(t: typed.Ty, term: string, deep: bool, depth: nat, k: nat) -> seq<string>
+  decreases t, arity(t) - k
+{
+  match t {
+    TTuple(ts) =>
+      if k >= len(ts) { [] }
+      else if nat_test(ts[k], term + "[" + num(k) + "]", deep, depth) == "" { nat_parts_test(t, term, deep, depth, k + 1) }
+      else { [nat_test(ts[k], term + "[" + num(k) + "]", deep, depth)] + nat_parts_test(t, term, deep, depth, k + 1) },
+    _ => [],
+  }
+}
+
+// --- statements --------------------------------------------------------------------------------------
+
+// Text written, and the counter of names after it.
+struct Out {
+  text: string,
+  n: nat,
+}
+
+// A run-time check, not a Python assert (which `python -O` removes): the message names the function,
+// the property and the values.
+fn check(cx: Cx, f: typed.TFn, indent: string, e: typed.TExpr, what: string, n: nat) -> Out {
+  Out(indent + "if not " + py(cx, e, n) + ":\n" + indent + "    raise _quod_AssertionError("
+      + joined([literal(f.name + ": " + what + " `" + etext(cx.d, e) + "` does not hold (not proved by quod: checked at run time)")]
+               + values(f, what == "postcondition", 0), " + ")
+      + ")\n",
+      after(n, e))
+}
+
+fn values(f: typed.TFn, with_result: bool, k: nat) -> seq<string>
+  decreases len(f.params) + 1 - k
+{
+  if k < len(f.params) { [literal((if k == 0 { "; " } else { ", " }) + f.params[k].name + " = ") + " + _quod_repr(" + py_name(f.params[k].name) + ")"] + values(f, with_result, k + 1) }
+  else if k == len(f.params) && with_result { [literal((if k == 0 { "; " } else { ", " }) + "result = ") + " + _quod_repr(_quod_result)"] }
+  else { [] }
+}
+
+fn checks_of(cx: Cx, f: typed.TFn, indent: string, es: seq<typed.TExpr>, what: string, k: nat, n: nat) -> Out
+  decreases len(es) - k
+{
+  if k >= len(es) { Out("", n) }
+  else {
+    match check(cx, f, indent, es[k], what, n) {
+      Out(a, n1) => match checks_of(cx, f, indent, es, what, k + 1, n1) { Out(b, n2) => Out(a + b, n2) },
+    }
+  }
+}
+
+fn var_is(e: typed.TExpr, x: string) -> bool {
+  match e.kind { KVar(y) => y == x, _ => false }
+}
+
+fn line(indent: string, text: string, n: nat) -> Out {
+  Out(indent + text + "\n", n)
+}
+
+fn gen_stmt(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, n: nat) -> Out
+  decreases s
+{
+  match s.kind {
+    TAssign(x, v) =>
+      if x in cx.in_place { in_place(cx, f, indent, s, x, v, n) }
+      else { line(indent, py_name(x) + " = " + py(cx, v, n), after(n, v)) },
+    TLet(_, x, t, v) =>
+      if is_set_type(t) && x in cx.in_place && is_set_type(v.ty) { line(indent, py_name(x) + " = _quod_set(" + py(cx, v, n) + ")", after(n, v)) }
+      else { line(indent, py_name(x) + " = " + py(cx, v, n), after(n, v)) },
+    TIf(c, _, b) =>
+      match gen_block(cx, f, indent + "    ", s, 0, after(n, c)) {
+        Out(ta, n1) =>
+          if len(b) == 0 { Out(indent + "if " + py(cx, c, n) + ":\n" + ta, n1) }
+          else {
+            match gen_block(cx, f, indent + "    ", s, 1, n1) {
+              Out(tb, n2) => Out(indent + "if " + py(cx, c, n) + ":\n" + ta + indent + "else:\n" + tb, n2),
+            }
+          }
+      },
+    TWhile(c, invs, _, _) =>
+      if f.name in cx.checks {
+        match checks_of(cx, f, indent + "    ", invs, "invariant", 0, after(n, c)) {
+          Out(before, n1) =>
+            match gen_block(cx, f, indent + "    ", s, 0, n1) {
+              Out(body, n2) =>
+                match checks_of(cx, f, indent, invs, "invariant", 0, n2) {
+                  Out(after, n3) => Out(indent + "while " + py(cx, c, n) + ":\n" + before + body + after, n3),
+                }
+            }
+        }
+      }
+      else {
+        match gen_block(cx, f, indent + "    ", s, 0, after(n, c)) {
+          Out(body, n1) => Out(indent + "while " + py(cx, c, n) + ":\n" + body, n1),
+        }
+      },
+    TAssert(e) => if f.name in cx.checks { check(cx, f, indent, e, "assertion", n) } else { Out("", n) },
+    TReturn(e) =>
+      if f.name in cx.checks && len(f.post) > 0 {
+        match checks_of(cx, f, indent, f.post, "postcondition", 0, after(n, e)) {
+          Out(ens, n1) => Out(indent + "_quod_result = " + py(cx, e, n) + "\n" + ens + indent + "return _quod_result\n", n1),
+        }
+      }
+      else { line(indent, "return " + py(cx, e, n), after(n, e)) },
+  }
+}
+
+// An assignment to a variable changed in place: an append, an extend, a key put or removed, an
+// element added or removed; otherwise a set of its own, or the value.
+fn in_place(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, x: string, v: typed.TExpr, n: nat) -> Out {
+  match v.kind {
+    KConcat(a, tail) =>
+      if var_is(a, x) && v.ty != typed.TSeq(typed.TChar) {
+        match tail.kind {
+          KSeq(ys) => if len(ys) == 1 { line(indent, py_name(x) + ".append(" + py(cx, ys[0], n) + ")", after(n, ys[0])) } else { line(indent, py_name(x) + ".extend(" + py(cx, tail, n) + ")", after(n, tail)) },
+          _ => line(indent, py_name(x) + ".extend(" + py(cx, tail, n) + ")", after(n, tail)),
+        }
+      }
+      else { plain_assign(cx, indent, x, v, n) },
+    KCol(op, xs) =>
+      if op == "Put" && len(xs) == 3 && var_is(xs[0], x) { line(indent, py_name(x) + "[" + py(cx, xs[1], n) + "] = " + py(cx, xs[2], after(n, xs[1])), after(after(n, xs[1]), xs[2])) }
+      else if op == "MapRemove" && len(xs) == 2 && var_is(xs[0], x) { line(indent, py_name(x) + ".pop(" + py(cx, xs[1], n) + ", None)", after(n, xs[1])) }
+      else if op == "SetAdd" && len(xs) == 2 && var_is(xs[0], x) { line(indent, py_name(x) + ".add(" + py(cx, xs[1], n) + ")", after(n, xs[1])) }
+      else if op == "SetRemove" && len(xs) == 2 && var_is(xs[0], x) { line(indent, py_name(x) + ".discard(" + py(cx, xs[1], n) + ")", after(n, xs[1])) }
+      else { plain_assign(cx, indent, x, v, n) },
+    _ => plain_assign(cx, indent, x, v, n),
+  }
+}
+
+fn plain_assign(cx: Cx, indent: string, x: string, v: typed.TExpr, n: nat) -> Out {
+  if is_set_type(v.ty) { line(indent, py_name(x) + " = _quod_set(" + py(cx, v, n) + ")", after(n, v)) }
+  else { line(indent, py_name(x) + " = " + py(cx, v, n), after(n, v)) }
+}
+
+// A block of s, with `pass` when nothing is written (no statement, or only proof steps).
+fn gen_block(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, which: nat, n: nat) -> Out
+  decreases s, 2
+{
+  match gen_items(cx, f, indent, s, which, 0, n) {
+    Out(t, n1) => if t == "" { Out(indent + "pass\n", n1) } else { Out(t, n1) },
+  }
+}
+
+fn gen_items(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, which: nat, k: nat, n: nat) -> Out
+  decreases s, 1, block_len(s, which) - k
+{
+  if k >= block_len(s, which) { Out("", n) }
+  else if lemma_step(block_at(s, which, k)) { gen_items(cx, f, indent, s, which, k + 1, n) }
+  else {
+    match s.kind {
+      TIf(_, a, b) =>
+        if which == 0 { glued(cx, f, indent, s, which, k, gen_stmt(cx, f, indent, a[k], n)) }
+        else { glued(cx, f, indent, s, which, k, gen_stmt(cx, f, indent, b[k], n)) },
+      TWhile(_, _, _, b) => glued(cx, f, indent, s, which, k, gen_stmt(cx, f, indent, b[k], n)),
+      _ => Out("", n),
+    }
+  }
+}
+
+// A statement written, then the rest of its block.
+fn glued(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, which: nat, k: nat, o: Out) -> Out
+  requires k < block_len(s, which)
+  decreases s, 1, block_len(s, which) - k, 0
+{
+  match gen_items(cx, f, indent, s, which, k + 1, o.n) { Out(b, n2) => Out(o.text + b, n2) }
+}
+
+// A lemma call is a proof step: erased.
+fn lemma_step(s: typed.TStmt) -> bool {
+  match s.kind { TLet(_, x, _, _) => is_lemma_binding(x), _ => false }
+}
+
+
+// --- functions ---------------------------------------------------------------------------------------
+
+fn not_true(es: seq<typed.TExpr>, k: nat) -> seq<typed.TExpr>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] }
+  else { match es[k].kind { KBool(b) => if b { not_true(es, k + 1) } else { [es[k]] + not_true(es, k + 1) }, _ => [es[k]] + not_true(es, k + 1) } }
+}
+
+// The requires checked at the boundary (`kept`), or the others.
+fn requires_kept(es: seq<typed.TExpr>, all: bool, kept: bool, k: nat) -> seq<typed.TExpr>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] }
+  else if (all || cheap(es[k])) == kept { [es[k]] + requires_kept(es, all, kept, k + 1) }
+  else { requires_kept(es, all, kept, k + 1) }
+}
+
+fn texts_of(d: map<string, typed.Data>, prefix: string, es: seq<typed.TExpr>, suffix: string, k: nat) -> seq<string>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] } else { [prefix + etext(d, es[k]) + suffix] + texts_of(d, prefix, es, suffix, k + 1) }
+}
+
+fn duty_lines(ps: seq<typed.TParam>, nats: bool, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] }
+  else if !nats && bound_in_list(ps[k].ty) { ["NOT CHECKED, the caller's duty: every integer of " + ps[k].name + " fits its type"] + duty_lines(ps, nats, k + 1) }
+  else if nats && nat_in_list(ps[k].ty) { ["NOT CHECKED, the caller's duty: every integer of " + ps[k].name + " is >= 0"] + duty_lines(ps, nats, k + 1) }
+  else { duty_lines(ps, nats, k + 1) }
+}
+
+// What the public function says of its contract.
+fn doc_lines(cx: Cx, f: typed.TFn, all: bool) -> seq<string> {
+  doc_end(cx, f,
+    texts_of(cx.d, "requires ", requires_kept(not_true(f.pre, 0), all, true, 0), " (checked)", 0)
+    + texts_of(cx.d, "NOT CHECKED, the caller's duty: requires ", requires_kept(not_true(f.pre, 0), all, false, 0), "", 0)
+    + (if all { [] } else { duty_lines(f.params, false, 0) + duty_lines(f.params, true, 0) })
+    + texts_of(cx.d, "ensures ", f.post, "", 0)
+    + texts_of(cx.d, "property ", f.props, "", 0))
+}
+
+fn doc_end(cx: Cx, f: typed.TFn, doc: seq<string>) -> seq<string> {
+  if f.name in cx.checks { doc + ["(NOT fully proved: contracts are checked at run time)"] }
+  else if len(doc) > 0 { doc + ["(proved by quod)"] }
+  else { doc }
+}
+
+fn nat_checks(f: typed.TFn, all: bool, k: nat) -> string
+  decreases len(f.params) - k
+{
+  if k >= len(f.params) { "" }
+  else if nat_test(f.params[k].ty, py_name(f.params[k].name), all, 0) == "" { nat_checks(f, all, k + 1) }
+  else {
+    "    if not " + nat_test(f.params[k].ty, py_name(f.params[k].name), all, 0) + ":\n        raise _quod_ValueError(\""
+    + f.name + ": argument " + f.params[k].name
+    + (if is_bounded(f.params[k].ty) { " must fit in " + ty_text(f.params[k].ty) } else if bound_in_list(f.params[k].ty) { " is out of the bounds of its type" } else { " must be >= 0" })
+    + "\")\n" + nat_checks(f, all, k + 1)
+  }
+}
+
+fn require_checks(cx: Cx, f: typed.TFn, es: seq<typed.TExpr>, k: nat, n: nat) -> Out
+  decreases len(es) - k
+{
+  if k >= len(es) { Out("", n) }
+  else {
+    match require_check(cx, f, es[k], n) {
+      Out(a, n1) => match require_checks(cx, f, es, k + 1, n1) { Out(b, n2) => Out(a + b, n2) },
+    }
+  }
+}
+
+fn require_check(cx: Cx, f: typed.TFn, r: typed.TExpr, n: nat) -> Out {
+  match r.kind {
+    KNot(x) => Out("    if " + py(cx, x, n) + ":\n        raise _quod_ValueError(" + literal(f.name + ": requires " + etext(cx.d, r)) + ")\n", after(n, x)),
+    _ => Out("    if not " + py(cx, r, n) + ":\n        raise _quod_ValueError(" + literal(f.name + ": requires " + etext(cx.d, r)) + ")\n", after(n, r)),
+  }
+}
+
+fn params_text(ps: seq<typed.TParam>, k: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { "" } else { comma(k) + py_name(ps[k].name) + ": " + py_type(ps[k].ty) + params_text(ps, k + 1) }
+}
+
+fn args_text(ps: seq<typed.TParam>, k: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { "" } else { comma(k) + normalize(ps[k].ty, py_name(ps[k].name)) + args_text(ps, k + 1) }
+}
+
+// Two definitions: the public `def name`, which checks what is cheap to check and normalizes its
+// arguments once, then calls the implementation `_quod_f_name`, the one Quod code calls. A private
+// function has only its implementation.
+fn gen_fn(cx0: Cx, f0: typed.TFn, all: bool, n: nat) -> Out {
+  gen_fn_as(cx0, if f0.name in cx0.checks || (match f0.run_by { Some(g) => g in cx0.checks, None => false }) { f0 } else { tail_to_loop(cx0.d, f0) }, all, n)
+}
+
+fn gen_fn_as(cx0: Cx, f: typed.TFn, all: bool, n: nat) -> Out {
+  match require_checks(Cx(cx0.d, cx0.checks, cx0.local, f.name in cx0.checks, set_of([])), f, requires_kept(not_true(f.pre, 0), all, true, 0), 0, n) {
+    Out(enforced, n1) =>
+      match gen_body(Cx(cx0.d, cx0.checks, cx0.local, f.name in cx0.checks,
+                        match f.body { TStmtBody(items) => appendable(items, f.name in cx0.checks), TExprBody(_) => set_of([]) }), f, n1) {
+        Out(body, n2) =>
+          Out((if f.is_private { "" }
+               else {
+                 "def " + py_name(f.name) + "(" + params_text(f.params, 0) + ") -> " + py_type(f.ret) + ":\n"
+                 + doc_text(doc_lines(Cx(cx0.d, cx0.checks, cx0.local, f.name in cx0.checks, set_of([])), f, all))
+                 + nat_checks(f, all, 0) + enforced
+                 + "    return " + impl_name(f.name) + "(" + args_text(f.params, 0) + ")\n\n\n"
+               })
+              + "def " + impl_name(f.name) + "(" + params_text(f.params, 0) + ") -> " + py_type(f.ret) + ":\n" + body,
+              n2)
+      }
+  }
+}
+
+fn doc_text(doc: seq<string>) -> string {
+  if len(doc) == 0 { "" } else { "    \"\"\"" + joined(doc, "\n    ") + "\"\"\"\n" }
+}
+
+// The implementation: the requires checked when the function is, then the body.
+fn gen_body(cx: Cx, f: typed.TFn, n: nat) -> Out {
+  match pre_checks(cx, f, n) {
+    Out(pre, n1) =>
+      match f.body {
+        TExprBody(e) => match gen_stmt(cx, f, "    ", typed.TStmt(typed.TReturn(e), e.start, e.stop), n1) { Out(b, n2) => Out(pre + b, n2) },
+        TStmtBody(items) => match gen_block(cx, f, "    ", holder(items), 0, n1) { Out(b, n2) => Out(pre + b, n2) },
+      }
+  }
+}
+
+fn pre_checks(cx: Cx, f: typed.TFn, n: nat) -> Out {
+  if cx.checking { checks_of(cx, f, "    ", f.pre, "precondition", 0, n) } else { Out("", n) }
+}
+
+fn gen_fns(cx: Cx, fs: seq<typed.TFn>, all: bool, k: nat, n: nat) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { "" }
+  else { match gen_fn(cx, fs[k], all, n) { Out(t, n1) => "\n\n" + t + gen_fns(cx, fs, all, k + 1, n1) } }
+}
+
+// --- the module --------------------------------------------------------------------------------------
+
+fn code_fns(fs: seq<typed.TFn>, k: nat) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else if fs[k].is_lemma { code_fns(fs, k + 1) } else { [fs[k]] + code_fns(fs, k + 1) }
+}
+
+fn lemma_names(fs: seq<typed.TFn>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else if fs[k].is_lemma { [fs[k].name] + lemma_names(fs, k + 1) } else { lemma_names(fs, k + 1) }
+}
+
+fn imports_text(ms: seq<string>, k: nat) -> string
+  decreases len(ms) - k
+{
+  if k >= len(ms) { "" } else { "import " + ms[k] + " as _quod_m_" + ms[k] + "\n" + imports_text(ms, k + 1) }
+}
+
+fn params_hold_char(d: map<string, typed.Data>, ps: seq<typed.TParam>, k: nat) -> bool
+  decreases len(ps) - k
+{
+  k < len(ps) && (holds_char(d, ps[k].ty) || params_hold_char(d, ps, k + 1))
+}
+
+fn fns_hold_char(d: map<string, typed.Data>, fs: seq<typed.TFn>, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && ((!fs[k].is_lemma && params_hold_char(d, fs[k].params, 0)) || fns_hold_char(d, fs, k + 1))
+}
+
+fn types_hold_char(d: map<string, typed.Data>, ts: seq<typed.Data>, k: nat) -> bool
+  decreases len(ts) - k
+{
+  k < len(ts) && (holds_char(d, typed.TData(ts[k].name)) || types_hold_char(d, ts, k + 1))
+}
+
+// The classes of the data types, each after those it holds: a class for an enum, a frozen dataclass for
+// each case, which checks what its fields' types promise and keeps a copy of a list it is given.
+fn types_text(d: map<string, typed.Data>, ts: seq<typed.Data>, k: nat, defined: set<string>) -> string
+  decreases len(ts) - k
+{
+  if k >= len(ts) { "" }
+  else {
+    (if ts[k].is_struct { "" } else { "\n\nclass " + py_name(short_name(ts[k].name)) + ":\n    pass\n" })
+    + cases_text(d, ts[k], 0, defined)
+    + types_text(d, ts, k + 1, add(defined, ts[k].name))
+  }
+}
+
+fn cases_text(d: map<string, typed.Data>, t: typed.Data, k: nat, defined: set<string>) -> string
+  decreases len(t.cases) - k
+{
+  if k >= len(t.cases) { "" }
+  else {
+    "\n\n@_quod_dataclass(frozen=True)\nclass " + case_class(d, t.name, k) + (if t.is_struct { "" } else { "(" + py_name(short_name(t.name)) + ")" }) + ":\n"
+    + (if len(t.cases[k].fields) == 0 { "    pass\n" } else { "" })
+    + fields_text(d, t.cases[k].fields, 0, defined)
+    + post_init(post_lines(d, t.cases[k], 0))
+    + "\n\n_quod_c_" + case_class(d, t.name, k) + " = " + case_class(d, t.name, k) + "\n"
+    + cases_text(d, t, k + 1, defined)
+  }
+}
+
+fn fields_text(d: map<string, typed.Data>, fs: seq<typed.DField>, k: nat, defined: set<string>) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { "" }
+  else {
+    "    " + py_name(fs[k].name) + ": "
+    + (if holds_later(d, fs[k].ty, defined) { "\"" + py_type(fs[k].ty) + "\"" } else { py_type(fs[k].ty) }) + "\n"
+    + fields_text(d, fs, k + 1, defined)
+  }
+}
+
+fn post_init(lines: string) -> string {
+  if lines == "" { "" } else { "\n    def __post_init__(self):\n" + lines }
+}
+
+fn post_lines(d: map<string, typed.Data>, c: typed.DCase, k: nat) -> string
+  decreases len(c.fields) - k
+{
+  if k >= len(c.fields) { "" }
+  else {
+    (if nat_test(c.fields[k].ty, "self." + py_name(c.fields[k].name), true, 0) == "" { "" }
+     else {
+       "        if not " + nat_test(c.fields[k].ty, "self." + py_name(c.fields[k].name), true, 0) + ":\n            raise _quod_ValueError(\""
+       + c.name + ": field " + c.fields[k].name + " is out of the bounds of its type\")\n"
+     })
+    + held_line(c.fields[k])
+    + post_lines(d, c, k + 1)
+  }
+}
+
+// A copy: the caller's list must not change this value afterwards.
+fn held_line(f: typed.DField) -> string {
+  match f.ty {
+    TChar => "        _quod_object.__setattr__(self, \"" + py_name(f.name) + "\", " + normalize(f.ty, "self." + py_name(f.name)) + ")\n",
+    TSeq(e) =>
+      "        _quod_object.__setattr__(self, \"" + py_name(f.name) + "\", "
+      + (if e == typed.TChar { normalize(f.ty, "self." + py_name(f.name)) } else { "_quod_frozen(" + normalize(f.ty, "self." + py_name(f.name)) + ")" }) + ")\n",
+    TTuple(_) => "        _quod_object.__setattr__(self, \"" + py_name(f.name) + "\", _quod_frozen(" + normalize(f.ty, "self." + py_name(f.name)) + "))\n",
+    _ => "",
+  }
+}
+
+fn names_set(xs: seq<string>, k: nat) -> set<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { set_of([]) } else { add(names_set(xs, k + 1), xs[k]) }
+}
+
+fn quoted(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { ["\"" + xs[k] + "\""] + quoted(xs, k + 1) }
+}
+
+fn public_names(fs: seq<typed.TFn>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else if fs[k].is_private { public_names(fs, k + 1) } else { [py_name(fs[k].name)] + public_names(fs, k + 1) }
+}
+
+fn data_names(d: map<string, typed.Data>, ts: seq<typed.Data>, k: nat) -> seq<string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] }
+  else { (if ts[k].is_struct { [] } else { [py_name(short_name(ts[k].name))] }) + class_names(d, ts[k], 0) + data_names(d, ts, k + 1) }
+}
+
+fn class_names(d: map<string, typed.Data>, t: typed.Data, k: nat) -> seq<string>
+  decreases len(t.cases) - k
+{
+  if k >= len(t.cases) { [] } else { [case_class(d, t.name, k)] + class_names(d, t, k + 1) }
+}
+
+// The Python module of a view: `checks` are the functions checked at run time (--runtime-checks),
+// `all` checks every requires at the boundary, quantified ones included.
+fn generate(d: map<string, typed.Data>, version: string, source: string, v: typed.TProgram, checks: set<string>, all: bool) -> string {
+  "# Generated by quod " + version + " from " + source + ". Do not edit.\n"
+  + (if len(sorted(checks)) == 0 { "# Every contract below was proved; none is checked at run time.\n" }
+     else { "# WARNING: not fully proved (--runtime-checks): " + joined(sorted(checks), ", ") + "\n" })
+  + (if len(lemma_names(v.fns, 0)) == 0 { "" } else { "# Lemmas are proofs, not code, and are not generated: " + joined(lemma_names(v.fns, 0), ", ") + "\n" })
+  + "from __future__ import annotations\n\n"
+  + imports_text(called_modules(v), 0)
+  + (if len(called_modules(v)) == 0 { "" } else { "\n" })
+  + prelude()
+  + (if len(sorted(checks)) == 0 { "" } else { fit_prelude() })
+  + (if fns_hold_char(d, v.fns, 0) || types_hold_char(d, v.types, 0) { text_prelude() } else { "" })
+  + (if len(v.types) == 0 { "" } else { data_prelude() + types_text(d, v.types, 0, set_of([])) })
+  + "\n\n__all__ = [" + joined(quoted(public_names(code_fns(v.fns, 0), 0) + data_names(d, v.types, 0), 0), ", ") + "]\n"
+  + gen_fns(Cx(d, checks, names_set(type_names(v.types, 0), 0), false, set_of([])), code_fns(v.fns, 0), all, 0, 0)
+}
+
+// The code of module m ("" for the file itself) of a checked program, as `quod build` writes it: proved
+// ("proved"), with every function checked at run time ("checked"), or with every requires checked at
+// the boundary ("allrequires").
+fn module_code(p: typed.TProgram, m: string, source: string, version: string, mode: string) -> string {
+  if mode == "checked" {
+    generate(data_map(p.types, 0, map_of([])), version, source, module_view(p, m), names_set(fn_names(module_view(p, m).fns, 0), 0), false)
+  }
+  else {
+    generate(data_map(p.types, 0, map_of([])), version, source, without_contract_only_helpers(module_view(p, m)), set_of([]), mode == "allrequires")
+  }
+}
+
+// --- a typed expression as text (as typecheck.quod prints it) ---------------------------------------
+// As the compiler prints one (Typed.toSyntax, then Printer.exprText): to compare two contracts
+// by their text, whatever their positions. A typed expression is printed as it would be written.
+
+// How tightly an expression binds, as in the parser: a child that binds less is put in parentheses.
+fn prec_of(e: typed.TExpr) -> nat {
+  match e.kind {
+    // an int used as a nat is printed as the int (a ToNat is never put on a ToNat)
+    KToNat(x) => base_prec(x),
+    _ => base_prec(e),
+  }
+}
+
+fn base_prec(e: typed.TExpr) -> nat {
+  match e.kind {
+    KArith(op, _, _) => op_prec(op),
+    KConcat(_, _) => 6,
+    KCmp(_, _, _) => 5,
+    KEq(_, _) => 5,
+    KLogic(op, _, _) => op_prec(op),
+    KNeg(_) => 8,
+    KNot(_) => 8,
+    KQuant(_, _, _, _, _) => 0,
+    KIf(_, _, _) => 0,
+    KMatch(_, _) => 0,
+    KInt(v) => if e.ty != typed.TChar && v < 0 { 8 } else { 10 },
+    // (a Size, printed as its value, is only in a measure: never compared as a requires)
+    _ => 10,
+  }
+}
+
+fn op_prec(op: string) -> nat {
+  if op == "<==>" { 1 }
+  else if op == "==>" { 2 }
+  else if op == "||" { 3 }
+  else if op == "&&" { 4 }
+  else if op == "+" || op == "-" { 6 }
+  else if op == "*" || op == "/" || op == "%" { 7 }
+  else { 5 }
+}
+
+// The least binding strength each side may have without parentheses: `==>` groups to the right,
+// a comparison is not chained, the others group to the left.
+fn left_min(op: string) -> nat {
+  if op == "==>" || op_prec(op) == 5 { op_prec(op) + 1 } else { op_prec(op) }
+}
+
+fn right_min(op: string) -> nat {
+  if op == "==>" { op_prec(op) } else { op_prec(op) + 1 }
+}
+
+fn paren(min: nat, p: nat, text: string) -> string {
+  if p < min { "(" + text + ")" } else { text }
+}
+
+fn tcount(e: typed.TExpr) -> nat {
+  match e.kind {
+    KSeq(xs) => len(xs),
+    KTuple(xs) => len(xs),
+    KCons(_, xs) => len(xs),
+    KCol(_, xs) => len(xs),
+    KCall(_, xs) => len(xs),
+    KMatch(_, arms) => len(arms),
+    _ => 0,
+  }
+}
+
+fn etext(d: map<string, typed.Data>, e: typed.TExpr) -> string
+  decreases e
+{
+  match e.kind {
+    KInt(v) => if e.ty == typed.TChar { "'" + scalar_text(39, v) + "'" } else { strings.int_to_string(v) },
+    KBool(b) => if b { "true" } else { "false" },
+    KVar(n) => n,
+    KResult => "result",
+    KSeq(xs) => if e.ty == typed.TSeq(typed.TChar) && all_ints(xs, 0) { "\"" + chars_text(xs, 0) + "\"" } else { "[" + items_text(d, e, 0) + "]" },
+    KTuple(_) => "(" + items_text(d, e, 0) + ")",
+    KIndex(s, i) => paren(9, prec_of(s), etext(d, s)) + "[" + etext(d, i) + "]",
+    KSlice(s, lo, hi) => paren(9, prec_of(s), etext(d, s)) + "[" + bound_text(d, e, 0) + ".." + bound_text(d, e, 1) + "]",
+    KProj(t, k) => paren(9, prec_of(t), etext(d, t)) + "." + strings.int_to_string(k),
+    KCons(k, xs) => if len(xs) == 0 { case_label(d, e.ty, k) } else { case_label(d, e.ty, k) + "(" + items_text(d, e, 0) + ")" },
+    KField(a, k, i) => paren(10, prec_of(a), etext(d, a)) + "." + field_label(d, a.ty, k, i),
+    KMatch(s, _) => "match " + etext(d, s) + " { " + arms_text(d, e, 0) + " }",
+    KLen(s) => "len(" + etext(d, s) + ")",
+    KCol(_, _) => col_text(d, e),
+    KQuantIn(q, v, c, b) => quant_word(q) + " " + v + " in " + paren(6, prec_of(c), etext(d, c)) + ": " + etext(d, b),
+    KCall(n, _) => n + "(" + items_text(d, e, 0) + ")",
+    _ => op_text(d, e),
+  }
+}
+
+// The operators, the conditional and the quantifier over a range.
+fn op_text(d: map<string, typed.Data>, e: typed.TExpr) -> string
+  decreases e, 1
+{
+  match e.kind {
+    KNeg(x) => "-" + paren(8, prec_of(x), etext(d, x)),
+    KNot(x) => "!" + paren(8, prec_of(x), etext(d, x)),
+    KArith(op, a, b) => paren(left_min(op), prec_of(a), etext(d, a)) + " " + op + " " + paren(right_min(op), prec_of(b), etext(d, b)),
+    KConcat(a, b) => paren(6, prec_of(a), etext(d, a)) + " + " + paren(7, prec_of(b), etext(d, b)),
+    KCmp(op, a, b) => paren(6, prec_of(a), etext(d, a)) + " " + op + " " + paren(6, prec_of(b), etext(d, b)),
+    KEq(a, b) => paren(6, prec_of(a), etext(d, a)) + " == " + paren(6, prec_of(b), etext(d, b)),
+    KLogic(op, a, b) => paren(left_min(op), prec_of(a), etext(d, a)) + " " + op + " " + paren(right_min(op), prec_of(b), etext(d, b)),
+    KIf(c, a, b) => "if " + etext(d, c) + " { " + etext(d, a) + " } else { " + etext(d, b) + " }",
+    KQuant(q, v, lo, hi, b) => quant_word(q) + " " + v + " in " + paren(6, prec_of(lo), etext(d, lo)) + ".." + paren(6, prec_of(hi), etext(d, hi)) + ": " + etext(d, b),
+    KToNat(x) => etext(d, x),
+    KConvert(x) => convert_name(e.ty) + "(" + etext(d, x) + ")",
+    _ => "?",
+  }
+}
+
+fn quant_word(q: bool) -> string {
+  if q { "forall" } else { "exists" }
+}
+
+fn convert_name(t: typed.Ty) -> string {
+  if t == typed.TChar { "char_of" } else if t == typed.TI32 { "to_i32" } else if t == typed.TI64 { "to_i64" } else { "code" }
+}
+
+// A bound of a slice: 0 the low one, 1 the high one ("" when it is not written).
+fn bound_text(d: map<string, typed.Data>, e: typed.TExpr, which: nat) -> string
+  decreases e, 1
+{
+  match e.kind {
+    KSlice(_, lo, hi) =>
+      if which == 0 { match lo { Some(x) => etext(d, x), None => "" } }
+      else { match hi { Some(x) => etext(d, x), None => "" } },
+    _ => "",
+  }
+}
+
+// An operation on a map or a set, under the name it is written with.
+fn col_text(d: map<string, typed.Data>, e: typed.TExpr) -> string
+  decreases e, 1
+{
+  match e.kind {
+    KCol(op, xs) =>
+      if op == "Has" && len(xs) == 2 { paren(6, prec_of(xs[1]), etext(d, xs[1])) + " in " + paren(6, prec_of(xs[0]), etext(d, xs[0])) }
+      else if op == "Size" && len(xs) == 1 { etext(d, xs[0]) }
+      else if op == "Get" && len(xs) == 2 { paren(9, prec_of(xs[0]), etext(d, xs[0])) + "[" + etext(d, xs[1]) + "]" }
+      else { col_name(op) + "(" + items_text(d, e, 0) + ")" },
+    _ => "",
+  }
+}
+
+fn col_name(op: string) -> string {
+  if op == "MapOf" { "map_of" }
+  else if op == "SetOf" { "set_of" }
+  else if op == "Put" { "put" }
+  else if op == "MapRemove" || op == "SetRemove" { "remove" }
+  else if op == "SetAdd" { "add" }
+  else if op == "Keys" { "keys" }
+  else if op == "Sorted" { "sorted" }
+  else if op == "Union" { "union" }
+  else if op == "Inter" { "inter" }
+  else if op == "Diff" { "diff" }
+  else if op == "Subset" { "subset" }
+  else if op == "Has" { "has" }
+  else if op == "Get" { "get" }
+  else { "size" }
+}
+
+fn comma(k: nat) -> string {
+  if k == 0 { "" } else { ", " }
+}
+
+// The items of a sequence, a tuple, a case, a call or an operation, from the k-th, with commas.
+fn items_text(d: map<string, typed.Data>, e: typed.TExpr, k: nat) -> string
+  decreases e, 0, tcount(e) - k
+{
+  if k >= tcount(e) { "" }
+  else {
+    match e.kind {
+      KSeq(xs) => comma(k) + etext(d, xs[k]) + items_text(d, e, k + 1),
+      KTuple(xs) => comma(k) + etext(d, xs[k]) + items_text(d, e, k + 1),
+      KCons(_, xs) => comma(k) + etext(d, xs[k]) + items_text(d, e, k + 1),
+      KCol(_, xs) => comma(k) + etext(d, xs[k]) + items_text(d, e, k + 1),
+      KCall(_, xs) => comma(k) + etext(d, xs[k]) + items_text(d, e, k + 1),
+      _ => "",
+    }
+  }
+}
+
+fn arms_text(d: map<string, typed.Data>, e: typed.TExpr, k: nat) -> string
+  decreases e, 0, tcount(e) - k
+{
+  match e.kind {
+    KMatch(s, arms) =>
+      if k >= len(arms) { "" }
+      else { comma(k) + case_label(d, s.ty, arms[k].case) + binders_text(arms[k].names) + " => " + etext(d, arms[k].body) + arms_text(d, e, k + 1) },
+    _ => "",
+  }
+}
+
+fn binders_text(names: seq<string>) -> string {
+  if len(names) == 0 { "" } else { "(" + names_from(names, 0) + ")" }
+}
+
+fn names_from(names: seq<string>, k: nat) -> string
+  decreases len(names) - k
+{
+  if k >= len(names) { "" } else { comma(k) + names[k] + names_from(names, k + 1) }
+}
+
+fn case_label(d: map<string, typed.Data>, t: typed.Ty, k: nat) -> string {
+  match t {
+    TData(n) => if n in d && k < len(d[n].cases) { d[n].cases[k].name } else { "?" },
+    _ => "?",
+  }
+}
+
+fn field_label(d: map<string, typed.Data>, t: typed.Ty, k: nat, i: nat) -> string {
+  match t {
+    TData(n) => if n in d && k < len(d[n].cases) && i < len(d[n].cases[k].fields) { d[n].cases[k].fields[i].name } else { "?" },
+    _ => "?",
+  }
+}
+
+fn all_ints(xs: seq<typed.TExpr>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k >= len(xs) || (is_int(xs[k]) && all_ints(xs, k + 1))
+}
+
+fn is_int(e: typed.TExpr) -> bool {
+  match e.kind { KInt(_) => true, _ => false }
+}
+
+fn int_of(e: typed.TExpr) -> int {
+  match e.kind { KInt(v) => v, _ => 0 }
+}
+
+fn chars_text(xs: seq<typed.TExpr>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" } else { scalar_text(34, int_of(xs[k])) + chars_text(xs, k + 1) }
+}
+
+// A Unicode scalar value as it is written in a literal quoted by `quote`.
+fn scalar_text(quote: int, v: int) -> string {
+  if v == 10 { "\\n" }
+  else if v == 9 { "\\t" }
+  else if v == 13 { "\\r" }
+  else if v == 0 { "\\0" }
+  else if v == 92 { "\\\\" }
+  else if v == quote { "\\" + char_text(quote) }
+  else if v < 32 || v == 127 { if v >= 0 { "\\u{" + hex(v) + "}" } else { "?" } }
+  else { char_text(v) }
+}
+
+fn char_text(v: int) -> string {
+  if 0 <= v && v <= 1114111 && !(55296 <= v && v <= 57343) { [char_of(v)] } else { "?" }
+}
+
+fn hex(v: nat) -> string
+  decreases v
+{
+  if v < 16 { [hex_digit(v)] } else { hex(v / 16) + [hex_digit(v % 16)] }
+}
+
+fn hex_digit(v: nat) -> char
+  requires v < 16
+{
+  if v < 10 { char_of(48 + v) } else { char_of(55 + v) }
+}
+
+// --- the preludes, as CodegenPython.fs writes them ------------------------------------------------------
+
+fn prelude() -> string {
+  strings.join([
+    "_quod_len = len",
+    "_quod_type = type",
+    "_quod_string = str",
+    "_quod_repr = repr",
+    "_quod_object = object",
+    "_quod_chr = chr",
+    "_quod_ord = ord",
+    "_quod_builtin_divmod = divmod",
+    "_quod_ValueError = ValueError",
+    "_quod_IndexError = IndexError",
+    "_quod_KeyError = KeyError",
+    "_quod_set = set",
+    "_quod_sorted = sorted",
+    "_quod_dict = dict",
+    "_quod_frozenset = frozenset",
+    "_quod_TypeError = TypeError",
+    "_quod_AssertionError = AssertionError",
+    "_quod_all = all",
+    "_quod_any = any",
+    "_quod_range = range",
+    "_quod_list = list",
+    "_quod_tuple = tuple",
+    "",
+    "",
+    "def _quod_seq(xs):",
+    "    # A sequence argument as a list: as it is when it already is one (generated code never",
+    "    # mutates an argument, so no copy is needed), converted when it is a tuple or a range.",
+    "    return xs if _quod_type(xs) is _quod_list else _quod_list(xs)",
+    "",
+    "",
+    "def _quod_divmod(a: int, b: int) -> tuple[int, int]:",
+    "    # Euclidean division (as in Quod and SMT-LIB): the remainder is always >= 0.",
+    "    # Python's divmod floors, which differs when the divisor is negative.",
+    "    q, r = _quod_builtin_divmod(a, b)",
+    "    if r < 0:",
+    "        q, r = q + 1, r - b",
+    "    return q, r",
+    "",
+    "",
+    "def _quod_div(a: int, b: int) -> int:",
+    "    return _quod_divmod(a, b)[0]",
+    "",
+    "",
+    "def _quod_mod(a: int, b: int) -> int:",
+    "    return _quod_divmod(a, b)[1]",
+    "",
+    "",
+    "# Used only in functions built with --runtime-checks: Python would wrap a negative index and",
+    "# clamp a slice, where Quod (whose proofs did not all pass) requires the bounds.",
+    "def _quod_at(xs, i: int):",
+    "    if not 0 <= i < _quod_len(xs):",
+    "        raise _quod_IndexError(\"index \" + _quod_string(i) + \" out of bounds (not proved: checked at run time)\")",
+    "    return xs[i]",
+    "",
+    "",
+    "def _quod_get(m, k):",
+    "    # a key that is not there: Quod requires `k in m` (not proved: checked at run time)",
+    "    if k not in m:",
+    "        raise _quod_KeyError(\"key \" + _quod_repr(k) + \" is not in the map (not proved: checked at run time)\")",
+    "    return m[k]",
+    "",
+    "",
+    "def _quod_slice(xs, lo: int, hi: int):",
+    "    if not 0 <= lo <= hi <= _quod_len(xs):",
+    "        raise _quod_IndexError(\"slice \" + _quod_string(lo) + \"..\" + _quod_string(hi) + \" out of bounds (not proved: checked at run time)\")",
+    "    return xs[lo:hi]",
+    "",
+  ], "\n")
+}
+
+fn fit_prelude() -> string {
+  strings.join([
+    "",
+    "",
+    "def _quod_fit(v: int, lo: int, hi: int, what: str) -> int:",
+    "    if not lo <= v <= hi:",
+    "        raise _quod_AssertionError(\"the value \" + _quod_string(v) + \" does not fit in \" + what + \" (not proved by quod: checked at run time)\")",
+    "    return v",
+    "",
+    "",
+    "def _quod_fit_nat(v: int) -> int:",
+    "    if v < 0:",
+    "        raise _quod_AssertionError(\"the value \" + _quod_string(v) + \" is not a nat (not proved by quod: checked at run time)\")",
+    "    return v",
+    "",
+    "",
+    "def _quod_fit_char(v: int) -> str:",
+    "    if not 0 <= v <= 0x10FFFF or 0xD800 <= v <= 0xDFFF:",
+    "        raise _quod_AssertionError(\"the value \" + _quod_string(v) + \" is not a Unicode scalar value (not proved by quod: checked at run time)\")",
+    "    return _quod_chr(v)",
+    "",
+  ], "\n")
+}
+
+fn data_prelude() -> string {
+  strings.join([
+    "",
+    "",
+    "from dataclasses import dataclass as _quod_dataclass",
+    "",
+    "",
+    "class _quod_frozen_list(list):",
+    "    __slots__ = ()",
+    "",
+    "    def _quod_refuse(self, *args, **kwargs):",
+    "        raise _quod_TypeError(\"a list held by a Quod value cannot change\")",
+    "",
+    "    __setitem__ = __delitem__ = __iadd__ = __imul__ = _quod_refuse",
+    "    append = extend = insert = pop = remove = clear = sort = reverse = _quod_refuse",
+    "",
+    "",
+    "def _quod_frozen(x):",
+    "    if _quod_type(x) is _quod_list:",
+    "        return _quod_frozen_list(_quod_frozen(y) for y in x)",
+    "    if _quod_type(x) is _quod_tuple:",
+    "        return _quod_tuple(_quod_frozen(y) for y in x)",
+    "    return x",
+    "",
+  ], "\n")
+}
+
+fn text_prelude() -> string {
+  strings.join([
+    "",
+    "",
+    "def _quod_str(s):",
+    "    if _quod_type(s) is not _quod_string:",
+    "        raise _quod_TypeError(\"a string is expected, not \" + _quod_type(s).__name__)",
+    "    for c in s:",
+    "        if \"\\ud800\" <= c <= \"\\udfff\":",
+    "            raise _quod_ValueError(\"a lone surrogate is not a character\")",
+    "    return s",
+    "",
+    "",
+    "def _quod_char(c):",
+    "    if _quod_type(c) is not _quod_string or _quod_len(c) != 1:",
+    "        raise _quod_TypeError(\"one character is expected\")",
+    "    return _quod_str(c)",
+    "",
+  ], "\n")
+}
