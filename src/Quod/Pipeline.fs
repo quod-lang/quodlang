@@ -144,7 +144,17 @@ let check (file: string) (src: string) (s: Settings) : Outcome =
                                 File.WriteAllText(entry dir m, string (fs |> List.sumBy (fun f -> defaultArg (provedBy.TryFind f) 0)) + "\n")
                             with _ -> ()
                 | _ -> ()
-                let found = verified.Diagnostics @ ContractStyle.diagnostics file typed
+                // with --function, what is said of the contracts is said of that function only
+                let ofOnly (ds: Diagnostic list) =
+                    match s.Only with
+                    | None -> ds
+                    | Some f ->
+                        ds |> List.filter (fun d ->
+                            d.Fn = Some f
+                            || (d.Kind = "review" && d.Property |> Option.exists (fun p ->
+                                    p.StartsWith ContractStyle.reviewProperty
+                                    && p.Substring(ContractStyle.reviewProperty.Length).Split(", ") |> Array.contains f)))
+                let found = verified.Diagnostics @ ofOnly (ContractStyle.diagnostics file typed)
                 let found = if s.RequireContracts then ContractStyle.required file typed found else found
                 // a generic nothing uses was neither type-checked nor proved: "verified" says nothing of it
                 let unused =
@@ -161,7 +171,7 @@ let check (file: string) (src: string) (s: Settings) : Outcome =
                           Message = "'" + f.Name + "' is generic and not used: it was neither type-checked nor proved. A generic is checked for the types it is used with" })
                 Checked(withoutLemmas typed,
                         { verified with
-                            Diagnostics = loaded.Warnings @ List.map (Modules.inFile loaded.Files) unused @ inFiles (found @ ContractStyle.review file typed)
+                            Diagnostics = loaded.Warnings @ List.map (Modules.inFile loaded.Files) unused @ inFiles (found @ ofOnly (ContractStyle.review file typed))
                             Lemmas = verified.Lemmas - lemmas.Length })
     with
     | QuodError d -> Rejected(Parser.syntaxDiagnostics file src d)

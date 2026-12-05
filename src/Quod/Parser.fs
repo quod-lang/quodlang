@@ -839,9 +839,27 @@ let habits (file: string) (src: string) : Diagnostic list =
                     Property = None; Counterexample = []; Reason = None; Evidence = None; Message = message }
     let mutable depth = 0 // of braces, to tell a contract clause in a body
     let mutable whileOpen = false // between `while` and its `{`, where invariants belong
+    // The inside of a string or a character literal is text, not code: blanked, columns kept.
+    let blanked (raw: string) =
+        let b = System.Text.StringBuilder(raw)
+        let mutable quote = ' '
+        let mutable k = 0
+        while k < b.Length do
+            let ch = b.[k]
+            if quote <> ' ' then
+                if ch = '\\' && k + 1 < b.Length then
+                    b.[k] <- ' '
+                    b.[k + 1] <- ' '
+                    k <- k + 1
+                elif ch = quote then quote <- ' '
+                else b.[k] <- ' '
+            elif ch = '"' || ch = '\'' then quote <- ch
+            k <- k + 1
+        b.ToString()
     lines
     |> Array.iteri (fun k raw ->
-        let text = match raw.IndexOf "//" with -1 -> raw | j -> raw.Substring(0, j)
+        let code = blanked raw
+        let text = match code.IndexOf "//" with -1 -> code | j -> code.Substring(0, j)
         let line = k + 1
         for r, message in checks do
             for m in r.Matches text do

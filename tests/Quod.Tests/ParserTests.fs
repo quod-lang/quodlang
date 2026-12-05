@@ -237,3 +237,13 @@ let ``a file that does not parse reports every habit it shows, not only the firs
     Assert.DoesNotContain(ds, fun d -> d.Message.Contains "loop invariants go")
     // and the first error is not reported twice
     Assert.Equal(1, ds |> List.filter (fun d -> d.Span.Start.Line = 2 && d.Message.Contains "|s|") |> List.length)
+
+[<Fact>]
+let ``a habit written inside a string or a character is not reported`` () =
+    let src =
+        "fn a() -> int {\n  let x = 1\n  x\n}\n\n"
+        + "fn b() -> string {\n  \"for i in range(n): var x := |s| {\" + \"x\"\n}\n\n"
+        + "fn c(s: string) -> string {\n  s + \"\\\" for k in s\"\n}\n"
+    let ds = syntaxDiagnostics "test.quod" src (syntaxErrorOf src)
+    Assert.Equal(1, ds.Length)
+    Assert.Contains("expected ';'", ds.Head.Message)

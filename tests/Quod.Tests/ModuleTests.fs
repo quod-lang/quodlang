@@ -166,10 +166,13 @@ let ``a changed module is proved again, and so is a module that imports it`` () 
 
 [<Fact>]
 let ``--function proves one function, and says that the others were not`` () =
-    let src = "fn good(x: int) -> int\n  ensures result == x + 1\n{\n  x + 1\n}\n\nfn bad(x: int) -> int\n  ensures result > x\n{\n  x\n}\n"
+    let src = "fn good(x: int) -> int\n  ensures result == x + 1\n{\n  x + 1\n}\n\nfn bad(x: int) -> int\n  ensures result > x\n{\n  x\n}\n\nfn none(x: int) -> int {\n  x\n}\n"
     match check "p.quod" src { settings with Only = Some "good" } with
     | Checked(_, r) ->
         Assert.Empty(errorsOf r)
+        // what is said of the contracts is said of 'good' only: 'none' has no ensures
+        Assert.DoesNotContain("missing", summary r)
+        Assert.DoesNotContain(r.Diagnostics, fun d -> d.Fn = Some "none")
         Assert.Contains(r.Diagnostics, fun d -> d.Status = "partial" && d.Fn = Some "good")
         Assert.Contains("only good was proved", summary r)
         Assert.Equal(1, r.WithContract)

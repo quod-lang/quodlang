@@ -17,6 +17,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- the native compiler, at a version with the fix of GHSA-p3jp-9v83-76w9 (the SDK of a machine
+         may bring an older one); raise it with the SDK -->
+    <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler" ILCompilerPackVersion="10.0.15" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- the language reference served by quod mcp -->
     <EmbeddedResource Include="..\..\spec\quod-0.1.md" LogicalName="quod-0.1.md" />
     <EmbeddedResource Include="..\..\stdlib\strings.quod" LogicalName="stdlib/strings.quod" />
