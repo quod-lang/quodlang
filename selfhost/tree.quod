@@ -1,0 +1,156 @@
+// The tree of a Quod program, as the parser (parser.quod) builds it: the types only, so that a module
+// that reads the tree (the type checker) does not import, and prove again, the parser.
+
+import option
+
+// --- the tree --------------------------------------------------------------------------------
+
+enum Ty {
+  TyInt,
+  TyNat,
+  TyBool,
+  TyChar,
+  TyI32,
+  TyI64,
+  TySeq(Ty),
+  TyMap(Ty, Ty),
+  TySet(Ty),
+  TyNamed(string, seq<Ty>),
+  TyTuple(seq<Ty>),
+}
+
+// An expression, with the offsets in the text where it starts and stops.
+struct Expr {
+  kind: ExprKind,
+  start: nat,
+  stop: nat,
+}
+
+enum ExprKind {
+  EInt(int),
+  EBool(bool),
+  EChar(char),
+  EStr(string),
+  EVar(string),
+  EResult,
+  ESeq(seq<Expr>),
+  ETuple(seq<Expr>),
+  EIndex(Expr, Expr),
+  ESlice(Expr, option.Option<Expr>, option.Option<Expr>),
+  EProj(Expr, nat),
+  EField(Expr, string),
+  EMatch(Expr, seq<Arm>),
+  ECall(string, seq<Expr>),
+  EUnary(string, Expr),
+  EBinary(string, Expr, Expr),
+  EIf(Expr, Expr, Expr),
+  // forall (true) or exists, the variable, lo, hi, the body
+  EQuant(bool, string, Expr, Expr, Expr),
+  EMember(Expr, Expr),
+  EQuantIn(bool, string, Expr, Expr),
+}
+
+// A case of a `match`: its name ("_" for the others), the names of its fields, its value, and
+// where its name is.
+struct Arm {
+  case: string,
+  binders: seq<string>,
+  body: Expr,
+  start: nat,
+  stop: nat,
+}
+
+struct Stmt {
+  kind: StmtKind,
+  start: nat,
+  stop: nat,
+}
+
+enum StmtKind {
+  SLet(bool, string, option.Option<Ty>, Expr),
+  SAssign(string, Expr),
+  // the condition, the block, whether there is an else, the else block
+  SIf(Expr, seq<Stmt>, bool, seq<Stmt>),
+  SWhile(Expr, seq<Expr>, option.Option<Expr>, seq<Stmt>),
+  SAssert(Expr),
+  SReturn(Expr),
+  SFinal(Expr),
+  SUse(string, seq<Expr>),
+  SMatch(Expr, seq<SArm>),
+}
+
+struct SArm {
+  case: string,
+  binders: seq<string>,
+  body: seq<Stmt>,
+  start: nat,
+  stop: nat,
+}
+
+enum Body {
+  ExprBody(Expr),
+  StmtBody(seq<Stmt>),
+}
+
+struct Param {
+  name: string,
+  ty: Ty,
+  start: nat,
+  stop: nat,
+}
+
+struct Loose {
+  left: string,
+  right: string,
+  relation: Expr,
+}
+
+struct FnDecl {
+  name: string,
+  params: seq<Param>,
+  ret: Ty,
+  pre: seq<Expr>,
+  post: seq<Expr>,
+  props: seq<Expr>,
+  relax: option.Option<Loose>,
+  measure: option.Option<Expr>,
+  body: Body,
+  is_lemma: bool,
+  run_by: option.Option<string>,
+  generics: seq<string>,
+  is_private: bool,
+  start: nat,
+  stop: nat,
+}
+
+struct Field {
+  name: string,
+  ty: Ty,
+}
+
+struct Case {
+  name: string,
+  fields: seq<Field>,
+}
+
+struct TypeDecl {
+  name: string,
+  generics: seq<string>,
+  is_struct: bool,
+  cases: seq<Case>,
+  start: nat,
+  stop: nat,
+}
+
+// `import name`, and where the word `import` is.
+struct Import {
+  name: string,
+  start: nat,
+  stop: nat,
+}
+
+struct Program {
+  imports: seq<Import>,
+  types: seq<TypeDecl>,
+  fns: seq<FnDecl>,
+}

@@ -1,6 +1,6 @@
 # A compiler of Quod in Quod: notes
 
-Each part is checked with `quod check`; the parser needs `--budget 1800`.
+Each part is checked with `quod check`; the parser and the type checker need `--budget 1800`.
 
 ## The lexer (December 2026, Quod 0.15)
 
@@ -97,9 +97,104 @@ and gives what it read with the next position (`Got`), or a message and an offse
 6. **Python renames `case`.** A field named `case` becomes `case__q` in Python, since `case` is
    a keyword there. The renaming works; a reader of the generated objects only has to know it.
 
+Since the type checker, the types of the tree are in `tree.quod`, which the parser imports: a
+module that reads the tree does not import, and prove again, the parser. The parser now has 1,398
+proof obligations.
+
+## The type checker (December 2026, Quod 0.15.1)
+
+`typecheck.quod` is the type checker of Quod, written in Quod: about 3,900 lines, with 369
+functions and 33 types; the compiler's `Typecheck.fs` has 1,290 lines. It reads the tree of the
+parser and builds the typed tree of `typed.quod`, as `Typecheck.fs` builds the one of `Typed.fs`.
+It is verified in about 7 min 30 s (1,780 proof obligations, with those of the modules it imports).
+
+It covers the whole language:
+- expressions and statements, `match` expressions and statements;
+- contracts, `run_by`, lemma calls;
+- the graph of calls and its cycles;
+- the check that every type has a finite value;
+- generics, checked as the compiler does: a copy of each generic function and type for each list
+  of type arguments it is used with (`Option__int`, `first__seq__int`).
+
+`modules.quod` (650 lines, 615 proof obligations, proved at the first try) does what `Modules.fs`
+does. It reads the graph of imports and reports cycles, missing modules and a local file that
+hides a module of the standard library. It checks each call against the module it names: a call
+by the short name or the full name, a missing `import`, a private function, a function that does
+not exist. Then it flattens the program, so that a function of module `m` is named `m.f`. The
+host reads the files and gives every module the program may import, already parsed.
+
+**It matches the type checker of the compiler.** Both sides printed the errors (with function,
+message and span) and the typed tree, node for node, with every type and span. The comparison
+gave the same output on:
+- **the 31 `.quod` files of the repository without `import`, and 620 mutants of them;**
+- **122 inputs written by hand,** for the rare messages;
+- **38 programs with generics and 759 mutants of them;**
+- **38 programs with modules written by hand** (each a folder: cycles, missing and shadowing
+  modules, syntax errors in a module, private functions, qualified cases, generics across
+  modules, ...), **760 mutants of them** (one token changed in one of their files), and
+  **the 70 files of the repository that import**, this checker among them.
+
+Together these inputs reach every message of `Typecheck.fs` and `Modules.fs`.
+
+One difference is left on purpose: an error in a type of an imported module, with no function,
+is reported by the compiler in the program's file, with the line of the module (see 4 below).
+The Python takes 3 s to check the 70 files.
+
+The state of the checker is a value. The compiler keeps it in mutable fields: the errors, the
+scopes, the counters that name locals, the copies of generics still to check. Here each function
+takes a `St` and gives it back with what it built. A `match` on the pair names both parts, as a
+`let` would.
+
+### What it showed about the compiler
+
+1. **A generic used with `Opt<nat>` is refused.** With `fn is_yes<T>(o: Opt<T>) -> bool`,
+   `is_yes(a)` for `a: Opt<nat>` gives "argument 'o' has type Opt__nat, but Opt__int is
+   expected". The type argument is inferred as `int`, since `nat` becomes `int` when two types
+   are joined. A `nat` alone is accepted where an `int` is expected; a type that holds one is not.
+2. **Polymorphic recursion makes `quod check` run forever.** A generic function that calls
+   itself through another one with a larger type argument needs a new copy at each level. The
+   compiler stops at 8 levels for types, but not for functions; it ran out of memory (25 GB) on
+   one such program. The Quod version runs long too, but ends: its queue of copies has a fuel.
+3. **Two types of the same name are accepted.** The last one wins, without an error.
+4. **An error in a type of an imported module is put in the wrong file.** Such an error has no
+   function, so `Modules.inFile` keeps the program's file, while the span is that of the module.
+   The message then points at a line of the program that has nothing to do with it.
+
+### What it showed about the language and the solver
+
+5. **A function of 7 lines can make `quod check` hang.** The per-query time limit does not stop it.
+   It is this one:
+   ```
+   fn missing(names: seq<string>, seen: map<nat, bool>, k: nat) -> string
+     decreases len(names) - k
+   {
+     if k >= len(names) { "" }
+     else if k in seen { missing(names, seen, k + 1) }
+     else { "'" + names[k] + "'" + (if missing(names, seen, k + 1) == "" { "" } else { ", " + missing(names, seen, k + 1) }) }
+   }
+   ```
+   It was rewritten with a helper that takes the result of the recursive call as an argument.
+6. **A large struct in the state makes the solver give up.** Keeping whole function declarations
+   in `St` (for the copies of generics) produced axioms of 800 KB, and z3 hit its resource limit.
+   Each `nat` deep in a struct adds a well-formedness fact. The copies are now kept as names, and
+   the declarations are found again when they are checked.
+7. **Proofs are fragile when a shared type changes.** Adding the place of each `import` to the
+   tree made two functions of the parser run out of time; one of them had not changed. One was
+   split, the other got a guard that is always true (`sym(ts, k, "}") && k + 1 < len(ts)`) to say
+   again a fact of a property. A function that is proved is not proved for good: a change
+   elsewhere can undo it. Also, a recursive function whose result is a `nat` is not known to be
+   `>= 0` when the recursive call is used in an arithmetic expression; the result needed a
+   property.
+8. **Imported modules are proved again at each check.** A check of the type checker proves
+   `tree.quod`, `typed.quod`, `option` and `strings` again. `--function` does not narrow the
+   check. Most of the cost of a change is in what was not changed.
+9. **Two builds in one output folder overwrite each other's modules.** The parser and the type
+   checker both write `option.py`, each with the copies of the generics it uses; the second build
+   removes the copies of the first. The test harness merges them.
+
 ### Next
 
 - An agent trial on the same problem: can an agent write the lexer, or a part of the parser, from
   the reference alone?
-- The type checker. It walks the tree, so it needs the trees in this file, and maps from names to
-  types.
+- The proof obligations: the checker builds the typed tree; the next piece turns it into what the
+  solver reads.

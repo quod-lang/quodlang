@@ -1,0 +1,160 @@
+// The typed tree of a Quod program, as the type checker (typecheck.quod) builds it, after
+// src/Quod/Typed.fs: names resolved, operators told apart (`+` on integers or on sequences), and an
+// `int` used as a `nat` made explicit (`ToNat`), an obligation for the verifier. Types only.
+
+import option
+
+// A struct or an enum is known by its name; its cases are in the table of the checker.
+enum Ty {
+  TInt,
+  TNat,
+  TBool,
+  TChar,
+  TI32,
+  TI64,
+  TSeq(Ty),
+  TMap(Ty, Ty),
+  TSet(Ty),
+  TTuple(seq<Ty>),
+  TData(string),
+  // the type of an expression that already gave an error: it silences the checks that depend on it
+  TError,
+}
+
+struct DField {
+  name: string,
+  ty: Ty,
+}
+
+// A case of an enum, or the one case of a struct, named like it.
+struct DCase {
+  name: string,
+  fields: seq<DField>,
+}
+
+struct Data {
+  name: string,
+  is_struct: bool,
+  cases: seq<DCase>,
+  // the generic it is a copy of, and for which types (`Option` and [int] for `Option__int`); its
+  // own name and [] for a type that is not a copy
+  origin: string,
+  args: seq<Ty>,
+}
+
+struct TExpr {
+  kind: TKind,
+  ty: Ty,
+  start: nat,
+  stop: nat,
+}
+
+// A case of a typed match: its index in the enum, a name for each field ("_" for none), its value.
+struct TArm {
+  case: nat,
+  names: seq<string>,
+  body: TExpr,
+}
+
+enum TKind {
+  KInt(int),
+  KBool(bool),
+  KVar(string),
+  KResult,
+  KSeq(seq<TExpr>),
+  KTuple(seq<TExpr>),
+  KIndex(TExpr, TExpr),
+  KSlice(TExpr, option.Option<TExpr>, option.Option<TExpr>),
+  KProj(TExpr, nat),
+  // a value of a case (the type says which data), with its fields
+  KCons(nat, seq<TExpr>),
+  // a field of a struct: the value, the case, the field
+  KField(TExpr, nat, nat),
+  KMatch(TExpr, seq<TArm>),
+  KLen(TExpr),
+  // an operation on a map or a set, by its name in Typed.fs: MapOf, SetOf, Put, ...
+  KCol(string, seq<TExpr>),
+  KQuantIn(bool, string, TExpr, TExpr),
+  KCall(string, seq<TExpr>),
+  KNeg(TExpr),
+  KNot(TExpr),
+  // + - * / %
+  KArith(string, TExpr, TExpr),
+  KConcat(TExpr, TExpr),
+  // < <= > >=
+  KCmp(string, TExpr, TExpr),
+  KEq(TExpr, TExpr),
+  // && || ==> <==>
+  KLogic(string, TExpr, TExpr),
+  KIf(TExpr, TExpr, TExpr),
+  KQuant(bool, string, TExpr, TExpr, TExpr),
+  KToNat(TExpr),
+  KConvert(TExpr),
+}
+
+struct TStmt {
+  kind: TStmtKind,
+  start: nat,
+  stop: nat,
+}
+
+enum TStmtKind {
+  TLet(bool, string, Ty, TExpr),
+  TAssign(string, TExpr),
+  TIf(TExpr, seq<TStmt>, seq<TStmt>),
+  TWhile(TExpr, seq<TExpr>, TExpr, seq<TStmt>),
+  TAssert(TExpr),
+  TReturn(TExpr),
+}
+
+enum TBody {
+  TExprBody(TExpr),
+  TStmtBody(seq<TStmt>),
+}
+
+struct TParam {
+  name: string,
+  ty: Ty,
+  start: nat,
+  stop: nat,
+}
+
+struct TLoose {
+  left: string,
+  right: string,
+  relation: TExpr,
+}
+
+struct TFn {
+  name: string,
+  params: seq<TParam>,
+  ret: Ty,
+  pre: seq<TExpr>,
+  post: seq<TExpr>,
+  props: seq<TExpr>,
+  relax: option.Option<TLoose>,
+  measure: option.Option<TExpr>,
+  body: TBody,
+  is_expr_fn: bool,
+  // the functions of its cycle of calls, if it is in one (direct or mutual recursion)
+  cycle: seq<string>,
+  is_lemma: bool,
+  run_by: option.Option<string>,
+  is_private: bool,
+  start: nat,
+  stop: nat,
+}
+
+// An error: where, in which function ("" for none), and what.
+struct Diag {
+  start: nat,
+  stop: nat,
+  fn_name: string,
+  message: string,
+}
+
+// The structs and enums, each after those it holds, and the functions.
+struct TProgram {
+  types: seq<Data>,
+  fns: seq<TFn>,
+}

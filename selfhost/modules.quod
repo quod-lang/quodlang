@@ -1,0 +1,651 @@
+// Modules, in Quod: a piece of a compiler of Quod in Quod. A file is a module, and `import name`
+// takes `name.quod` next to the program, or the module of the standard library. This flattens the
+// whole graph into one program, as src/Quod/Modules.fs does: a function of module `m` is named
+// `m.f`, and so are the types of `m` and their cases. The type checker (typecheck.quod) then reads
+// the flattened program as it reads a file without `import`.
+//
+// The host reads the files: it gives every module the program may import, parsed (`Source`).
+// The rest is here: the order of the modules, the cycles, the names each module calls, and the
+// errors and warnings of all this, in the order of the compiler.
+
+import tree
+import strings
+import option
+
+// A module the program may import, as the host found it.
+struct Source {
+  // the file: next to the program, or stdlib/name.quod
+  path: string,
+  // a file of this name is next to the program
+  local: bool,
+  // the standard library has a module of this name
+  library: bool,
+  // false: the file has a syntax error, `error` at the offset `at`
+  parsed: bool,
+  program: tree.Program,
+  error: string,
+  at: nat,
+}
+
+// An error or a warning, in a file. A syntax error is at a place, not over a span.
+struct MDiag {
+  file: string,
+  start: nat,
+  stop: nat,
+  fn_name: string,
+  message: string,
+  syntax: bool,
+}
+
+// The flattened program, the file of each imported module, and the warnings; or the errors.
+struct Loaded {
+  ok: bool,
+  program: tree.Program,
+  files: map<string, string>,
+  warnings: seq<MDiag>,
+  errors: seq<MDiag>,
+}
+
+// While the graph is read: what was found, and the modules in order, each after those it imports.
+struct Walk {
+  errors: seq<MDiag>,
+  warnings: seq<MDiag>,
+  known: set<string>,
+  order: seq<string>,
+}
+
+// What renaming the calls of a module needs: its name ("" for the program itself), the name of the
+// program, its imports, and its own functions, cases and types.
+struct Ren {
+  owner: string,
+  root_name: string,
+  imports: seq<tree.Import>,
+  locals: set<string>,
+  cons: set<string>,
+  types: set<string>,
+}
+
+// A call, where it is written.
+struct Callee {
+  name: string,
+  start: nat,
+  stop: nat,
+}
+
+// --- names -----------------------------------------------------------------------------------
+
+// The place of the first '.' of a name from k on, or its length: `m.f` is `f` of the module `m`.
+fn dot_at(s: string, k: nat) -> nat
+  requires k <= len(s)
+  property k <= result && result <= len(s)
+  decreases len(s) - k
+{
+  if k == len(s) || s[k] == '.' { k } else { dot_at(s, k + 1) }
+}
+
+fn module_part(n: string) -> string {
+  n[..dot_at(n, 0)]
+}
+
+fn name_part(n: string) -> string {
+  if dot_at(n, 0) < len(n) { n[dot_at(n, 0) + 1..] } else { n }
+}
+
+fn flat(r: Ren, n: string) -> string {
+  if r.owner == "" { n } else { r.owner + "." + n }
+}
+
+// The name of a file without its folder.
+fn base_name(path: string, k: nat, from: nat) -> string
+  requires k <= len(path) && from <= len(path)
+  decreases len(path) - k
+{
+  if k == len(path) { path[from..] }
+  else if path[k] == '/' || path[k] == '\\' { base_name(path, k + 1, k + 1) }
+  else { base_name(path, k + 1, from) }
+}
+
+fn index_of(xs: seq<string>, x: string, k: nat) -> nat
+  requires k <= len(xs)
+  property k <= result && result <= len(xs)
+  decreases len(xs) - k
+{
+  if k == len(xs) || xs[k] == x { k } else { index_of(xs, x, k + 1) }
+}
+
+// --- the graph -------------------------------------------------------------------------------
+
+// The program and everything it imports, flattened. `file` is the program's file, `root_name` its
+// name without `.quod`, and `mods` every module it may import, by name.
+fn load(file: string, root_name: string, root: tree.Program, mods: map<string, Source>) -> Loaded {
+  if len(root.imports) == 0 { Loaded(true, root, map_of([]), [], []) }
+  else { walked(file, root_name, root, mods, visit(mods, root_name, file, [root_name], root, 0, Walk([], [], set_of([]), []), len(keys(mods)) + 1)) }
+}
+
+// The imports of a program from the k-th, in a module of `path`; `stack` holds the modules being
+// read, the program first. Each module is read once, after the modules it imports.
+fn visit(mods: map<string, Source>, root_name: string, path: string, stack: seq<string>, p: tree.Program, k: nat, w: Walk, fuel: nat) -> Walk
+  decreases fuel, 1, len(p.imports) - k
+{
+  if k >= len(p.imports) { w }
+  else if p.imports[k].name == root_name || index_of(stack, p.imports[k].name, 0) < len(stack) {
+    visit(mods, root_name, path, stack, p, k + 1,
+          with_error(w, MDiag(path, p.imports[k].start, p.imports[k].stop, "",
+                              "import cycle: " + strings.join(stack[index_of(stack, p.imports[k].name, 0)..] + [p.imports[k].name], " -> "), false)), fuel)
+  }
+  else if p.imports[k].name in w.known { visit(mods, root_name, path, stack, p, k + 1, w, fuel) }
+  else {
+    visit(mods, root_name, path, stack, p, k + 1,
+          enter(mods, root_name, path, stack, p.imports[k], Walk(w.errors, w.warnings, add(w.known, p.imports[k].name), w.order), fuel), fuel)
+  }
+}
+
+// A module imported for the first time.
+fn enter(mods: map<string, Source>, root_name: string, path: string, stack: seq<string>, imp: tree.Import, w: Walk, fuel: nat) -> Walk
+  decreases fuel, 0
+{
+  if !(imp.name in mods) {
+    with_error(w, MDiag(path, imp.start, imp.stop, "", "no module '" + imp.name + "': there is no file " + imp.name + ".quod next to "
+                                                       + base_name(path, 0, 0) + ", and the standard library has none", false))
+  }
+  else if !mods[imp.name].parsed {
+    with_error(shadow(mods, path, imp, w), MDiag(mods[imp.name].path, mods[imp.name].at, mods[imp.name].at, "", mods[imp.name].error, true))
+  }
+  else if fuel == 0 { shadow(mods, path, imp, w) }
+  else {
+    with_order(visit(mods, root_name, mods[imp.name].path, stack + [imp.name], mods[imp.name].program, 0, shadow(mods, path, imp, w), fuel - 1), imp.name)
+  }
+}
+
+// A local file that hides a module of the standard library: a warning.
+fn shadow(mods: map<string, Source>, path: string, imp: tree.Import, w: Walk) -> Walk {
+  if imp.name in mods && mods[imp.name].local && mods[imp.name].library {
+    Walk(w.errors, w.warnings + [MDiag(path, imp.start, imp.stop, "", "the file " + imp.name + ".quod hides the module '" + imp.name + "' of the standard library", false)], w.known, w.order)
+  }
+  else { w }
+}
+
+fn with_error(w: Walk, d: MDiag) -> Walk {
+  Walk(w.errors + [d], w.warnings, w.known, w.order)
+}
+
+fn with_order(w: Walk, name: string) -> Walk {
+  Walk(w.errors, w.warnings, w.known, w.order + [name])
+}
+
+// Once the graph is read: the calls each module may not make, then the flattened program.
+fn walked(file: string, root_name: string, root: tree.Program, mods: map<string, Source>, w: Walk) -> Loaded {
+  if len(w.errors) > 0 { Loaded(false, root, map_of([]), [], w.errors) }
+  else if len(module_errors(mods, root_name, w.order, 0) + fns_errors(ren_of(root_name, "", root), mods, file, root.fns, 0)) > 0 {
+    Loaded(false, root, map_of([]), [], module_errors(mods, root_name, w.order, 0) + fns_errors(ren_of(root_name, "", root), mods, file, root.fns, 0))
+  }
+  else {
+    Loaded(true, tree.Program([], flat_types(mods, root_name, w.order, 0) + root.types, flat_fns(mods, root_name, w.order, 0) + root.fns),
+           files_of(mods, w.order, 0), w.warnings, [])
+  }
+}
+
+fn ren_of(root_name: string, owner: string, p: tree.Program) -> Ren {
+  Ren(owner, root_name, p.imports, fn_names(p.fns, 0), case_names(p.types, 0), type_names(p.types, 0))
+}
+
+fn fn_names(fns: seq<tree.FnDecl>, k: nat) -> set<string>
+  decreases len(fns) - k
+{
+  if k >= len(fns) { set_of([]) } else { add(fn_names(fns, k + 1), fns[k].name) }
+}
+
+fn type_names(ts: seq<tree.TypeDecl>, k: nat) -> set<string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { set_of([]) } else { add(type_names(ts, k + 1), ts[k].name) }
+}
+
+fn case_names(ts: seq<tree.TypeDecl>, k: nat) -> set<string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { set_of([]) } else { union(cases_of(ts[k].cases, 0), case_names(ts, k + 1)) }
+}
+
+fn cases_of(cs: seq<tree.Case>, k: nat) -> set<string>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { set_of([]) } else { add(cases_of(cs, k + 1), cs[k].name) }
+}
+
+fn files_of(mods: map<string, Source>, order: seq<string>, k: nat) -> map<string, string>
+  decreases len(order) - k
+{
+  if k >= len(order) { map_of([]) }
+  else if order[k] in mods { put(files_of(mods, order, k + 1), order[k], mods[order[k]].path) }
+  else { files_of(mods, order, k + 1) }
+}
+
+// --- the calls a module may not make ---------------------------------------------------------
+
+fn module_errors(mods: map<string, Source>, root_name: string, order: seq<string>, k: nat) -> seq<MDiag>
+  decreases len(order) - k
+{
+  if k >= len(order) { [] }
+  else if order[k] in mods {
+    fns_errors(ren_of(root_name, order[k], mods[order[k]].program), mods, mods[order[k]].path, mods[order[k]].program.fns, 0)
+    + module_errors(mods, root_name, order, k + 1)
+  }
+  else { module_errors(mods, root_name, order, k + 1) }
+}
+
+fn fns_errors(r: Ren, mods: map<string, Source>, path: string, fns: seq<tree.FnDecl>, k: nat) -> seq<MDiag>
+  decreases len(fns) - k
+{
+  if k >= len(fns) { [] }
+  else { call_errors(r, mods, path, flat(r, fns[k].name), fn_calls(fns[k]), 0) + fns_errors(r, mods, path, fns, k + 1) }
+}
+
+fn call_errors(r: Ren, mods: map<string, Source>, path: string, f: string, cs: seq<Callee>, k: nat) -> seq<MDiag>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] }
+  else if call_error(r, mods, cs[k].name) == "" { call_errors(r, mods, path, f, cs, k + 1) }
+  else { [MDiag(path, cs[k].start, cs[k].stop, f, call_error(r, mods, cs[k].name), false)] + call_errors(r, mods, path, f, cs, k + 1) }
+}
+
+// What is wrong with a call written in a module ("" if nothing).
+fn call_error(r: Ren, mods: map<string, Source>, callee: string) -> string {
+  if dot_at(callee, 0) < len(callee) { dotted_error(r, mods, callee, module_part(callee), name_part(callee)) }
+  else if callee in r.locals || callee in r.cons || is_builtin(callee) { "" }
+  else if elsewhere_fn(r.imports, mods, callee, 0) != "" {
+    "unknown function '" + callee + "': a function of another module is called by its full name, '" + elsewhere_fn(r.imports, mods, callee, 0) + "." + callee + "'"
+  }
+  else if elsewhere_case(r.imports, mods, callee, 0) != "" {
+    "unknown function '" + callee + "': a case of a type of another module is built by its full name, '" + elsewhere_case(r.imports, mods, callee, 0) + "." + callee + "'"
+  }
+  else { "unknown function '" + callee + "'" }
+}
+
+fn dotted_error(r: Ren, mods: map<string, Source>, callee: string, m: string, g: string) -> string {
+  if m == r.owner || (r.owner == "" && m == r.root_name) {
+    "a function of this module is called by its short name: '" + g + "', not '" + callee + "'"
+  }
+  else if !imports_module(r.imports, m, 0) { "'" + callee + "': add 'import " + m + "' at the top of this file" }
+  else if !(m in mods) { "" }
+  else if fn_index(mods[m].program.fns, g, 0) >= len(mods[m].program.fns) {
+    if g in case_names(mods[m].program.types, 0) { "" } else { "module '" + m + "' has no function '" + g + "'" }
+  }
+  else if mods[m].program.fns[fn_index(mods[m].program.fns, g, 0)].is_private { "'" + g + "' is private to module '" + m + "'" }
+  else { "" }
+}
+
+// The functions every module may call without defining them.
+fn is_builtin(g: string) -> bool {
+  g == "code" || g == "char_of" || g == "to_i32" || g == "to_i64" || g == "map_of" || g == "set_of" || g == "put" || g == "remove"
+  || g == "add" || g == "keys" || g == "union" || g == "inter" || g == "diff" || g == "subset" || g == "sorted" || g == "sorted_keys"
+}
+
+fn imports_module(imps: seq<tree.Import>, m: string, k: nat) -> bool
+  decreases len(imps) - k
+{
+  k < len(imps) && (imps[k].name == m || imports_module(imps, m, k + 1))
+}
+
+fn fn_index(fns: seq<tree.FnDecl>, g: string, k: nat) -> nat
+  requires k <= len(fns)
+  property k <= result && result <= len(fns)
+  decreases len(fns) - k
+{
+  if k == len(fns) || fns[k].name == g { k } else { fn_index(fns, g, k + 1) }
+}
+
+// The first imported module with a public function `g` ("" if none).
+fn elsewhere_fn(imps: seq<tree.Import>, mods: map<string, Source>, g: string, k: nat) -> string
+  decreases len(imps) - k
+{
+  if k >= len(imps) { "" }
+  else if imps[k].name in mods && public_fn(mods[imps[k].name].program.fns, g, 0) { imps[k].name }
+  else { elsewhere_fn(imps, mods, g, k + 1) }
+}
+
+fn public_fn(fns: seq<tree.FnDecl>, g: string, k: nat) -> bool
+  decreases len(fns) - k
+{
+  k < len(fns) && ((fns[k].name == g && !fns[k].is_private) || public_fn(fns, g, k + 1))
+}
+
+// The first imported module with a case `g` ("" if none).
+fn elsewhere_case(imps: seq<tree.Import>, mods: map<string, Source>, g: string, k: nat) -> string
+  decreases len(imps) - k
+{
+  if k >= len(imps) { "" }
+  else if imps[k].name in mods && g in case_names(mods[imps[k].name].program.types, 0) { imps[k].name }
+  else { elsewhere_case(imps, mods, g, k + 1) }
+}
+
+// --- the calls of a function, in the order the compiler renames them ---------------------------
+
+fn fn_calls(f: tree.FnDecl) -> seq<Callee> {
+  calls_list(f.pre, 0) + calls_list(f.post, 0) + calls_list(f.props, 0)
+  + (match f.relax { Some(l) => calls_expr(l.relation), None => [] })
+  + (match f.measure { Some(x) => calls_expr(x), None => [] })
+  + (match f.body { ExprBody(x) => calls_expr(x), StmtBody(items) => calls_items(items) })
+}
+
+fn calls_list(xs: seq<tree.Expr>, k: nat) -> seq<Callee>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { calls_expr(xs[k]) + calls_list(xs, k + 1) }
+}
+
+fn calls_expr(e: tree.Expr) -> seq<Callee>
+  decreases e
+{
+  match e.kind {
+    ESeq(_) => calls_parts(e, 0),
+    ETuple(_) => calls_parts(e, 0),
+    EIndex(a, b) => calls_expr(a) + calls_expr(b),
+    ESlice(a, lo, hi) => calls_expr(a) + (match lo { Some(x) => calls_expr(x), None => [] }) + (match hi { Some(x) => calls_expr(x), None => [] }),
+    EProj(a, _) => calls_expr(a),
+    EField(a, _) => calls_expr(a),
+    EMatch(a, _) => calls_expr(a) + calls_arms(e, 0),
+    ECall(f, _) => (if f == "len" { [] } else { [Callee(f, e.start, e.stop)] }) + calls_parts(e, 0),
+    EUnary(_, a) => calls_expr(a),
+    EBinary(_, a, b) => calls_expr(a) + calls_expr(b),
+    EIf(a, b, c) => calls_expr(a) + calls_expr(b) + calls_expr(c),
+    EQuant(_, _, a, b, c) => calls_expr(a) + calls_expr(b) + calls_expr(c),
+    EMember(a, b) => calls_expr(a) + calls_expr(b),
+    EQuantIn(_, _, a, b) => calls_expr(a) + calls_expr(b),
+    _ => [],
+  }
+}
+
+// The number of parts of an expression held in a list: items, arguments or cases.
+fn part_count(e: tree.Expr) -> nat {
+  match e.kind {
+    ESeq(xs) => len(xs),
+    ETuple(xs) => len(xs),
+    ECall(_, xs) => len(xs),
+    EMatch(_, arms) => len(arms),
+    _ => 0,
+  }
+}
+
+fn calls_parts(e: tree.Expr, k: nat) -> seq<Callee>
+  decreases e, 1, part_count(e) - k
+{
+  match e.kind {
+    ESeq(xs) => if k >= len(xs) { [] } else { calls_expr(xs[k]) + calls_parts(e, k + 1) },
+    ETuple(xs) => if k >= len(xs) { [] } else { calls_expr(xs[k]) + calls_parts(e, k + 1) },
+    ECall(_, xs) => if k >= len(xs) { [] } else { calls_expr(xs[k]) + calls_parts(e, k + 1) },
+    _ => [],
+  }
+}
+
+fn calls_arms(e: tree.Expr, k: nat) -> seq<Callee>
+  decreases e, 1, part_count(e) - k
+{
+  match e.kind {
+    EMatch(_, arms) => if k >= len(arms) { [] } else { calls_expr(arms[k].body) + calls_arms(e, k + 1) },
+    _ => [],
+  }
+}
+
+// The calls of statements: those of a block wrapped in an `if`, to walk it as a part of a statement.
+fn calls_items(items: seq<tree.Stmt>) -> seq<Callee> {
+  calls_block(tree.Stmt(tree.SIf(tree.Expr(tree.EBool(true), 0, 0), items, false, []), 0, 0), 0, 0)
+}
+
+fn calls_stmt(s: tree.Stmt) -> seq<Callee>
+  decreases s
+{
+  match s.kind {
+    SLet(_, _, _, v) => calls_expr(v),
+    SAssign(_, v) => calls_expr(v),
+    SIf(c, _, _, _) => calls_expr(c) + calls_block(s, 0, 0) + calls_block(s, 1, 0),
+    SWhile(c, invs, d, _) => calls_expr(c) + calls_list(invs, 0) + (match d { Some(x) => calls_expr(x), None => [] }) + calls_block(s, 2, 0),
+    SAssert(x) => calls_expr(x),
+    SReturn(x) => calls_expr(x),
+    SFinal(x) => calls_expr(x),
+    SUse(f, args) => [Callee(f, s.start, s.stop)] + calls_list(args, 0),
+    SMatch(x, _) => calls_expr(x) + calls_sarms(s, 0),
+  }
+}
+
+// The length of a block of a statement: 0 and 1 the branches of an `if`, 2 the body of a loop, 3
+// and on the cases of a `match`.
+fn block_len(s: tree.Stmt, which: nat) -> nat {
+  match s.kind {
+    SIf(_, t, _, e) => if which == 0 { len(t) } else if which == 1 { len(e) } else { 0 },
+    SWhile(_, _, _, b) => if which == 2 { len(b) } else { 0 },
+    SMatch(_, arms) => if which >= 3 && which - 3 < len(arms) { len(arms[which - 3].body) } else { 0 },
+    _ => 0,
+  }
+}
+
+fn sarm_total(s: tree.Stmt) -> nat {
+  match s.kind { SMatch(_, arms) => len(arms), _ => 0 }
+}
+
+fn calls_block(s: tree.Stmt, which: nat, k: nat) -> seq<Callee>
+  decreases s, 1, block_len(s, which) - k
+{
+  if k >= block_len(s, which) { [] }
+  else {
+    match s.kind {
+      SIf(_, t, _, e) =>
+        if which == 0 && k < len(t) { calls_stmt(t[k]) + calls_block(s, which, k + 1) }
+        else if which == 1 && k < len(e) { calls_stmt(e[k]) + calls_block(s, which, k + 1) }
+        else { [] },
+      SWhile(_, _, _, b) => if k < len(b) { calls_stmt(b[k]) + calls_block(s, which, k + 1) } else { [] },
+      SMatch(_, arms) =>
+        if which >= 3 && which - 3 < len(arms) && k < len(arms[which - 3].body) { calls_stmt(arms[which - 3].body[k]) + calls_block(s, which, k + 1) }
+        else { [] },
+      _ => [],
+    }
+  }
+}
+
+fn calls_sarms(s: tree.Stmt, k: nat) -> seq<Callee>
+  decreases s, 2, sarm_total(s) - k
+{
+  match s.kind {
+    SMatch(_, arms) => if k >= len(arms) { [] } else { calls_block(s, 3 + k, 0) + calls_sarms(s, k + 1) },
+    _ => [],
+  }
+}
+
+// --- the flattened modules -------------------------------------------------------------------
+
+fn flat_types(mods: map<string, Source>, root_name: string, order: seq<string>, k: nat) -> seq<tree.TypeDecl>
+  decreases len(order) - k
+{
+  if k >= len(order) { [] }
+  else if order[k] in mods { ren_types(ren_of(root_name, order[k], mods[order[k]].program), mods[order[k]].program.types, 0) + flat_types(mods, root_name, order, k + 1) }
+  else { flat_types(mods, root_name, order, k + 1) }
+}
+
+fn flat_fns(mods: map<string, Source>, root_name: string, order: seq<string>, k: nat) -> seq<tree.FnDecl>
+  decreases len(order) - k
+{
+  if k >= len(order) { [] }
+  else if order[k] in mods { ren_fns(ren_of(root_name, order[k], mods[order[k]].program), mods[order[k]].program.fns, 0) + flat_fns(mods, root_name, order, k + 1) }
+  else { flat_fns(mods, root_name, order, k + 1) }
+}
+
+fn ren_types(r: Ren, ts: seq<tree.TypeDecl>, k: nat) -> seq<tree.TypeDecl>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] }
+  else { [tree.TypeDecl(flat(r, ts[k].name), ts[k].generics, ts[k].is_struct, ren_cases(r, ts[k].cases, 0), ts[k].start, ts[k].stop)] + ren_types(r, ts, k + 1) }
+}
+
+fn ren_cases(r: Ren, cs: seq<tree.Case>, k: nat) -> seq<tree.Case>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] } else { [tree.Case(flat(r, cs[k].name), ren_fields(r, cs[k].fields, 0))] + ren_cases(r, cs, k + 1) }
+}
+
+fn ren_fields(r: Ren, fs: seq<tree.Field>, k: nat) -> seq<tree.Field>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [tree.Field(fs[k].name, ren_ty(r, fs[k].ty))] + ren_fields(r, fs, k + 1) }
+}
+
+// A type written in a module: its own types by their full names.
+fn ren_ty(r: Ren, t: tree.Ty) -> tree.Ty
+  decreases t
+{
+  match t {
+    TySeq(a) => tree.TySeq(ren_ty(r, a)),
+    TyMap(a, b) => tree.TyMap(ren_ty(r, a), ren_ty(r, b)),
+    TySet(a) => tree.TySet(ren_ty(r, a)),
+    TyTuple(_) => tree.TyTuple(ren_ty_args(r, t, 0)),
+    TyNamed(n, _) => tree.TyNamed(if n in r.types { flat(r, n) } else { n }, ren_ty_args(r, t, 0)),
+    _ => t,
+  }
+}
+
+fn ty_count(t: tree.Ty) -> nat {
+  match t { TyTuple(ts) => len(ts), TyNamed(_, ts) => len(ts), _ => 0 }
+}
+
+fn ren_ty_args(r: Ren, t: tree.Ty, k: nat) -> seq<tree.Ty>
+  decreases t, ty_count(t) - k
+{
+  match t {
+    TyTuple(ts) => if k >= len(ts) { [] } else { [ren_ty(r, ts[k])] + ren_ty_args(r, t, k + 1) },
+    TyNamed(_, ts) => if k >= len(ts) { [] } else { [ren_ty(r, ts[k])] + ren_ty_args(r, t, k + 1) },
+    _ => [],
+  }
+}
+
+fn ren_fns(r: Ren, fs: seq<tree.FnDecl>, k: nat) -> seq<tree.FnDecl>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [ren_fn(r, fs[k])] + ren_fns(r, fs, k + 1) }
+}
+
+fn ren_fn(r: Ren, f: tree.FnDecl) -> tree.FnDecl {
+  tree.FnDecl(flat(r, f.name), ren_params(r, f.params, 0), ren_ty(r, f.ret), ren_list(r, f.pre, 0), ren_list(r, f.post, 0), ren_list(r, f.props, 0),
+              match f.relax { Some(l) => option.Some(tree.Loose(l.left, l.right, ren_expr(r, l.relation))), None => f.relax },
+              match f.measure { Some(x) => option.Some(ren_expr(r, x)), None => f.measure },
+              match f.body { ExprBody(x) => tree.ExprBody(ren_expr(r, x)), StmtBody(items) => tree.StmtBody(ren_items(r, items)) },
+              f.is_lemma,
+              match f.run_by { Some(n) => option.Some(flat(r, n)), None => f.run_by },
+              f.generics, f.is_private, f.start, f.stop)
+}
+
+fn ren_params(r: Ren, ps: seq<tree.Param>, k: nat) -> seq<tree.Param>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [tree.Param(ps[k].name, ren_ty(r, ps[k].ty), ps[k].start, ps[k].stop)] + ren_params(r, ps, k + 1) }
+}
+
+fn ren_list(r: Ren, xs: seq<tree.Expr>, k: nat) -> seq<tree.Expr>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [ren_expr(r, xs[k])] + ren_list(r, xs, k + 1) }
+}
+
+// A call written in a module, by the name it has in the flattened program.
+fn ren_call(r: Ren, callee: string) -> string {
+  if dot_at(callee, 0) < len(callee) { callee }
+  else if callee in r.locals || callee in r.cons { flat(r, callee) }
+  else { callee }
+}
+
+fn ren_expr(r: Ren, e: tree.Expr) -> tree.Expr
+  decreases e
+{
+  tree.Expr(
+    match e.kind {
+      ESeq(_) => tree.ESeq(ren_parts(r, e, 0)),
+      ETuple(_) => tree.ETuple(ren_parts(r, e, 0)),
+      EIndex(a, b) => tree.EIndex(ren_expr(r, a), ren_expr(r, b)),
+      ESlice(a, lo, hi) => tree.ESlice(ren_expr(r, a), match lo { Some(x) => option.Some(ren_expr(r, x)), None => lo },
+                                                       match hi { Some(x) => option.Some(ren_expr(r, x)), None => hi }),
+      EProj(a, k) => tree.EProj(ren_expr(r, a), k),
+      EField(a, n) => tree.EField(ren_expr(r, a), n),
+      EMatch(a, _) => tree.EMatch(ren_expr(r, a), ren_arms(r, e, 0)),
+      ECall(f, _) => tree.ECall(if f == "len" { f } else { ren_call(r, f) }, ren_parts(r, e, 0)),
+      EUnary(o, a) => tree.EUnary(o, ren_expr(r, a)),
+      EBinary(o, a, b) => tree.EBinary(o, ren_expr(r, a), ren_expr(r, b)),
+      EIf(a, b, c) => tree.EIf(ren_expr(r, a), ren_expr(r, b), ren_expr(r, c)),
+      EQuant(q, v, a, b, c) => tree.EQuant(q, v, ren_expr(r, a), ren_expr(r, b), ren_expr(r, c)),
+      EMember(a, b) => tree.EMember(ren_expr(r, a), ren_expr(r, b)),
+      EQuantIn(q, v, a, b) => tree.EQuantIn(q, v, ren_expr(r, a), ren_expr(r, b)),
+      _ => e.kind,
+    },
+    e.start, e.stop)
+}
+
+fn ren_parts(r: Ren, e: tree.Expr, k: nat) -> seq<tree.Expr>
+  decreases e, 1, part_count(e) - k
+{
+  match e.kind {
+    ESeq(xs) => if k >= len(xs) { [] } else { [ren_expr(r, xs[k])] + ren_parts(r, e, k + 1) },
+    ETuple(xs) => if k >= len(xs) { [] } else { [ren_expr(r, xs[k])] + ren_parts(r, e, k + 1) },
+    ECall(_, xs) => if k >= len(xs) { [] } else { [ren_expr(r, xs[k])] + ren_parts(r, e, k + 1) },
+    _ => [],
+  }
+}
+
+fn ren_arms(r: Ren, e: tree.Expr, k: nat) -> seq<tree.Arm>
+  decreases e, 1, part_count(e) - k
+{
+  match e.kind {
+    EMatch(_, arms) =>
+      if k >= len(arms) { [] }
+      else { [tree.Arm(arms[k].case, arms[k].binders, ren_expr(r, arms[k].body), arms[k].start, arms[k].stop)] + ren_arms(r, e, k + 1) },
+    _ => [],
+  }
+}
+
+fn ren_items(r: Ren, items: seq<tree.Stmt>) -> seq<tree.Stmt> {
+  ren_block(r, tree.Stmt(tree.SIf(tree.Expr(tree.EBool(true), 0, 0), items, false, []), 0, 0), 0, 0)
+}
+
+fn ren_stmt(r: Ren, s: tree.Stmt) -> tree.Stmt
+  decreases s
+{
+  tree.Stmt(
+    match s.kind {
+      SLet(m, n, t, v) => tree.SLet(m, n, match t { Some(x) => option.Some(ren_ty(r, x)), None => t }, ren_expr(r, v)),
+      SAssign(n, v) => tree.SAssign(n, ren_expr(r, v)),
+      SIf(c, _, has_else, _) => tree.SIf(ren_expr(r, c), ren_block(r, s, 0, 0), has_else, ren_block(r, s, 1, 0)),
+      SWhile(c, invs, d, _) => tree.SWhile(ren_expr(r, c), ren_list(r, invs, 0), match d { Some(x) => option.Some(ren_expr(r, x)), None => d }, ren_block(r, s, 2, 0)),
+      SAssert(x) => tree.SAssert(ren_expr(r, x)),
+      SReturn(x) => tree.SReturn(ren_expr(r, x)),
+      SFinal(x) => tree.SFinal(ren_expr(r, x)),
+      SUse(f, args) => tree.SUse(ren_call(r, f), ren_list(r, args, 0)),
+      SMatch(x, _) => tree.SMatch(ren_expr(r, x), ren_sarms(r, s, 0)),
+    },
+    s.start, s.stop)
+}
+
+fn ren_block(r: Ren, s: tree.Stmt, which: nat, k: nat) -> seq<tree.Stmt>
+  decreases s, 1, block_len(s, which) - k
+{
+  if k >= block_len(s, which) { [] }
+  else {
+    match s.kind {
+      SIf(_, t, _, e) =>
+        if which == 0 && k < len(t) { [ren_stmt(r, t[k])] + ren_block(r, s, which, k + 1) }
+        else if which == 1 && k < len(e) { [ren_stmt(r, e[k])] + ren_block(r, s, which, k + 1) }
+        else { [] },
+      SWhile(_, _, _, b) => if k < len(b) { [ren_stmt(r, b[k])] + ren_block(r, s, which, k + 1) } else { [] },
+      SMatch(_, arms) =>
+        if which >= 3 && which - 3 < len(arms) && k < len(arms[which - 3].body) { [ren_stmt(r, arms[which - 3].body[k])] + ren_block(r, s, which, k + 1) }
+        else { [] },
+      _ => [],
+    }
+  }
+}
+
+fn ren_sarms(r: Ren, s: tree.Stmt, k: nat) -> seq<tree.SArm>
+  decreases s, 2, sarm_total(s) - k
+{
+  match s.kind {
+    SMatch(_, arms) =>
+      if k >= len(arms) { [] }
+      else { [tree.SArm(arms[k].case, arms[k].binders, ren_block(r, s, 3 + k, 0), arms[k].start, arms[k].stop)] + ren_sarms(r, s, k + 1) },
+    _ => [],
+  }
+}

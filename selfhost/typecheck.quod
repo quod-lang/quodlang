@@ -1,0 +1,3879 @@
+// The type checker of Quod, written in Quod: the third piece of a compiler of Quod in Quod. It
+// reads the tree of parser.quod (tree.quod) and builds the typed tree (typed.quod), with every
+// error that src/Quod/Typecheck.fs reports, in the same order, with the same message and place.
+//
+// Generics are checked as the compiler does, by copies. A program with `import` is checked once
+// modules.quod has flattened it: a function of module `m` is then named `m.f`, and so are the
+// types and cases of `m`.
+//
+// The checker of the compiler keeps its state in mutable fields: the errors, the scopes, a span
+// for the errors about types, the counters that name locals. Here the state is a value, `St`,
+// that each function takes and gives back with what it built (`R`, `RT`, ...); a `match` on that
+// struct names both parts, as a `let` would.
+//
+// The recursion on the tree ends because each call is on a part of the tree it was given
+// (`decreases e`); a function that walks a sequence of parts keeps the whole and an index
+// (`decreases e, len(parts) - k`).
+
+import tree
+import typed
+import option
+import strings
+
+// --- the state -------------------------------------------------------------------------------
+
+struct Binding {
+  ty: typed.Ty,
+  mutable: bool,
+  // "parameter", "local", "bound variable", "pattern variable", "result name": for the messages
+  what: string,
+}
+
+struct St {
+  errs: seq<typed.Diag>,
+  // where an error about a type is reported: the place that wrote the type
+  key_start: nat,
+  key_stop: nat,
+  // the innermost scope last
+  scopes: seq<map<string, Binding>>,
+  // the values matched by `match` statements, each in a local of its own (`match__1`)
+  temps: nat,
+  // the lemma calls seen so far in the current function
+  lemmas: nat,
+  g: Glob,
+}
+
+// What grows while the program is checked: the data types resolved (in the order they were),
+// the declarations (with a copy of a generic type for each list of type arguments it is used
+// with), and the copies of generic functions, queued to be checked.
+struct Glob {
+  data: map<string, typed.Data>,
+  order: seq<string>,
+  decls: seq<tree.TypeDecl>,
+  origins: map<string, Inst>,
+  // the names of the copies made, and each copy once, in the order they were made (a copy is
+  // kept as its generic and the types of its parameters: a whole function in the state would make
+  // its proof obligations too large for the solver, see NOTES)
+  copies: set<string>,
+  pending: seq<Pending>,
+}
+
+struct Inst {
+  origin: string,
+  args: seq<typed.Ty>,
+}
+
+// A copy of a generic function, and the name of the generic.
+struct Pending {
+  name: string,
+  origin: string,
+  tenv: map<string, tree.Ty>,
+}
+
+// What a check reads: the data types as they were when it began (see `refresh`), and what does
+// not change while the functions are checked.
+struct Env {
+  data: map<string, typed.Data>,
+  fns: map<string, tree.FnDecl>,
+  // each constructor: its type and the index of its case
+  cons: map<string, (string, nat)>,
+}
+
+// Where an expression is: in code, or in a contract or an assertion; the type of `result` in an
+// `ensures`; the function, for the messages.
+struct Ctx {
+  in_spec: bool,
+  result_ty: option.Option<typed.Ty>,
+  fn_name: string,
+}
+
+// A typed expression and the state after it.
+struct R {
+  e: typed.TExpr,
+  st: St,
+}
+
+// A type and the state after it.
+struct RT {
+  ty: typed.Ty,
+  st: St,
+}
+
+fn err(st: St, start: nat, stop: nat, fn_name: string, message: string) -> St {
+  St(st.errs + [typed.Diag(start, stop, fn_name, message)], st.key_start, st.key_stop, st.scopes, st.temps, st.lemmas, st.g)
+}
+
+fn err_at(st: St, e: typed.TExpr, ctx: Ctx, message: string) -> St {
+  err(st, e.start, e.stop, ctx.fn_name, message)
+}
+
+fn with_key(st: St, start: nat, stop: nat) -> St {
+  St(st.errs, start, stop, st.scopes, st.temps, st.lemmas, st.g)
+}
+
+fn with_scopes(st: St, scopes: seq<map<string, Binding>>) -> St {
+  St(st.errs, st.key_start, st.key_stop, scopes, st.temps, st.lemmas, st.g)
+}
+
+fn retyped(e: typed.TExpr, t: typed.Ty) -> typed.TExpr {
+  typed.TExpr(e.kind, t, e.start, e.stop)
+}
+
+// --- types -----------------------------------------------------------------------------------
+
+fn ty_text(t: typed.Ty) -> string
+  decreases t
+{
+  match t {
+    TInt => "int",
+    TNat => "nat",
+    TBool => "bool",
+    TChar => "char",
+    TI32 => "i32",
+    TI64 => "i64",
+    TData(n) => n,
+    TSeq(e) => if e == typed.TChar { "string" } else { "seq<" + ty_text(e) + ">" },
+    TMap(k, v) => "map<" + ty_text(k) + ", " + ty_text(v) + ">",
+    TSet(e) => "set<" + ty_text(e) + ">",
+    TTuple(_) => "(" + tuple_text(t, 0) + ")",
+    TError => "<error>",
+  }
+}
+
+fn arity(t: typed.Ty) -> nat {
+  match t { TTuple(ts) => len(ts), _ => 0 }
+}
+
+fn tuple_text(t: typed.Ty, k: nat) -> string
+  requires k <= arity(t)
+  decreases t, arity(t) - k
+{
+  match t {
+    TTuple(ts) => if k == len(ts) { "" } else { (if k > 0 { ", " } else { "" }) + ty_text(ts[k]) + tuple_text(t, k + 1) },
+    _ => "",
+  }
+}
+
+fn is_bounded(t: typed.Ty) -> bool {
+  t == typed.TI32 || t == typed.TI64
+}
+
+fn lo_of(t: typed.Ty) -> int {
+  if t == typed.TI32 { -2147483648 } else { -9223372036854775808 }
+}
+
+fn hi_of(t: typed.Ty) -> int {
+  if t == typed.TI32 { 2147483647 } else { 9223372036854775807 }
+}
+
+fn is_int_like(t: typed.Ty) -> bool {
+  t == typed.TInt || t == typed.TNat
+}
+
+fn has_name(names: seq<string>, n: string, k: nat) -> bool
+  requires k <= len(names)
+  decreases len(names) - k
+{
+  if k == len(names) { false } else if names[k] == n { true } else { has_name(names, n, k + 1) }
+}
+
+// The types of the fields of every case of a data type, in order.
+fn field_types(cases: seq<typed.DCase>, ci: nat, fi: nat) -> seq<typed.Ty>
+  requires ci <= len(cases)
+  decreases len(cases) - ci, field_count(cases, ci) - fi
+{
+  if ci == len(cases) { [] }
+  else if fi >= len(cases[ci].fields) { field_types(cases, ci + 1, 0) }
+  else { [cases[ci].fields[fi].ty] + field_types(cases, ci, fi + 1) }
+}
+
+fn field_count(cases: seq<typed.DCase>, ci: nat) -> nat {
+  if ci < len(cases) { len(cases[ci].fields) } else { 0 }
+}
+
+fn cases_of(env_data: map<string, typed.Data>, n: string) -> seq<typed.DCase> {
+  if n in env_data { env_data[n].cases } else { [] }
+}
+
+fn is_struct_name(env_data: map<string, typed.Data>, n: string) -> bool {
+  n in env_data && env_data[n].is_struct
+}
+
+// The keys of a map and the elements of a set are of an ordered type. A type that holds itself is
+// ordered if the rest of it is. `depth` is the number of data types: a walk enters each at most
+// once on its way down, so it never runs out.
+fn is_key(data: map<string, typed.Data>, t: typed.Ty, depth: nat, seen: seq<string>) -> bool
+  decreases depth, t
+{
+  match t {
+    TInt => true, TNat => true, TI32 => true, TI64 => true, TChar => true, TBool => true, TError => true,
+    TSeq(e) => e == typed.TChar,
+    TTuple(_) => key_parts(data, t, 0, depth, seen),
+    TData(n) => if has_name(seen, n, 0) || depth == 0 { true } else { key_fields(data, t, field_types(cases_of(data, n), 0, 0), 0, depth, seen + [n]) },
+    _ => false,
+  }
+}
+
+fn key_parts(data: map<string, typed.Data>, t: typed.Ty, k: nat, depth: nat, seen: seq<string>) -> bool
+  requires k <= arity(t)
+  decreases depth, t, arity(t) - k
+{
+  match t {
+    TTuple(ts) => k == len(ts) || (is_key(data, ts[k], depth, seen) && key_parts(data, t, k + 1, depth, seen)),
+    _ => true,
+  }
+}
+
+fn key_fields(data: map<string, typed.Data>, t: typed.Ty, fs: seq<typed.Ty>, k: nat, depth: nat, seen: seq<string>) -> bool
+  requires 0 < depth && k <= len(fs)
+  decreases depth, t, len(fs) - k
+{
+  k == len(fs) || (is_key(data, fs[k], depth - 1, seen) && key_fields(data, t, fs, k + 1, depth, seen))
+}
+
+// What `sorted` can put in order: numbers, chars, booleans, strings, and tuples and structs of those.
+fn is_sortable(data: map<string, typed.Data>, t: typed.Ty, depth: nat, seen: seq<string>) -> bool
+  decreases depth, t
+{
+  match t {
+    TInt => true, TNat => true, TI32 => true, TI64 => true, TChar => true, TBool => true, TError => true,
+    TSeq(e) => e == typed.TChar,
+    TTuple(_) => sort_parts(data, t, 0, depth, seen),
+    TData(n) =>
+      if has_name(seen, n, 0) || depth == 0 { false }
+      else { is_struct_name(data, n) && sort_fields(data, t, field_types(cases_of(data, n), 0, 0), 0, depth, seen + [n]) },
+    _ => false,
+  }
+}
+
+fn sort_parts(data: map<string, typed.Data>, t: typed.Ty, k: nat, depth: nat, seen: seq<string>) -> bool
+  requires k <= arity(t)
+  decreases depth, t, arity(t) - k
+{
+  match t {
+    TTuple(ts) => k == len(ts) || (is_sortable(data, ts[k], depth, seen) && sort_parts(data, t, k + 1, depth, seen)),
+    _ => true,
+  }
+}
+
+fn sort_fields(data: map<string, typed.Data>, t: typed.Ty, fs: seq<typed.Ty>, k: nat, depth: nat, seen: seq<string>) -> bool
+  requires 0 < depth && k <= len(fs)
+  decreases depth, t, len(fs) - k
+{
+  k == len(fs) || (is_sortable(data, fs[k], depth - 1, seen) && sort_fields(data, t, fs, k + 1, depth, seen))
+}
+
+fn key_type(data: map<string, typed.Data>, t: typed.Ty) -> bool {
+  is_key(data, t, len(keys(data)), [])
+}
+
+fn sortable(data: map<string, typed.Data>, t: typed.Ty) -> bool {
+  is_sortable(data, t, len(keys(data)), [])
+}
+
+// --- type relations --------------------------------------------------------------------------
+
+// The common type of two branches or elements: equal types, or int when nat meets int.
+fn join(a: typed.Ty, b: typed.Ty) -> option.Option<typed.Ty>
+  decreases a
+{
+  if a == typed.TError { option.Some(b) }
+  else if b == typed.TError { option.Some(a) }
+  else if a == b { option.Some(a) }
+  else if is_int_like(a) && is_int_like(b) { option.Some(typed.TInt) }
+  else if is_bounded(a) && is_bounded(b) { option.Some(typed.TI64) }
+  else if (is_bounded(a) && is_int_like(b)) || (is_int_like(a) && is_bounded(b)) { option.Some(typed.TInt) }
+  else { join_inner(a, b) }
+}
+
+// Under a sequence or a tuple the representation differs: a seq<i32> is not a seq<int>.
+fn join_inner(a: typed.Ty, b: typed.Ty) -> option.Option<typed.Ty>
+  decreases a, 2
+{
+  match a {
+    TSeq(x) =>
+      match b {
+        TSeq(y) => if is_bounded(x) || is_bounded(y) { option.None } else { seq_of(join(x, y)) },
+        _ => option.None,
+      },
+    TTuple(xs) =>
+      match b {
+        TTuple(ys) => if len(xs) != len(ys) || bounded_clash(xs, ys, 0) { option.None } else { join_parts(a, ys, 0, []) },
+        _ => option.None,
+      },
+    _ => option.None,
+  }
+}
+
+fn seq_of(o: option.Option<typed.Ty>) -> option.Option<typed.Ty> {
+  match o { None => option.None, Some(t) => option.Some(typed.TSeq(t)) }
+}
+
+fn bounded_clash(xs: seq<typed.Ty>, ys: seq<typed.Ty>, k: nat) -> bool
+  requires len(xs) == len(ys) && k <= len(xs)
+  decreases len(xs) - k
+{
+  k < len(xs) && ((xs[k] != ys[k] && (is_bounded(xs[k]) || is_bounded(ys[k]))) || bounded_clash(xs, ys, k + 1))
+}
+
+fn join_parts(a: typed.Ty, ys: seq<typed.Ty>, k: nat, acc: seq<typed.Ty>) -> option.Option<typed.Ty>
+  requires k <= arity(a) && arity(a) == len(ys)
+  decreases a, 1, arity(a) - k
+{
+  match a {
+    TTuple(xs) =>
+      if k == len(xs) { option.Some(typed.TTuple(acc)) }
+      else {
+        match join(xs[k], ys[k]) {
+          None => option.None,
+          Some(t) => join_parts(a, ys, k + 1, acc + [t]),
+        }
+      },
+    _ => option.None,
+  }
+}
+
+// nat is accepted as int (and seq<nat> as seq<int>).
+fn fits(actual: typed.Ty, exp: typed.Ty) -> bool
+  decreases actual
+{
+  if actual == typed.TError || exp == typed.TError || actual == exp { true }
+  else if actual == typed.TNat && exp == typed.TInt { true }
+  else { fits_inner(actual, exp) }
+}
+
+fn fits_inner(actual: typed.Ty, exp: typed.Ty) -> bool
+  decreases actual, 2
+{
+  match actual {
+    TSeq(x) => match exp { TSeq(y) => fits(x, y), _ => false },
+    TMap(k, x) => match exp { TMap(k2, y) => k == k2 && fits(x, y), _ => false },
+    TSet(x) => match exp { TSet(y) => x == y, _ => false },
+    TTuple(xs) => match exp { TTuple(ys) => len(xs) == len(ys) && fits_parts(actual, ys, 0), _ => false },
+    _ => false,
+  }
+}
+
+fn fits_parts(actual: typed.Ty, ys: seq<typed.Ty>, k: nat) -> bool
+  requires k <= arity(actual) && arity(actual) == len(ys)
+  decreases actual, 1, arity(actual) - k
+{
+  match actual {
+    TTuple(xs) => k == len(xs) || (fits(xs[k], ys[k]) && fits_parts(actual, ys, k + 1)),
+    _ => true,
+  }
+}
+
+// --- coercions -------------------------------------------------------------------------------
+
+fn kids_count(e: typed.TExpr) -> nat {
+  match e.kind {
+    KTuple(xs) => len(xs),
+    KSeq(xs) => len(xs),
+    KMatch(_, arms) => len(arms),
+    _ => 0,
+  }
+}
+
+fn types_of(xs: seq<typed.TExpr>, k: nat) -> seq<typed.Ty>
+  requires k <= len(xs)
+  decreases len(xs) - k
+{
+  if k == len(xs) { [] } else { [xs[k].ty] + types_of(xs, k + 1) }
+}
+
+fn is_lit(e: typed.TExpr) -> bool {
+  e.ty == typed.TInt && match e.kind { KInt(_) => true, _ => false }
+}
+
+fn lit_value(e: typed.TExpr) -> int {
+  match e.kind { KInt(v) => v, _ => 0 }
+}
+
+fn fits_lit(e: typed.TExpr, t: typed.Ty) -> bool {
+  is_bounded(t) && lo_of(t) <= lit_value(e) && lit_value(e) <= hi_of(t)
+}
+
+// An integer literal takes the bounded type its context wants, if it fits.
+fn literal(st: St, e: typed.TExpr, t: typed.Ty, fn_name: string) -> R {
+  if !is_bounded(t) || !(match e.kind { KInt(_) => true, _ => false }) { R(e, st) }
+  else if fits_lit(e, t) { R(retyped(e, t), st) }
+  else { R(retyped(e, typed.TError), err(st, e.start, e.stop, fn_name, strings.int_to_string(lit_value(e)) + " does not fit in " + ty_text(t))) }
+}
+
+struct Two {
+  a: typed.TExpr,
+  b: typed.TExpr,
+}
+
+// A literal next to a bounded integer takes its type: `x + 1`, `x < 10`. One that does not fit
+// stays an int, and the operation is in int.
+fn adopt(a: typed.TExpr, b: typed.TExpr) -> Two {
+  if is_lit(a) && fits_lit(a, b.ty) { Two(retyped(a, b.ty), b) }
+  else if is_lit(b) && fits_lit(b, a.ty) { Two(a, retyped(b, a.ty)) }
+  else { Two(a, b) }
+}
+
+fn mismatch(st: St, e: typed.TExpr, expected: typed.Ty, fn_name: string, what: string) -> R {
+  R(retyped(e, typed.TError),
+    err(st, e.start, e.stop, fn_name,
+        what + " has type " + ty_text(e.ty) + ", but " + ty_text(expected) + " is expected"
+        + (if is_bounded(expected) && (e.ty == typed.TInt || e.ty == typed.TNat || e.ty == typed.TI64)
+           { " (nothing narrows by itself: write to_" + ty_text(expected) + "(...), which must then be proved to fit)" } else { "" })))
+}
+
+fn is_empty_seq(e: typed.TExpr) -> bool {
+  match e.kind { KSeq(xs) => len(xs) == 0, _ => false }
+}
+
+// Use e where `expected` is required: nat is accepted as int; int as nat becomes a ToNat node, an
+// obligation. A literal (a tuple, a sequence, an if, a match) is coerced part by part.
+fn coerce(st: St, e: typed.TExpr, expected: typed.Ty, fn_name: string, what: string) -> R
+  decreases e
+{
+  if expected == typed.TSeq(typed.TChar) && is_empty_seq(e) { R(retyped(e, expected), st) }
+  else if is_lit(e) && is_bounded(expected) { literal(st, e, expected, fn_name) }
+  else if fits(e.ty, expected) { R(e, st) }
+  else if (is_bounded(e.ty) && expected == typed.TInt) || (e.ty == typed.TI32 && expected == typed.TI64) { R(e, st) }
+  else if (e.ty == typed.TInt || is_bounded(e.ty)) && expected == typed.TNat { R(typed.TExpr(typed.KToNat(e), typed.TNat, e.start, e.stop), st) }
+  else { coerce_parts(st, e, expected, fn_name, what) }
+}
+
+fn coerce_parts(st: St, e: typed.TExpr, expected: typed.Ty, fn_name: string, what: string) -> R
+  decreases e, 3
+{
+  match e.kind {
+    KTuple(xs) =>
+      match expected {
+        TTuple(ts) => if len(xs) == len(ts) { coerce_tuple(st, e, ts, 0, [], fn_name, what) } else { mismatch(st, e, expected, fn_name, what) },
+        _ => mismatch(st, e, expected, fn_name, what),
+      },
+    KSeq(xs) =>
+      match expected {
+        TSeq(t) => if len(xs) > 0 { coerce_seq(st, e, t, 0, [], fn_name, what) } else { mismatch(st, e, expected, fn_name, what) },
+        _ => mismatch(st, e, expected, fn_name, what),
+      },
+    KIf(c, a, b) => coerce_if(st, e, expected, fn_name, what),
+    KMatch(_, _) => coerce_arms(st, e, 0, [], expected, fn_name, what),
+    _ => mismatch(st, e, expected, fn_name, what),
+  }
+}
+
+fn coerce_tuple(st: St, e: typed.TExpr, ts: seq<typed.Ty>, k: nat, acc: seq<typed.TExpr>, fn_name: string, what: string) -> R
+  requires k <= kids_count(e)
+  decreases e, 2, kids_count(e) - k
+{
+  match e.kind {
+    KTuple(xs) =>
+      if k == len(xs) || k >= len(ts) { R(typed.TExpr(typed.KTuple(acc), typed.TTuple(types_of(acc, 0)), e.start, e.stop), st) }
+      else {
+        match coerce(st, xs[k], ts[k], fn_name, what) {
+          R(p, st2) => coerce_tuple(st2, e, ts, k + 1, acc + [p], fn_name, what),
+        }
+      },
+    _ => R(e, st),
+  }
+}
+
+fn coerce_seq(st: St, e: typed.TExpr, t: typed.Ty, k: nat, acc: seq<typed.TExpr>, fn_name: string, what: string) -> R
+  requires k <= kids_count(e)
+  decreases e, 2, kids_count(e) - k
+{
+  match e.kind {
+    KSeq(xs) =>
+      if k == len(xs) { R(typed.TExpr(typed.KSeq(acc), typed.TSeq(t), e.start, e.stop), st) }
+      else {
+        match coerce(st, xs[k], t, fn_name, what) {
+          R(p, st2) => coerce_seq(st2, e, t, k + 1, acc + [p], fn_name, what),
+        }
+      },
+    _ => R(e, st),
+  }
+}
+
+fn coerce_if(st: St, e: typed.TExpr, expected: typed.Ty, fn_name: string, what: string) -> R
+  decreases e, 2
+{
+  match e.kind {
+    KIf(c, a, b) =>
+      match coerce(st, a, expected, fn_name, what) {
+        R(ta, st1) =>
+          match coerce(st1, b, expected, fn_name, what) {
+            R(tb, st2) =>
+              R(typed.TExpr(typed.KIf(c, ta, tb), if ta.ty == typed.TError || tb.ty == typed.TError { typed.TError } else { expected }, e.start, e.stop), st2),
+          },
+      },
+    _ => R(e, st),
+  }
+}
+
+fn any_error(arms: seq<typed.TArm>, k: nat) -> bool
+  requires k <= len(arms)
+  decreases len(arms) - k
+{
+  k < len(arms) && (arms[k].body.ty == typed.TError || any_error(arms, k + 1))
+}
+
+fn coerce_arms(st: St, e: typed.TExpr, k: nat, acc: seq<typed.TArm>, expected: typed.Ty, fn_name: string, what: string) -> R
+  requires k <= kids_count(e)
+  decreases e, 2, kids_count(e) - k
+{
+  match e.kind {
+    KMatch(s, arms) =>
+      if k == len(arms) { R(typed.TExpr(typed.KMatch(s, acc), if any_error(acc, 0) { typed.TError } else { expected }, e.start, e.stop), st) }
+      else {
+        match coerce(st, arms[k].body, expected, fn_name, what) {
+          R(b, st2) => coerce_arms(st2, e, k + 1, acc + [typed.TArm(arms[k].case, arms[k].names, b)], expected, fn_name, what),
+        }
+      },
+    _ => R(e, st),
+  }
+}
+
+fn expect_bool(st: St, e: typed.TExpr, ctx: Ctx, what: string) -> St {
+  if e.ty != typed.TBool && e.ty != typed.TError { err_at(st, e, ctx, what + " must be a bool, not " + ty_text(e.ty)) } else { st }
+}
+
+fn expect_int(st: St, e: typed.TExpr, ctx: Ctx, what: string) -> St {
+  if is_int_like(e.ty) || is_bounded(e.ty) || e.ty == typed.TError { st } else { err_at(st, e, ctx, what + " must be an int, not " + ty_text(e.ty)) }
+}
+
+// --- scopes ----------------------------------------------------------------------------------
+
+fn lookup(scopes: seq<map<string, Binding>>, name: string, k: nat) -> option.Option<Binding>
+  requires k <= len(scopes)
+  decreases k
+{
+  if k == 0 { option.None }
+  else if name in scopes[k - 1] { option.Some(scopes[k - 1][name]) }
+  else { lookup(scopes, name, k - 1) }
+}
+
+fn find(st: St, name: string) -> option.Option<Binding> {
+  lookup(st.scopes, name, len(st.scopes))
+}
+
+fn push(st: St) -> St {
+  with_scopes(st, st.scopes + [map_of([])])
+}
+
+// The scope of the innermost block takes the name, after a message if a scope already has it.
+fn declare(st: St, name: string, b: Binding, start: nat, stop: nat, fn_name: string) -> St {
+  match find(st, name) {
+    Some(prev) => bind(err(st, start, stop, fn_name, "'" + name + "' is already declared (as a " + prev.what + "); Quod does not allow shadowing, choose another name"), name, b),
+    None => bind(st, name, b),
+  }
+}
+
+fn bind(st: St, name: string, b: Binding) -> St {
+  if len(st.scopes) == 0 { with_scopes(st, [map_of([(name, b)])]) }
+  else { with_scopes(st, st.scopes[..len(st.scopes) - 1] + [put(st.scopes[len(st.scopes) - 1], name, b)]) }
+}
+
+// --- the types of the syntax -----------------------------------------------------------------
+
+// The state while types are resolved: the data types known so far (a type being resolved is
+// already there, without its cases), and their order, each after those it holds.
+fn with_g(st: St, g: Glob) -> St {
+  St(st.errs, st.key_start, st.key_stop, st.scopes, st.temps, st.lemmas, g)
+}
+
+fn with_data(st: St, data: map<string, typed.Data>, order: seq<string>) -> St {
+  with_g(st, Glob(data, order, st.g.decls, st.g.origins, st.g.copies, st.g.pending))
+}
+
+fn lower_code(c: char) -> nat {
+  if 65 <= code(c) && code(c) <= 90 { code(c) + 32 } else { code(c) }
+}
+
+fn same_ignoring_case(a: string, b: string, k: nat) -> bool
+  requires k <= len(a)
+  decreases len(a) - k
+{
+  if len(a) != len(b) { false }
+  else if k == len(a) { true }
+  else { lower_code(a[k]) == lower_code(b[k]) && same_ignoring_case(a, b, k + 1) }
+}
+
+fn decl_index(decls: seq<tree.TypeDecl>, n: string, k: nat) -> nat
+  requires k <= len(decls)
+  property k <= result && result <= len(decls)
+  decreases len(decls) - k
+{
+  if k == len(decls) { k } else { later_or(decl_index(decls, n, k + 1), k, decls[k].name == n, len(decls)) }
+}
+
+// The last declaration of a name is the one used, as in the compiler (which does not refuse a
+// second struct or enum of the same name: see NOTES).
+fn later_or(later: nat, k: nat, here: bool, n: nat) -> nat {
+  if later < n || !here { later } else { k }
+}
+
+fn has_double_underscore(s: string, k: nat) -> bool
+  requires k <= len(s)
+  decreases len(s) - k
+{
+  k + 1 < len(s) && ((s[k] == '_' && s[k + 1] == '_') || has_double_underscore(s, k + 1))
+}
+
+// A known type with the same name but for its case, to suggest it.
+fn near_type(decls: seq<tree.TypeDecl>, n: string, k: nat) -> string
+  requires k <= len(decls)
+  decreases len(decls) - k
+{
+  if k == len(decls) { "" }
+  else if !has_double_underscore(decls[k].name, 0) && same_ignoring_case(decls[k].name, n, 0) { decls[k].name }
+  else { near_type(decls, n, k + 1) }
+}
+
+fn near_basic(n: string) -> string {
+  if same_ignoring_case("int", n, 0) { "int" }
+  else if same_ignoring_case("nat", n, 0) { "nat" }
+  else if same_ignoring_case("bool", n, 0) { "bool" }
+  else if same_ignoring_case("char", n, 0) { "char" }
+  else if same_ignoring_case("string", n, 0) { "string" }
+  else if same_ignoring_case("i32", n, 0) { "i32" }
+  else if same_ignoring_case("i64", n, 0) { "i64" }
+  else { "" }
+}
+
+fn unknown_type(st: St, n: string) -> St {
+  err(st, st.key_start, st.key_stop, "", "unknown type '" + n + "'"
+      + (if near_basic(n) != "" { ": did you mean '" + near_basic(n) + "'?" }
+         else if near_type(st.g.decls, n, 0) != "" { ": did you mean '" + near_type(st.g.decls, n, 0) + "'?" }
+         else { "" }))
+}
+
+fn check_key(st: St, t: typed.Ty) -> St {
+  if key_type(st.g.data, t) { st }
+  else {
+    err(st, st.key_start, st.key_stop, "",
+      "the keys of a map, and the elements of a set, must be of an ordered type (int, nat, i32, i64, char, bool or string, or a tuple, a struct or an enum of those); '"
+      + ty_text(t) + "' is not one")
+  }
+}
+
+// --- generics: the name of a copy, and what a type parameter stands for -----------------------
+
+// The name of a copy of a generic, from the types it is for: `Option__int`, `first__seq__int`. No
+// Quod name holds `__`, and the number of arguments of each generic is fixed, so two types never
+// share one.
+fn ty_suffix(t: typed.Ty) -> string
+  decreases t
+{
+  match t {
+    TSeq(e) => if e == typed.TChar { "string" } else { "seq__" + ty_suffix(e) },
+    TMap(k, v) => "map__" + ty_suffix(k) + "__" + ty_suffix(v),
+    TSet(e) => "set__" + ty_suffix(e),
+    TTuple(ts) => "tuple" + strings.int_to_string(len(ts)) + "__" + suffix_parts(t, 0),
+    TData(n) => undot(n, 0),
+    _ => ty_text(t),
+  }
+}
+
+// A data name in the name of a copy: `option.Option` is `option__Option`.
+fn undot(n: string, k: nat) -> string
+  requires k <= len(n)
+  decreases len(n) - k
+{
+  if k == len(n) { "" } else if n[k] == '.' { "__" + undot(n, k + 1) } else { [n[k]] + undot(n, k + 1) }
+}
+
+fn suffix_parts(t: typed.Ty, k: nat) -> string
+  decreases t, arity(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { "" } else if k + 1 == len(ts) { ty_suffix(ts[k]) } else { ty_suffix(ts[k]) + "__" + suffix_parts(t, k + 1) },
+    _ => "",
+  }
+}
+
+fn suffixes(ts: seq<typed.Ty>, k: nat) -> string
+  decreases len(ts) - k
+{
+  if k >= len(ts) { "" } else if k + 1 == len(ts) { ty_suffix(ts[k]) } else { ty_suffix(ts[k]) + "__" + suffixes(ts, k + 1) }
+}
+
+// A resolved type back as syntax, to put it where a type parameter was.
+fn syntax_of(t: typed.Ty) -> tree.Ty
+  decreases t
+{
+  match t {
+    TNat => tree.TyNat,
+    TBool => tree.TyBool,
+    TChar => tree.TyChar,
+    TI32 => tree.TyI32,
+    TI64 => tree.TyI64,
+    TSeq(e) => tree.TySeq(syntax_of(e)),
+    TMap(k, v) => tree.TyMap(syntax_of(k), syntax_of(v)),
+    TSet(e) => tree.TySet(syntax_of(e)),
+    TTuple(_) => tree.TyTuple(syntax_parts(t, 0)),
+    TData(n) => tree.TyNamed(n, []),
+    _ => tree.TyInt,
+  }
+}
+
+fn syntax_parts(t: typed.Ty, k: nat) -> seq<tree.Ty>
+  decreases t, arity(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { [] } else { [syntax_of(ts[k])] + syntax_parts(t, k + 1) },
+    _ => [],
+  }
+}
+
+fn tree_arity(t: tree.Ty) -> nat {
+  match t { TyTuple(ts) => len(ts), TyNamed(_, args) => len(args), _ => 0 }
+}
+
+// A type of the syntax with the type parameters replaced.
+fn subst(env: map<string, tree.Ty>, t: tree.Ty) -> tree.Ty
+  decreases t
+{
+  match t {
+    TySeq(e) => tree.TySeq(subst(env, e)),
+    TyMap(k, v) => tree.TyMap(subst(env, k), subst(env, v)),
+    TySet(e) => tree.TySet(subst(env, e)),
+    TyTuple(_) => tree.TyTuple(subst_parts(env, t, 0)),
+    TyNamed(n, args) => if len(args) == 0 && n in env { env[n] } else { tree.TyNamed(n, subst_parts(env, t, 0)) },
+    _ => t,
+  }
+}
+
+fn subst_parts(env: map<string, tree.Ty>, t: tree.Ty, k: nat) -> seq<tree.Ty>
+  decreases t, tree_arity(t) - k
+{
+  match t {
+    TyTuple(ts) => if k >= len(ts) { [] } else { [subst(env, ts[k])] + subst_parts(env, t, k + 1) },
+    TyNamed(_, ts) => if k >= len(ts) { [] } else { [subst(env, ts[k])] + subst_parts(env, t, k + 1) },
+    _ => [],
+  }
+}
+
+// Which types the parameters stand for, from a type and what is there instead. A conflict keeps
+// the first: the call is then checked against it, and says what is wrong. A `nat` stands for an
+// `int` (see NOTES: `is_some` of an `Option<nat>` is refused for it).
+fn unify(data: map<string, typed.Data>, pattern: tree.Ty, actual: typed.Ty, names: seq<string>, env: map<string, tree.Ty>) -> map<string, tree.Ty>
+  decreases pattern
+{
+  if actual == typed.TError { env }
+  else {
+    match pattern {
+      TyNamed(n, args) =>
+        if len(args) == 0 && has_name(names, n, 0) {
+          if n in env { env } else { put(env, n, syntax_of(if actual == typed.TNat { typed.TInt } else { actual })) }
+        }
+        else { unify_named(data, pattern, actual, names, env) },
+      TySeq(p) => match actual { TSeq(a) => unify(data, p, a, names, env), _ => env },
+      TySet(p) => match actual { TSet(a) => unify(data, p, a, names, env), _ => env },
+      TyMap(pk, pv) => match actual { TMap(k, v) => unify(data, pv, v, names, unify(data, pk, k, names, env)), _ => env },
+      TyTuple(ps) => match actual { TTuple(xs) => if len(ps) == len(xs) { unify_parts(data, pattern, xs, names, env, 0) } else { env }, _ => env },
+      _ => env,
+    }
+  }
+}
+
+// `Option<T>` against a copy of `Option`: its type arguments, one by one.
+fn unify_named(data: map<string, typed.Data>, pattern: tree.Ty, actual: typed.Ty, names: seq<string>, env: map<string, tree.Ty>) -> map<string, tree.Ty>
+  decreases pattern, 1
+{
+  match pattern {
+    TyNamed(n, args) =>
+      match actual {
+        TData(d) => if d in data && data[d].origin == n && len(args) == len(data[d].args) { unify_parts(data, pattern, data[d].args, names, env, 0) } else { env },
+        _ => env,
+      },
+    _ => env,
+  }
+}
+
+fn unify_parts(data: map<string, typed.Data>, pattern: tree.Ty, xs: seq<typed.Ty>, names: seq<string>, env: map<string, tree.Ty>, k: nat) -> map<string, tree.Ty>
+  decreases pattern, 0, tree_arity(pattern) - k
+{
+  match pattern {
+    TyTuple(ps) => if k >= len(ps) || k >= len(xs) { env } else { unify_parts(data, pattern, xs, names, unify(data, ps[k], xs[k], names, env), k + 1) },
+    TyNamed(_, ps) => if k >= len(ps) || k >= len(xs) { env } else { unify_parts(data, pattern, xs, names, unify(data, ps[k], xs[k], names, env), k + 1) },
+    _ => env,
+  }
+}
+
+// The first type parameter that nothing gave a type to, if there is one.
+fn unknown_param(names: seq<string>, env: map<string, tree.Ty>, k: nat) -> option.Option<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { option.None }
+  else if !(names[k] in env) { option.Some(names[k]) }
+  else { unknown_param(names, env, k + 1) }
+}
+
+fn env_args(names: seq<string>, env: map<string, tree.Ty>, k: nat) -> seq<tree.Ty>
+  decreases len(names) - k
+{
+  if k >= len(names) { [] } else { [if names[k] in env { env[names[k]] } else { tree.TyInt }] + env_args(names, env, k + 1) }
+}
+
+// --- types of the syntax -----------------------------------------------------------------------
+
+// A type of the syntax. A struct or an enum is resolved once, its fields after it is known by
+// name: a field may name it again. A generic struct or enum is resolved as a copy for its type
+// arguments (`Option<int>` is `Option__int`), declared the first time it is met. `within` holds
+// the generics being resolved, outermost first: a generic that holds itself with other arguments
+// at each level would need copies without end. Each new type resolved takes one unit of `fuel`;
+// the compiler has no such bound, and a program needs far fewer than it is given.
+fn rty(st: St, t: tree.Ty, within: seq<string>, fuel: nat) -> RT
+  decreases fuel, 2, t
+{
+  match t {
+    TyInt => RT(typed.TInt, st),
+    TyNat => RT(typed.TNat, st),
+    TyBool => RT(typed.TBool, st),
+    TyChar => RT(typed.TChar, st),
+    TyI32 => RT(typed.TI32, st),
+    TyI64 => RT(typed.TI64, st),
+    TySeq(e) => match rty(st, e, within, fuel) { RT(x, st2) => RT(typed.TSeq(x), st2) },
+    TySet(e) => match rty(st, e, within, fuel) { RT(x, st2) => RT(typed.TSet(x), check_key(st2, x)) },
+    TyMap(_, _) => rty_map(st, t, within, fuel),
+    TyTuple(_) => rty_parts(st, t, within, 0, [], fuel),
+    TyNamed(n, _) => if is_generic(st, n) { rty_generic(st, t, within, fuel) } else { rty_named(st, n, within, fuel) },
+  }
+}
+
+fn is_generic(st: St, n: string) -> bool {
+  decl_index(st.g.decls, n, 0) < len(st.g.decls) && len(st.g.decls[decl_index(st.g.decls, n, 0)].generics) > 0
+}
+
+fn rty_map(st: St, t: tree.Ty, within: seq<string>, fuel: nat) -> RT
+  decreases fuel, 2, t, 0
+{
+  match t {
+    TyMap(k, v) =>
+      match rty(st, k, within, fuel) {
+        RT(tk, st2) => match rty(check_key(st2, tk), v, within, fuel) { RT(tv, st3) => RT(typed.TMap(tk, tv), st3) },
+      },
+    _ => RT(typed.TError, st),
+  }
+}
+
+// The parts of a tuple, or the type arguments of a generic: in a tuple type at the end.
+fn rty_parts(st: St, t: tree.Ty, within: seq<string>, k: nat, acc: seq<typed.Ty>, fuel: nat) -> RT
+  decreases fuel, 2, t, 0, tree_arity(t) - k
+{
+  match t {
+    TyTuple(ts) => if k >= len(ts) { RT(typed.TTuple(acc), st) } else { match rty(st, ts[k], within, fuel) { RT(x, st2) => rty_parts(st2, t, within, k + 1, acc + [x], fuel) } },
+    TyNamed(_, ts) => if k >= len(ts) { RT(typed.TTuple(acc), st) } else { match rty(st, ts[k], within, fuel) { RT(x, st2) => rty_parts(st2, t, within, k + 1, acc + [x], fuel) } },
+    _ => RT(typed.TError, st),
+  }
+}
+
+fn count_of(xs: seq<string>, n: string, k: nat) -> nat
+  decreases len(xs) - k
+{
+  if k >= len(xs) { 0 } else if xs[k] == n { 1 + count_of(xs, n, k + 1) } else { count_of(xs, n, k + 1) }
+}
+
+fn generics_text(names: seq<string>, k: nat) -> string
+  decreases len(names) - k
+{
+  if k >= len(names) { "" } else if k + 1 == len(names) { names[k] } else { names[k] + ", " + generics_text(names, k + 1) }
+}
+
+fn rty_generic(st: St, t: tree.Ty, within: seq<string>, fuel: nat) -> RT
+  decreases fuel, 2, t, 1
+{
+  match t {
+    TyNamed(n, args) =>
+      if decl_index(st.g.decls, n, 0) >= len(st.g.decls) { RT(typed.TError, st) }
+      else if count_of(within, n, 0) > 8 {
+        RT(typed.TError, err(st, st.g.decls[decl_index(st.g.decls, n, 0)].start, st.g.decls[decl_index(st.g.decls, n, 0)].stop, "",
+          "the type '" + n + "' holds itself with other type arguments at each level, so it would need copies without end: a generic type holds itself with the same type arguments ('"
+          + n + "<" + generics_text(st.g.decls[decl_index(st.g.decls, n, 0)].generics, 0) + ">')"))
+      }
+      else if len(args) != len(st.g.decls[decl_index(st.g.decls, n, 0)].generics) {
+        RT(typed.TError, err(st, st.g.decls[decl_index(st.g.decls, n, 0)].start, st.g.decls[decl_index(st.g.decls, n, 0)].stop, "",
+          "'" + n + "' takes " + strings.int_to_string(len(st.g.decls[decl_index(st.g.decls, n, 0)].generics)) + " type(s), " + strings.int_to_string(len(args)) + " given"))
+      }
+      else {
+        match rty_parts(st, t, within, 0, [], fuel) {
+          RT(tys, st2) => rty_instance(st2, n, types_of_tuple(tys), within, fuel),
+        }
+      },
+    _ => RT(typed.TError, st),
+  }
+}
+
+fn types_of_tuple(t: typed.Ty) -> seq<typed.Ty> {
+  match t { TTuple(ts) => ts, _ => [] }
+}
+
+// The copy of the generic `n` for these types: declared the first time, then resolved by its name.
+fn rty_instance(st: St, n: string, tys: seq<typed.Ty>, within: seq<string>, fuel: nat) -> RT
+  decreases fuel, 1, 1
+{
+  if decl_index(st.g.decls, n, 0) >= len(st.g.decls) { RT(typed.TError, st) }
+  else {
+    rty_named(declare_copy(st, st.g.decls[decl_index(st.g.decls, n, 0)], n + "__" + suffixes(tys, 0), tys),
+              n + "__" + suffixes(tys, 0), within + [n], fuel)
+  }
+}
+
+fn declare_copy(st: St, d: tree.TypeDecl, name: string, tys: seq<typed.Ty>) -> St {
+  if decl_index(st.g.decls, name, 0) < len(st.g.decls) { st }
+  else {
+    with_g(st, Glob(st.g.data, st.g.order,
+                    st.g.decls + [tree.TypeDecl(name, [], d.is_struct, subst_cases(type_env(d.generics, tys, 0), d.cases, 0), d.start, d.stop)],
+                    put(st.g.origins, name, Inst(d.name, tys)), st.g.copies, st.g.pending))
+  }
+}
+
+fn type_env(names: seq<string>, tys: seq<typed.Ty>, k: nat) -> map<string, tree.Ty>
+  decreases len(names) - k
+{
+  if k >= len(names) || k >= len(tys) { map_of([]) } else { put(type_env(names, tys, k + 1), names[k], syntax_of(tys[k])) }
+}
+
+fn subst_cases(env: map<string, tree.Ty>, cs: seq<tree.Case>, k: nat) -> seq<tree.Case>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] } else { [tree.Case(cs[k].name, subst_fields(env, cs[k].fields, 0))] + subst_cases(env, cs, k + 1) }
+}
+
+fn subst_fields(env: map<string, tree.Ty>, fs: seq<tree.Field>, k: nat) -> seq<tree.Field>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [tree.Field(fs[k].name, subst(env, fs[k].ty))] + subst_fields(env, fs, k + 1) }
+}
+
+fn rty_named(st: St, n: string, within: seq<string>, fuel: nat) -> RT
+  decreases fuel, 1, 0
+{
+  if n in st.g.data { RT(typed.TData(n), st) }
+  else if decl_index(st.g.decls, n, 0) >= len(st.g.decls) { RT(typed.TError, unknown_type(st, n)) }
+  else if fuel == 0 { RT(typed.TData(n), st) }
+  else {
+    rty_decl(with_data(with_key(st, st.g.decls[decl_index(st.g.decls, n, 0)].start, st.g.decls[decl_index(st.g.decls, n, 0)].stop),
+                       put(st.g.data, n, new_data(st, st.g.decls[decl_index(st.g.decls, n, 0)], []) ), st.g.order),
+             st.g.decls[decl_index(st.g.decls, n, 0)], within, fuel - 1)
+  }
+}
+
+// A data type, known by name before its fields are: a field may name it again.
+fn new_data(st: St, d: tree.TypeDecl, cases: seq<typed.DCase>) -> typed.Data {
+  if d.name in st.g.origins { typed.Data(d.name, d.is_struct, cases, st.g.origins[d.name].origin, st.g.origins[d.name].args) }
+  else { typed.Data(d.name, d.is_struct, cases, d.name, []) }
+}
+
+fn rty_decl(st: St, d: tree.TypeDecl, within: seq<string>, fuel: nat) -> RT
+  decreases fuel, 4
+{
+  match rty_cases(st, d, within, 0, [], fuel) {
+    RCs(cs, st2) => RT(typed.TData(d.name), with_data(st2, put(st2.g.data, d.name, new_data(st2, d, cs)), st2.g.order + [d.name])),
+  }
+}
+
+struct RCs {
+  cases: seq<typed.DCase>,
+  st: St,
+}
+
+struct RFd {
+  fields: seq<typed.DField>,
+  st: St,
+}
+
+fn rty_cases(st: St, d: tree.TypeDecl, within: seq<string>, ci: nat, acc: seq<typed.DCase>, fuel: nat) -> RCs
+  decreases fuel, 3, len(d.cases) - ci
+{
+  if ci >= len(d.cases) { RCs(acc, st) }
+  else {
+    match rty_fields(st, d.cases[ci], within, 0, [], fuel) {
+      RFd(fs, st2) => rty_cases(st2, d, within, ci + 1, acc + [typed.DCase(d.cases[ci].name, fs)], fuel),
+    }
+  }
+}
+
+fn rty_fields(st: St, c: tree.Case, within: seq<string>, fi: nat, acc: seq<typed.DField>, fuel: nat) -> RFd
+  decreases fuel, 3, 0, len(c.fields) - fi
+{
+  if fi >= len(c.fields) { RFd(acc, st) }
+  else {
+    match rty(st, c.fields[fi].ty, within, fuel) {
+      RT(t, st2) => rty_fields(st2, c, within, fi + 1, acc + [typed.DField(c.fields[fi].name, t)], fuel),
+    }
+  }
+}
+
+// The fuel of a resolution: enough for every type of the program, and copies of generics.
+fn type_fuel(st: St) -> nat {
+  100 * (len(st.g.decls) + 10)
+}
+
+// --- expressions -----------------------------------------------------------------------------
+//
+// check_expr dispatches on the kind of the expression; each kind has a function that takes the
+// whole expression again (`decreases e, 1`) and reads its parts with a `match`.
+
+fn fail(e: tree.Expr) -> typed.TExpr {
+  typed.TExpr(typed.KBool(false), typed.TError, e.start, e.stop)
+}
+
+fn mk(e: tree.Expr, k: typed.TKind, t: typed.Ty) -> typed.TExpr {
+  typed.TExpr(k, t, e.start, e.stop)
+}
+
+fn errs(st: St, e: tree.Expr, ctx: Ctx, message: string) -> St {
+  err(st, e.start, e.stop, ctx.fn_name, message)
+}
+
+// A type written in a signature, once the data types are known.
+fn env_ty(env: Env, st: St, t: tree.Ty) -> RT {
+  rty(st, t, [], type_fuel(st))
+}
+
+// The place of the first '.' of a name from k on, or its length: `m.f` is `f` of the module `m`.
+fn dot_at(s: string, k: nat) -> nat
+  requires k <= len(s)
+  property k <= result && result <= len(s)
+  decreases len(s) - k
+{
+  if k == len(s) || s[k] == '.' { k } else { dot_at(s, k + 1) }
+}
+
+// A name without its module: `option.Some` is `Some`.
+fn short_name(n: string) -> string {
+  if dot_at(n, 0) < len(n) { n[dot_at(n, 0) + 1..] } else { n }
+}
+
+// In a program that was not flattened, a name with a dot is a module that was not imported.
+fn unknown_function(name: string) -> string {
+  if dot_at(name, 0) < len(name) { "'" + name + "': add 'import " + name[..dot_at(name, 0)] + "' at the top of this file" }
+  else { "unknown function '" + name + "'" }
+}
+
+// A constructor by its name here: in full, or by its short name inside its module ("" if none).
+fn cons_key(env: Env, name: string, fn_name: string) -> string {
+  if name in env.cons { name }
+  else if dot_at(fn_name, 0) < len(fn_name) && (fn_name[..dot_at(fn_name, 0) + 1] + name) in env.cons { fn_name[..dot_at(fn_name, 0) + 1] + name }
+  else { "" }
+}
+
+fn is_constructor(env: Env, st: St, name: string, fn_name: string) -> bool {
+  option.is_some(find(st, name)) == false && cons_key(env, name, fn_name) != ""
+}
+
+// `m.Case`, a case without fields of a type of module `m`: a module is not a value.
+fn module_case(env: Env, st: St, a: tree.Expr, name: string) -> string {
+  match a.kind {
+    EVar(m) => if option.is_some(find(st, m)) == false && (m + "." + name) in env.cons { m + "." + name } else { "" },
+    _ => "",
+  }
+}
+
+// The case of a type of another module named `name`, for the hint of an unknown variable: in the
+// type whose name comes first, as the compiler finds it ("" if none).
+fn elsewhere(decls: seq<tree.TypeDecl>, name: string, k: nat, best: string, found: string) -> string
+  requires k <= len(decls)
+  decreases len(decls) - k
+{
+  if k == len(decls) { found }
+  else if ending_case(decls[k].cases, name, 0) != "" && (found == "" || name_less(decls[k].name, best, 0)) {
+    elsewhere(decls, name, k + 1, decls[k].name, ending_case(decls[k].cases, name, 0))
+  }
+  else { elsewhere(decls, name, k + 1, best, found) }
+}
+
+fn ending_case(cases: seq<tree.Case>, name: string, k: nat) -> string
+  requires k <= len(cases)
+  decreases len(cases) - k
+{
+  if k == len(cases) { "" }
+  else if strings.ends_with(cases[k].name, "." + name) { cases[k].name }
+  else { ending_case(cases, name, k + 1) }
+}
+
+// Does a come before b, by the codes of their characters?
+fn name_less(a: string, b: string, k: nat) -> bool
+  decreases len(a) - k
+{
+  if k >= len(a) { k < len(b) }
+  else if k >= len(b) { false }
+  else if code(a[k]) != code(b[k]) { code(a[k]) < code(b[k]) }
+  else { name_less(a, b, k + 1) }
+}
+
+fn check_expr(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<typed.Ty>) -> R
+  decreases e
+{
+  match e.kind {
+    EInt(v) => R(mk(e, typed.KInt(v), typed.TInt), st),
+    EBool(b) => R(mk(e, typed.KBool(b), typed.TBool), st),
+    EChar(c) => R(mk(e, typed.KInt(code(c)), typed.TChar), st),
+    EStr(s) => R(mk(e, typed.KSeq(chars(e, s, 0)), typed.TSeq(typed.TChar)), st),
+    EField(a, name) =>
+      if module_case(env, st, a, name) != "" { check_cons(env, st, ctx, e, module_case(env, st, a, name), expected) }
+      else { check_field(env, st, ctx, e) },
+    EMatch(_, _) => check_match(env, st, ctx, e, expected),
+    EVar(name) =>
+      if is_constructor(env, st, name, ctx.fn_name) { check_cons(env, st, ctx, e, cons_key(env, name, ctx.fn_name), expected) }
+      else { check_var(env, st, ctx, e, name) },
+    ECall(name, _) =>
+      if !(name in env.fns) && is_constructor(env, st, name, ctx.fn_name) { check_cons(env, st, ctx, e, cons_key(env, name, ctx.fn_name), expected) }
+      else { check_call(env, st, ctx, e, expected) },
+    EResult =>
+      match ctx.result_ty {
+        Some(t) => R(mk(e, typed.KResult, t), st),
+        None => R(fail(e), errs(st, e, ctx, "'result' can only be used in an 'ensures' clause")),
+      },
+    ESeq(_) => check_seq(env, st, ctx, e, expected),
+    ETuple(_) => check_tuple(env, st, ctx, e, expected, 0, []),
+    EIndex(_, _) => check_index(env, st, ctx, e),
+    ESlice(_, _, _) => check_slice(env, st, ctx, e),
+    EProj(_, _) => check_proj(env, st, ctx, e),
+    EMember(_, _) => check_member(env, st, ctx, e),
+    EQuantIn(_, _, _, _) => check_quant_in(env, st, ctx, e),
+    EUnary(_, _) => check_unary(env, st, ctx, e),
+    EBinary(_, _, _) => check_binary(env, st, ctx, e, expected),
+    EIf(_, _, _) => check_if(env, st, ctx, e, expected),
+    EQuant(_, _, _, _, _) => check_quant(env, st, ctx, e),
+  }
+}
+
+fn chars(e: tree.Expr, s: string, k: nat) -> seq<typed.TExpr>
+  requires k <= len(s)
+  decreases len(s) - k
+{
+  if k == len(s) { [] } else { [mk(e, typed.KInt(code(s[k])), typed.TChar)] + chars(e, s, k + 1) }
+}
+
+fn check_var(env: Env, st: St, ctx: Ctx, e: tree.Expr, name: string) -> R {
+  match find(st, name) {
+    Some(b) => R(mk(e, typed.KVar(name), b.ty), st),
+    None =>
+      if name in env.fns { R(fail(e), errs(st, e, ctx, "'" + name + "' is a function: call it with arguments, as in " + name + "(...)")) }
+      else if elsewhere(st.g.decls, name, 0, "", "") != "" {
+        R(fail(e), errs(st, e, ctx, "unknown variable '" + name + "': a case of a type of another module is built by its full name, '" + elsewhere(st.g.decls, name, 0, "", "") + "'"))
+      }
+      else { R(fail(e), errs(st, e, ctx, "unknown variable '" + name + "'")) },
+  }
+}
+
+fn field_index(fs: seq<typed.DField>, name: string, k: nat) -> nat
+  requires k <= len(fs)
+  property k <= result && result <= len(fs)
+  decreases len(fs) - k
+{
+  if k == len(fs) || fs[k].name == name { k } else { field_index(fs, name, k + 1) }
+}
+
+fn struct_fields(data: map<string, typed.Data>, n: string) -> seq<typed.DField> {
+  if n in data && len(data[n].cases) > 0 { data[n].cases[0].fields } else { [] }
+}
+
+fn check_field(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
+  decreases e, 1
+{
+  match e.kind {
+    EField(a, name) =>
+      match check_expr(env, st, ctx, a, option.None) {
+        R(ta, st2) => field_of(env, st2, ctx, e, ta, name),
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn field_of(env: Env, st: St, ctx: Ctx, e: tree.Expr, ta: typed.TExpr, name: string) -> R {
+  match ta.ty {
+    TData(n) =>
+      if is_struct_name(st.g.data, n) {
+        if field_index(struct_fields(st.g.data, n), name, 0) < len(struct_fields(st.g.data, n)) {
+          R(mk(e, typed.KField(ta, 0, field_index(struct_fields(st.g.data, n), name, 0)), struct_fields(st.g.data, n)[field_index(struct_fields(st.g.data, n), name, 0)].ty), st)
+        }
+        else { R(fail(e), errs(st, e, ctx, "'" + n + "' has no field '" + name + "'")) }
+      }
+      else { R(fail(e), errs(st, e, ctx, "'." + name + "' needs a struct, this is " + n + ": an enum is read with 'match'")) },
+    TError => R(fail(e), st),
+    _ => R(fail(e), errs(st, e, ctx, "'." + name + "' needs a struct, this is " + ty_text(ta.ty))),
+  }
+}
+
+fn elem_hint(expected: option.Option<typed.Ty>) -> option.Option<typed.Ty> {
+  match expected {
+    Some(t) => match t { TSeq(x) => option.Some(x), _ => option.None },
+    None => option.None,
+  }
+}
+
+struct RL {
+  es: seq<typed.TExpr>,
+  st: St,
+}
+
+fn sub_count(e: tree.Expr) -> nat {
+  match e.kind {
+    ESeq(xs) => len(xs),
+    ETuple(xs) => len(xs),
+    ECall(_, xs) => len(xs),
+    EMatch(_, arms) => len(arms),
+    _ => 0,
+  }
+}
+
+fn sub_items(e: tree.Expr) -> seq<tree.Expr> {
+  match e.kind {
+    ESeq(xs) => xs,
+    ETuple(xs) => xs,
+    ECall(_, xs) => xs,
+    _ => [],
+  }
+}
+
+// The items of a sequence, a tuple or a call, each with the same hint.
+fn check_items(env: Env, st: St, ctx: Ctx, e: tree.Expr, hint: option.Option<typed.Ty>, k: nat, acc: seq<typed.TExpr>) -> RL
+  requires k <= sub_count(e)
+  decreases e, 1, sub_count(e) - k
+{
+  match e.kind {
+    ESeq(xs) =>
+      if k == len(xs) { RL(acc, st) }
+      else { match check_expr(env, st, ctx, xs[k], hint) { R(x, st2) => check_items(env, st2, ctx, e, hint, k + 1, acc + [x]) } },
+    _ => RL(acc, st),
+  }
+}
+
+fn join_all(xs: seq<typed.TExpr>, k: nat, acc: option.Option<typed.Ty>) -> option.Option<typed.Ty>
+  requires k <= len(xs)
+  decreases len(xs) - k
+{
+  if k == len(xs) { acc }
+  else {
+    match acc {
+      None => option.None,
+      Some(a) => join_all(xs, k + 1, join(a, xs[k].ty)),
+    }
+  }
+}
+
+fn coerce_all(st: St, xs: seq<typed.TExpr>, t: typed.Ty, fn_name: string, what: string, k: nat, acc: seq<typed.TExpr>) -> RL
+  requires k <= len(xs)
+  decreases len(xs) - k
+{
+  if k == len(xs) { RL(acc, st) }
+  else { match coerce(st, xs[k], t, fn_name, what) { R(x, st2) => coerce_all(st2, xs, t, fn_name, what, k + 1, acc + [x]) } }
+}
+
+fn seq_elem(expected: option.Option<typed.Ty>, xs: seq<typed.TExpr>) -> option.Option<typed.Ty> {
+  if option.is_some(elem_hint(expected)) { elem_hint(expected) }
+  else if len(xs) == 0 { option.None }
+  else { join_all(xs, 1, option.Some(xs[0].ty)) }
+}
+
+fn check_seq(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<typed.Ty>) -> R
+  decreases e, 2
+{
+  match check_items(env, st, ctx, e, elem_hint(expected), 0, []) {
+    RL(xs, st2) =>
+      match seq_elem(expected, xs) {
+        Some(t) => match coerce_all(st2, xs, t, ctx.fn_name, "this element", 0, []) { RL(ys, st3) => R(mk(e, typed.KSeq(ys), typed.TSeq(t)), st3) },
+        None =>
+          if len(xs) == 0 { R(fail(e), errs(st2, e, ctx, "the type of '[]' cannot be inferred here; give the variable a type, as in 'let xs: seq<int> = []'")) }
+          else { R(fail(e), errs(st2, e, ctx, "the elements of this sequence do not all have the same type")) },
+      },
+  }
+}
+
+fn tuple_hint(expected: option.Option<typed.Ty>, n: nat, k: nat) -> option.Option<typed.Ty> {
+  match expected {
+    Some(t) => match t { TTuple(ts) => if len(ts) == n && k < n { option.Some(ts[k]) } else { option.None }, _ => option.None },
+    None => option.None,
+  }
+}
+
+fn check_tuple(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<typed.Ty>, k: nat, acc: seq<typed.TExpr>) -> R
+  requires k <= sub_count(e)
+  decreases e, 1, sub_count(e) - k
+{
+  match e.kind {
+    ETuple(xs) =>
+      if k == len(xs) { R(mk(e, typed.KTuple(acc), typed.TTuple(types_of(acc, 0))), st) }
+      else {
+        match check_expr(env, st, ctx, xs[k], tuple_hint(expected, len(xs), k)) {
+          R(x, st2) => check_tuple(env, st2, ctx, e, expected, k + 1, acc + [x]),
+        }
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn restore(st: St, before: St) -> St {
+  with_scopes(st, before.scopes)
+}
+
+fn check_index(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
+  decreases e, 2
+{
+  match e.kind {
+    EIndex(s, i) =>
+      match check_expr(env, st, ctx, s, option.None) {
+        R(ts, st1) =>
+          match ts.ty {
+            TMap(kt, vt) => index_map(env, st1, ctx, e, ts, kt, vt),
+            _ => index_seq(env, st1, ctx, e, ts),
+          },
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn index_map(env: Env, st: St, ctx: Ctx, e: tree.Expr, ts: typed.TExpr, kt: typed.Ty, vt: typed.Ty) -> R
+  decreases e, 1
+{
+  match e.kind {
+    EIndex(_, i) =>
+      match check_expr(env, st, ctx, i, option.Some(kt)) {
+        R(ti, st2) => match coerce(st2, ti, kt, ctx.fn_name, "the key") { R(tk, st3) => R(mk(e, typed.KCol("Get", [ts, tk]), vt), st3) },
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn index_seq(env: Env, st: St, ctx: Ctx, e: tree.Expr, ts: typed.TExpr) -> R
+  decreases e, 1
+{
+  match e.kind {
+    EIndex(s, i) =>
+      match check_expr(env, st, ctx, i, option.None) {
+        R(ti, st2) =>
+          match ts.ty {
+            TSeq(t) => R(mk(e, typed.KIndex(ts, ti), t), expect_int(st2, ti, ctx, "an index")),
+            TError => R(fail(e), expect_int(st2, ti, ctx, "an index")),
+            _ => R(fail(e), errs(expect_int(st2, ti, ctx, "an index"), s, ctx, "only sequences can be indexed, this is a " + ty_text(ts.ty))),
+          },
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+struct RO {
+  o: option.Option<typed.TExpr>,
+  st: St,
+}
+
+// The lower (0) or upper (1) bound of a slice, if there is one.
+fn slice_bound(env: Env, st: St, ctx: Ctx, e: tree.Expr, which: nat) -> RO
+  decreases e, 1
+{
+  match e.kind {
+    ESlice(_, lo, hi) =>
+      if which == 0 {
+        match lo {
+          None => RO(option.None, st),
+          Some(b) => match check_expr(env, st, ctx, b, option.None) { R(t, st2) => RO(option.Some(t), expect_int(st2, t, ctx, "a slice bound")) },
+        }
+      }
+      else {
+        match hi {
+          None => RO(option.None, st),
+          Some(b) => match check_expr(env, st, ctx, b, option.None) { R(t, st2) => RO(option.Some(t), expect_int(st2, t, ctx, "a slice bound")) },
+        }
+      },
+    _ => RO(option.None, st),
+  }
+}
+
+fn check_slice(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
+  decreases e, 2
+{
+  match e.kind {
+    ESlice(s, _, _) =>
+      match check_expr(env, st, ctx, s, option.None) {
+        R(ts, st1) =>
+          match slice_bound(env, st1, ctx, e, 0) {
+            RO(lo, st2) =>
+              match slice_bound(env, st2, ctx, e, 1) {
+                RO(hi, st3) =>
+                  match ts.ty {
+                    TSeq(_) => R(mk(e, typed.KSlice(ts, lo, hi), ts.ty), st3),
+                    TError => R(mk(e, typed.KSlice(ts, lo, hi), ts.ty), st3),
+                    _ => R(fail(e), errs(st3, s, ctx, "only sequences can be sliced, this is a " + ty_text(ts.ty))),
+                  },
+              },
+          },
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn check_proj(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
+  decreases e, 1
+{
+  match e.kind {
+    EProj(t, k) =>
+      match check_expr(env, st, ctx, t, option.None) {
+        R(tt, st2) =>
+          match tt.ty {
+            TTuple(ts) =>
+              if k < len(ts) { R(mk(e, typed.KProj(tt, k), ts[k]), st2) }
+              else { R(fail(e), errs(st2, e, ctx, "this tuple has " + strings.int_to_string(len(ts)) + " components, numbered from 0: '." + strings.int_to_string(k) + "' does not exist")) },
+            TError => R(fail(e), st2),
+            _ => R(fail(e), errs(st2, e, ctx, "'." + strings.int_to_string(k) + "' needs a tuple, this is a " + ty_text(tt.ty))),
+          },
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn key_of(t: typed.Ty) -> option.Option<typed.Ty> {
+  match t {
+    TMap(k, _) => option.Some(k),
+    TSet(k) => option.Some(k),
+    _ => option.None,
+  }
+}
+
+fn check_member(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
+  decreases e, 1
+{
+  match e.kind {
+    EMember(k, col) =>
+      match check_expr(env, st, ctx, col, option.None) {
+        R(tc, st2) =>
+          match key_of(tc.ty) {
+            Some(kt) =>
+              match check_expr(env, st2, ctx, k, option.Some(kt)) {
+                R(tk0, st3) => match coerce(st3, tk0, kt, ctx.fn_name, "the key") { R(tk, st4) => R(mk(e, typed.KCol("Has", [tc, tk]), typed.TBool), st4) },
+              },
+            None =>
+              if tc.ty == typed.TError { R(fail(e), st2) }
+              else { R(fail(e), errs(st2, col, ctx, "'in' needs a map or a set, this is a " + ty_text(tc.ty))) },
+          },
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn not_in_spec(st: St, ctx: Ctx, e: tree.Expr) -> St {
+  if ctx.in_spec { st } else { errs(st, e, ctx, "quantifiers can only be used in contracts and assertions") }
+}
+
+fn check_quant_in(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
+  decreases e, 2
+{
+  match e.kind {
+    EQuantIn(q, v, col, _) =>
+      match check_expr(env, not_in_spec(st, ctx, e), ctx, col, option.None) {
+        R(tc, st2) =>
+          match tc.ty {
+            TSet(t) => quant_in_body(env, st2, ctx, e, tc, t),
+            TError => quant_in_body(env, st2, ctx, e, tc, typed.TError),
+            _ => quant_in_body(env, errs(st2, col, ctx, "a quantifier over elements needs a set (for a map, 'keys(m)'), this is a " + ty_text(tc.ty)), ctx, e, tc, typed.TError),
+          },
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn quant_in_body(env: Env, st: St, ctx: Ctx, e: tree.Expr, tc: typed.TExpr, et: typed.Ty) -> R
+  decreases e, 1
+{
+  match e.kind {
+    EQuantIn(q, v, _, body) =>
+      match check_expr(env, declare(push(st), v, Binding(et, false, "bound variable"), e.start, e.stop, ctx.fn_name), ctx, body, option.None) {
+        R(tb, st2) => R(mk(e, typed.KQuantIn(q, v, tc, tb), typed.TBool), expect_bool(restore(st2, st), tb, ctx, "the body of a quantifier")),
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn check_unary(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
+  decreases e, 1
+{
+  match e.kind {
+    EUnary(op, x) =>
+      match check_expr(env, st, ctx, x, option.None) {
+        R(tx, st2) =>
+          if op == "-" {
+            R(mk(e, typed.KNeg(tx), if is_bounded(tx.ty) && !ctx.in_spec { tx.ty } else { typed.TInt }), expect_int(st2, tx, ctx, "the operand of '-'"))
+          }
+          else { R(mk(e, typed.KNot(tx), typed.TBool), expect_bool(st2, tx, ctx, "the operand of '!'")) },
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn check_if(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<typed.Ty>) -> R
+  decreases e, 2
+{
+  match e.kind {
+    EIf(c, a, b) =>
+      match check_expr(env, st, ctx, c, option.None) {
+        R(tc, st1) => if_branches(env, expect_bool(st1, tc, ctx, "the condition of 'if'"), ctx, e, expected, tc),
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn if_branches(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<typed.Ty>, tc: typed.TExpr) -> R
+  decreases e, 1
+{
+  match e.kind {
+    EIf(_, a, b) =>
+      match check_expr(env, st, ctx, a, expected) {
+        R(ta, st2) => match check_expr(env, st2, ctx, b, expected) { R(tb, st3) => if_join(st3, ctx, e, tc, ta, tb) },
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn if_join(st: St, ctx: Ctx, e: tree.Expr, tc: typed.TExpr, ta: typed.TExpr, tb: typed.TExpr) -> R {
+  match join(ta.ty, tb.ty) {
+    Some(t) =>
+      match coerce(st, ta, t, ctx.fn_name, "this branch") {
+        R(a2, st2) => match coerce(st2, tb, t, ctx.fn_name, "this branch") { R(b2, st3) => R(mk(e, typed.KIf(tc, a2, b2), t), st3) },
+      },
+    None => R(fail(e), errs(st, e, ctx, "the two branches have different types, " + ty_text(ta.ty) + " and " + ty_text(tb.ty))),
+  }
+}
+
+fn check_quant(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
+  decreases e, 2
+{
+  match e.kind {
+    EQuant(q, v, lo, hi, _) =>
+      match check_expr(env, not_in_spec(st, ctx, e), ctx, lo, option.None) {
+        R(tlo, st1) =>
+          match check_expr(env, st1, ctx, hi, option.None) {
+            R(thi, st2) => quant_body(env, expect_int(expect_int(st2, tlo, ctx, "the lower bound"), thi, ctx, "the upper bound"), ctx, e, tlo, thi),
+          },
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn quant_body(env: Env, st: St, ctx: Ctx, e: tree.Expr, tlo: typed.TExpr, thi: typed.TExpr) -> R
+  decreases e, 1
+{
+  match e.kind {
+    EQuant(q, v, _, _, body) =>
+      match check_expr(env, declare(push(st), v, Binding(typed.TInt, false, "bound variable"), e.start, e.stop, ctx.fn_name), ctx, body, option.None) {
+        R(tb, st2) => R(mk(e, typed.KQuant(q, v, tlo, thi, tb), typed.TBool), expect_bool(restore(st2, st), tb, ctx, "the body of a quantifier")),
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+// --- constructors and calls ------------------------------------------------------------------
+
+fn cons_type(env: Env, name: string) -> string {
+  if name in env.cons { env.cons[name].0 } else { "" }
+}
+
+fn cons_case(env: Env, name: string) -> nat {
+  if name in env.cons { env.cons[name].1 } else { 0 }
+}
+
+fn case_fields(env: Env, tn: string, k: nat) -> seq<typed.DField> {
+  if tn in env.data && k < len(env.data[tn].cases) { env.data[tn].cases[k].fields } else { [] }
+}
+
+fn case_name(env: Env, tn: string, k: nat) -> string {
+  if tn in env.data && k < len(env.data[tn].cases) { env.data[tn].cases[k].name } else { "" }
+}
+
+// A value of a case: `None`, `Some(x)`, or a struct `Point(1, 2)`.
+fn check_cons(env: Env, st: St, ctx: Ctx, e: tree.Expr, name: string, expected: option.Option<typed.Ty>) -> R
+  decreases e, 2
+{
+  match data_of(env, st, ctx, e, cons_type(env, name), cons_case(env, name), expected) {
+    RD(found, tn, st1) => if found { cons_build(refresh(env, st1), st1, ctx, e, tn, cons_case(env, name)) } else { R(fail(e), st1) },
+  }
+}
+
+fn cons_build(env: Env, st: St, ctx: Ctx, e: tree.Expr, tn: string, k: nat) -> R
+  decreases e, 1, 7
+{
+  if len(case_fields(env, tn, k)) != sub_count(e) {
+    R(fail(e), errs(st, e, ctx, "'" + case_name(env, tn, k) + "' takes "
+                     + strings.int_to_string(len(case_fields(env, tn, k))) + " value(s), "
+                     + strings.int_to_string(sub_count(e)) + " given"))
+  }
+  else { cons_parts(env, st, ctx, e, tn, k, 0, []) }
+}
+
+fn cons_parts(env: Env, st: St, ctx: Ctx, e: tree.Expr, tn: string, k: nat, i: nat, acc: seq<typed.TExpr>) -> R
+  requires i <= sub_count(e)
+  decreases e, 1, 0, sub_count(e) - i
+{
+  match e.kind {
+    ECall(_, args) =>
+      if i == len(args) || i >= len(case_fields(env, tn, k)) { R(mk(e, typed.KCons(k, acc), typed.TData(tn)), st) }
+      else {
+        match check_expr(env, st, ctx, args[i], option.Some(case_fields(env, tn, k)[i].ty)) {
+          R(x, st2) =>
+            match coerce(st2, x, case_fields(env, tn, k)[i].ty, ctx.fn_name,
+                         "the field '" + case_fields(env, tn, k)[i].name + "' of '" + case_name(env, tn, k) + "'") {
+              R(y, st3) => cons_parts(env, st3, ctx, e, tn, k, i + 1, acc + [y]),
+            },
+        }
+      },
+    _ => R(mk(e, typed.KCons(k, acc), typed.TData(tn)), st),
+  }
+}
+
+fn arg_count(e: tree.Expr) -> nat {
+  match e.kind { ECall(_, args) => len(args), _ => 0 }
+}
+
+fn is_collection_op(name: string) -> bool {
+  name == "map_of" || name == "set_of" || name == "put" || name == "remove" || name == "add" || name == "keys"
+  || name == "union" || name == "inter" || name == "diff" || name == "subset" || name == "sorted" || name == "sorted_keys"
+}
+
+fn check_call(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<typed.Ty>) -> R
+  decreases e, 6
+{
+  match e.kind {
+    ECall(name, args) =>
+      if name == "len" { check_len(env, st, ctx, e) }
+      else if name in env.fns { if len(env.fns[name].generics) > 0 { check_generic(env, st, ctx, e, env.fns[name], expected) } else { check_user_call(env, st, ctx, e) } }
+      else if (name == "map_of" || name == "set_of") && len(args) == 1 { check_of(env, st, ctx, e, expected) }
+      else if name == "put" && len(args) == 3 { check_put(env, st, ctx, e, expected) }
+      else if (name == "remove" || name == "add") && len(args) == 2 { check_remove_add(env, st, ctx, e, expected) }
+      else if name == "keys" && len(args) == 1 { check_keys(env, st, ctx, e) }
+      else if (name == "union" || name == "inter" || name == "diff" || name == "subset") && len(args) == 2 { check_set_op(env, st, ctx, e, expected) }
+      else if (name == "sorted" || name == "sorted_keys") && len(args) == 1 { check_sorted(env, st, ctx, e) }
+      else if (name == "code" || name == "to_i32" || name == "to_i64" || name == "char_of") && len(args) == 1 { check_convert(env, st, ctx, e) }
+      else { R(fail(e), errs(st, e, ctx, unknown_function(name))) },
+    _ => R(fail(e), st),
+  }
+}
+
+fn check_len(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
+  decreases e, 1
+{
+  match e.kind {
+    ECall(_, args) =>
+      if len(args) != 1 { R(fail(e), errs(st, e, ctx, "len() takes exactly one argument")) }
+      else {
+        match check_expr(env, st, ctx, args[0], option.None) {
+          R(ta, st2) =>
+            match ta.ty {
+              TSeq(_) => R(mk(e, typed.KLen(ta), typed.TNat), st2),
+              TMap(_, _) => R(mk(e, typed.KLen(ta), typed.TNat), st2),
+              TSet(_) => R(mk(e, typed.KLen(ta), typed.TNat), st2),
+              TError => R(mk(e, typed.KLen(ta), typed.TNat), st2),
+              _ => R(fail(e), errs(st2, args[0], ctx, "len() needs a sequence, a map or a set, this is a " + ty_text(ta.ty))),
+            },
+        }
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn of_hint(name: string, expected: option.Option<typed.Ty>) -> option.Option<typed.Ty> {
+  match expected {
+    Some(t) =>
+      match t {
+        TMap(k, v) => if name == "map_of" { option.Some(typed.TSeq(typed.TTuple([k, v]))) } else { option.None },
+        TSet(x) => if name == "set_of" { option.Some(typed.TSeq(x)) } else { option.None },
+        _ => option.None,
+      },
+    None => option.None,
+  }
+}
+
+fn key_at(env: Env, st: St, t: typed.Ty, e: tree.Expr) -> St {
+  if key_type(st.g.data, t) { st }
+  else {
+    err(st, e.start, e.stop, "",
+        "the keys of a map, and the elements of a set, must be of an ordered type (int, nat, i32, i64, char, bool or string, or a tuple, a struct or an enum of those); '"
+        + ty_text(t) + "' is not one")
+  }
+}
+
+fn check_of(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<typed.Ty>) -> R
+  decreases e, 1
+{
+  match e.kind {
+    ECall(name, args) =>
+      if len(args) != 1 { R(fail(e), st) }
+      else {
+        match check_expr(env, st, ctx, args[0], of_hint(name, expected)) {
+          R(ta0, st1) =>
+            match of_coerce(st1, ta0, name, expected, ctx) {
+              R(ta, st2) => of_result(env, of_written(st2, ctx, name, ta, args[0]), ctx, e, name, ta, args[0]),
+            },
+        }
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn of_coerce(st: St, ta: typed.TExpr, name: string, expected: option.Option<typed.Ty>, ctx: Ctx) -> R {
+  match of_hint(name, expected) {
+    Some(h) => coerce(st, ta, h, ctx.fn_name, "the argument of " + name),
+    None => R(ta, st),
+  }
+}
+
+fn of_written(st: St, ctx: Ctx, name: string, ta: typed.TExpr, a: tree.Expr) -> St {
+  if (match ta.kind { KSeq(_) => true, KBool(_) => true, _ => false }) || ta.ty == typed.TError { st }
+  else if name == "map_of" {
+    errs(st, a, ctx, "map_of() takes a list written in place, as in map_of([(1, 2), (3, 4)]): build a bigger map with put, for instance in a loop")
+  }
+  else { errs(st, a, ctx, "set_of() takes a list written in place, as in set_of([1, 2, 3]): build a bigger set with add, for instance in a loop") }
+}
+
+fn of_result(env: Env, st: St, ctx: Ctx, e: tree.Expr, name: string, ta: typed.TExpr, a: tree.Expr) -> R {
+  match ta.ty {
+    TSeq(x) =>
+      if name == "set_of" { R(mk(e, typed.KCol("SetOf", [ta]), typed.TSet(x)), key_at(env, st, x, e)) }
+      else {
+        match x {
+          TTuple(kv) =>
+            if len(kv) == 2 { R(mk(e, typed.KCol("MapOf", [ta]), typed.TMap(kv[0], kv[1])), key_at(env, st, kv[0], e)) }
+            else { R(fail(e), errs(st, a, ctx, "map_of() takes a sequence of (key, value) pairs, this is a " + ty_text(ta.ty))) },
+          _ => R(fail(e), errs(st, a, ctx, "map_of() takes a sequence of (key, value) pairs, this is a " + ty_text(ta.ty))),
+        }
+      },
+    TError => R(fail(e), st),
+    _ => R(fail(e), errs(st, a, ctx, name + "() takes a sequence of " + (if name == "map_of" { "(key, value) pairs" } else { "elements" }) + ", this is a " + ty_text(ta.ty))),
+  }
+}
+
+// An argument of a call, typed where `t` is required.
+fn arg_as(env: Env, st: St, ctx: Ctx, e: tree.Expr, i: nat, t: typed.Ty, what: string) -> R
+  decreases e, 1
+{
+  match e.kind {
+    ECall(_, args) =>
+      if i < len(args) {
+        match check_expr(env, st, ctx, args[i], option.Some(t)) { R(x, st2) => coerce(st2, x, t, ctx.fn_name, what) }
+      }
+      else { R(fail(e), st) },
+    _ => R(fail(e), st),
+  }
+}
+
+// An argument of a call, typed with this hint, without a coercion.
+fn arg_with(env: Env, st: St, ctx: Ctx, e: tree.Expr, i: nat, hint: option.Option<typed.Ty>) -> R
+  decreases e, 1
+{
+  match e.kind {
+    ECall(_, args) => if i < len(args) { check_expr(env, st, ctx, args[i], hint) } else { R(fail(e), st) },
+    _ => R(fail(e), st),
+  }
+}
+
+fn arg_expr(e: tree.Expr, i: nat) -> tree.Expr {
+  match e.kind { ECall(_, args) => if i < len(args) { args[i] } else { e }, _ => e }
+}
+
+fn call_name(e: tree.Expr) -> string {
+  match e.kind { ECall(name, _) => name, _ => "" }
+}
+
+fn check_put(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<typed.Ty>) -> R
+  decreases e, 2
+{
+  match arg_with(env, st, ctx, e, 0, expected) {
+    R(tm, st1) =>
+      match tm.ty {
+        TMap(kt, vt) =>
+          match arg_as(env, st1, ctx, e, 1, kt, "the key") {
+            R(tk, st2) => match arg_as(env, st2, ctx, e, 2, vt, "the value") { R(tv, st3) => R(mk(e, typed.KCol("Put", [tm, tk, tv]), tm.ty), st3) },
+          },
+        TError => R(fail(e), st1),
+        _ => R(fail(e), errs(st1, arg_expr(e, 0), ctx, "put() needs a map, this is a " + ty_text(tm.ty))),
+      },
+  }
+}
+
+fn check_remove_add(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<typed.Ty>) -> R
+  decreases e, 2
+{
+  match arg_with(env, st, ctx, e, 0, expected) {
+    R(ts, st1) =>
+      match ts.ty {
+        TMap(kt, _) =>
+          if call_name(e) == "remove" { match arg_as(env, st1, ctx, e, 1, kt, "the key") { R(x, st2) => R(mk(e, typed.KCol("MapRemove", [ts, x]), ts.ty), st2) } }
+          else { R(fail(e), errs(st1, arg_expr(e, 0), ctx, "add() needs a set, this is a " + ty_text(ts.ty))) },
+        TSet(t) =>
+          match arg_as(env, st1, ctx, e, 1, t, "the element") {
+            R(x, st2) => R(mk(e, typed.KCol(if call_name(e) == "remove" { "SetRemove" } else { "SetAdd" }, [ts, x]), ts.ty), st2),
+          },
+        TError => R(fail(e), st1),
+        _ => R(fail(e), errs(st1, arg_expr(e, 0), ctx, call_name(e) + "() needs " + (if call_name(e) == "add" { "a set" } else { "a map or a set" }) + ", this is a " + ty_text(ts.ty))),
+      },
+  }
+}
+
+fn check_keys(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
+  decreases e, 2
+{
+  match arg_with(env, st, ctx, e, 0, option.None) {
+    R(tm, st1) =>
+      match tm.ty {
+        TMap(kt, _) => R(mk(e, typed.KCol("Keys", [tm]), typed.TSet(kt)), st1),
+        TError => R(fail(e), st1),
+        _ => R(fail(e), errs(st1, arg_expr(e, 0), ctx, "keys() needs a map, this is a " + ty_text(tm.ty))),
+      },
+  }
+}
+
+fn set_op(name: string) -> string {
+  if name == "union" { "Union" } else if name == "inter" { "Inter" } else if name == "diff" { "Diff" } else { "Subset" }
+}
+
+fn check_set_op(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<typed.Ty>) -> R
+  decreases e, 2
+{
+  match arg_with(env, st, ctx, e, 0, expected) {
+    R(ta, st1) =>
+      match ta.ty {
+        TSet(_) =>
+          match arg_as(env, st1, ctx, e, 1, ta.ty, "the second set") {
+            R(tb, st2) => R(mk(e, typed.KCol(set_op(call_name(e)), [ta, tb]), if call_name(e) == "subset" { typed.TBool } else { ta.ty }), st2),
+          },
+        TError => R(fail(e), st1),
+        _ => R(fail(e), errs(st1, arg_expr(e, 0), ctx, call_name(e) + "() needs sets, this is a " + ty_text(ta.ty))),
+      },
+  }
+}
+
+fn check_sorted(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
+  decreases e, 2
+{
+  match arg_with(env, st, ctx, e, 0, option.None) {
+    R(ts, st1) =>
+      if call_name(e) == "sorted" { sorted_set(env, st1, ctx, e, ts) } else { sorted_map(env, st1, ctx, e, ts) },
+  }
+}
+
+fn order_words() -> string {
+  "that can be put in order: numbers, chars, booleans, strings, and tuples and structs of those; "
+}
+
+fn sorted_set(env: Env, st: St, ctx: Ctx, e: tree.Expr, ts: typed.TExpr) -> R {
+  match ts.ty {
+    TSet(t) =>
+      if !sortable(st.g.data, t) { R(fail(e), errs(st, arg_expr(e, 0), ctx, "sorted() needs elements " + order_words() + ty_text(t) + " is not one")) }
+      else { R(mk(e, typed.KCol("Sorted", [ts]), typed.TSeq(t)), st) },
+    TError => R(fail(e), st),
+    _ => R(fail(e), errs(st, arg_expr(e, 0), ctx, "sorted() needs a set (for a map, 'sorted_keys(m)'), this is a " + ty_text(ts.ty))),
+  }
+}
+
+fn sorted_map(env: Env, st: St, ctx: Ctx, e: tree.Expr, tm: typed.TExpr) -> R {
+  match tm.ty {
+    TMap(kt, _) =>
+      if !sortable(st.g.data, kt) { R(fail(e), errs(st, arg_expr(e, 0), ctx, "sorted_keys() needs keys " + order_words() + ty_text(kt) + " is not one")) }
+      else {
+        R(mk(e, typed.KCol("Sorted", [typed.TExpr(typed.KCol("Keys", [tm]), typed.TSet(kt), arg_expr(e, 0).start, arg_expr(e, 0).stop)]), typed.TSeq(kt)), st)
+      },
+    TError => R(fail(e), st),
+    _ => R(fail(e), errs(st, arg_expr(e, 0), ctx, "sorted_keys() needs a map, this is a " + ty_text(tm.ty))),
+  }
+}
+
+fn check_convert(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
+  decreases e, 2
+{
+  match arg_with(env, st, ctx, e, 0, option.None) {
+    R(ta, st1) =>
+      if call_name(e) == "code" {
+        match ta.ty {
+          TChar => R(mk(e, typed.KConvert(ta), typed.TNat), st1),
+          TError => R(fail(e), st1),
+          _ => R(fail(e), errs(st1, arg_expr(e, 0), ctx, "code() takes a char, this is " + ty_text(ta.ty))),
+        }
+      }
+      else if call_name(e) == "char_of" { R(mk(e, typed.KConvert(ta), typed.TChar), expect_int(st1, ta, ctx, "the argument of char_of")) }
+      else {
+        R(mk(e, typed.KConvert(ta), if call_name(e) == "to_i32" { typed.TI32 } else { typed.TI64 }),
+          expect_int(st1, ta, ctx, "the argument of " + call_name(e)))
+      },
+  }
+}
+
+fn is_expr_body(f: tree.FnDecl) -> bool {
+  match f.body { ExprBody(_) => true, StmtBody(_) => false }
+}
+
+// A call to a function of the program.
+fn check_user_call(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
+  decreases e, 5
+{
+  match e.kind {
+    ECall(name, args) => if !(name in env.fns) { R(fail(e), st) } else { call_fn(env, st, ctx, e, env.fns[name]) },
+    _ => R(fail(e), st),
+  }
+}
+
+// A call to `f`, a function of the program or a copy of a generic one.
+fn call_fn(env: Env, st: St, ctx: Ctx, e: tree.Expr, f: tree.FnDecl) -> R
+  decreases e, 5, 0
+{
+  if f.is_lemma {
+    R(fail(e), errs(st, e, ctx, "'" + f.name + "' is a lemma: it has no value, so it is not used in an expression; call it as a proof step, '" + f.name + "(...);'"))
+  }
+  else {
+    user_args(env, (if ctx.in_spec && !is_expr_body(f)
+                     { errs(st, e, ctx, "'" + f.name + "' has a statement body, so it cannot be used in a contract; only functions whose body is a single expression can") }
+                     else { st }),
+              ctx, e, f)
+  }
+}
+
+fn user_args(env: Env, st: St, ctx: Ctx, e: tree.Expr, f: tree.FnDecl) -> R
+  decreases e, 4
+{
+  if len(f.params) != arg_count(e) {
+    R(fail(e), errs(st, e, ctx, "'" + f.name + "' takes " + strings.int_to_string(len(f.params)) + " argument(s), " + strings.int_to_string(arg_count(e)) + " given"))
+  }
+  else {
+    match args_from(env, st, ctx, e, f, 0, []) {
+      RL(targs, st2) =>
+        match env_ty(env, hint_collection(st2, len(st.errs), f.name), f.ret) {
+          RT(t, st3) => R(mk(e, typed.KCall(f.name, targs), t), st3),
+        },
+    }
+  }
+}
+
+fn args_from(env: Env, st: St, ctx: Ctx, e: tree.Expr, f: tree.FnDecl, i: nat, acc: seq<typed.TExpr>) -> RL
+  requires i <= arg_count(e)
+  decreases e, 3, arg_count(e) - i
+{
+  if i == arg_count(e) || i >= len(f.params) { RL(acc, st) }
+  else {
+    match env_ty(env, st, f.params[i].ty) {
+      RT(pt, st1) =>
+        match arg_as(env, st1, ctx, e, i, pt, "argument '" + f.params[i].name + "'") {
+          R(x, st2) => args_from(env, st2, ctx, e, f, i + 1, acc + [x]),
+        },
+    }
+  }
+}
+
+// A function of the program with the name of an operation on maps hides it: the messages say so.
+fn hint_collection(st: St, before: nat, name: string) -> St {
+  if !is_collection_op(name) || len(st.errs) <= before { st }
+  else {
+    St(st.errs[..before] + hinted(st.errs, before, name), st.key_start, st.key_stop, st.scopes, st.temps, st.lemmas, st.g)
+  }
+}
+
+fn hinted(ds: seq<typed.Diag>, k: nat, name: string) -> seq<typed.Diag>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { [] }
+  else {
+    [typed.Diag(ds[k].start, ds[k].stop, ds[k].fn_name, ds[k].message + " ('" + name + "' is also an operation on maps and sets; the function of this name in your program hides it, so rename the function to use the operation)")]
+    + hinted(ds, k + 1, name)
+  }
+}
+
+// --- binary operators ------------------------------------------------------------------------
+
+fn check_binary(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<typed.Ty>) -> R
+  decreases e, 2
+{
+  match e.kind {
+    EBinary(op, l, r) =>
+      match check_expr(env, st, ctx, l, if op == "+" { expected } else { option.None }) {
+        R(tl, st1) =>
+          match check_expr(env, st1, ctx, r,
+                           if op == "+" { expected } else if op == "==" || op == "!=" { option.Some(tl.ty) } else { option.None }) {
+            R(tr, st2) => binary_of(st2, ctx, e, op, tl, tr, expected),
+          },
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn is_seq(t: typed.Ty) -> bool {
+  match t { TSeq(_) => true, _ => false }
+}
+
+fn binary_of(st: St, ctx: Ctx, e: tree.Expr, op: string, tl: typed.TExpr, tr: typed.TExpr, expected: option.Option<typed.Ty>) -> R {
+  if op == "+" && (is_seq(tl.ty) || is_seq(tr.ty)) {
+    match join(tl.ty, tr.ty) {
+      Some(t) => R(mk(e, typed.KConcat(tl, tr), t), st),
+      None => R(mk(e, typed.KConcat(tl, tr), typed.TError), errs(st, e, ctx, "'+' joins two sequences of the same type, here " + ty_text(tl.ty) + " and " + ty_text(tr.ty))),
+    }
+  }
+  else if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" {
+    arith(expect_int(expect_int(st, tl, ctx, "the left operand of '" + op + "'"), tr, ctx, "the right operand of '" + op + "'"), ctx, e, op, adopt(tl, tr), expected)
+  }
+  else if op == "<" || op == "<=" || op == ">" || op == ">=" {
+    R(mk(e, typed.KCmp(op, adopt(tl, tr).a, adopt(tl, tr).b), typed.TBool),
+      if tl.ty == typed.TChar && tr.ty == typed.TChar { st }
+      else { expect_int(expect_int(st, tl, ctx, "a compared value"), tr, ctx, "a compared value") })
+  }
+  else if op == "==" || op == "!=" {
+    equality(st, ctx, e, op, adopt(tl, tr))
+  }
+  else {
+    R(mk(e, typed.KLogic(op, tl, tr), typed.TBool),
+      expect_bool(expect_bool(st, tl, ctx, "the left operand of '" + op + "'"), tr, ctx, "the right operand of '" + op + "'"))
+  }
+}
+
+fn equality(st: St, ctx: Ctx, e: tree.Expr, op: string, two: Two) -> R {
+  R(if op == "==" { mk(e, typed.KEq(two.a, two.b), typed.TBool) } else { mk(e, typed.KNot(mk(e, typed.KEq(two.a, two.b), typed.TBool)), typed.TBool) },
+    if option.is_some(join(two.a.ty, two.b.ty)) { st }
+    else { errs(st, e, ctx, "values of different types cannot be compared: " + ty_text(two.a.ty) + " and " + ty_text(two.b.ty)) })
+}
+
+fn bounded_expected(ctx: Ctx, expected: option.Option<typed.Ty>, two: Two) -> bool {
+  !ctx.in_spec && two.a.ty == typed.TInt && two.b.ty == typed.TInt
+  && match expected { Some(t) => is_bounded(t), None => false }
+}
+
+fn expected_or_int(expected: option.Option<typed.Ty>) -> typed.Ty {
+  option.value_or(expected, typed.TInt)
+}
+
+// Two literals, where a bounded integer is expected, take its type.
+fn arith(st: St, ctx: Ctx, e: tree.Expr, op: string, two: Two, expected: option.Option<typed.Ty>) -> R {
+  if bounded_expected(ctx, expected, two) {
+    match literal(st, two.a, expected_or_int(expected), ctx.fn_name) {
+      R(a, st1) => match literal(st1, two.b, expected_or_int(expected), ctx.fn_name) { R(b, st2) => R(mk(e, typed.KArith(op, a, b), arith_ty(ctx, a.ty, b.ty)), st2) },
+    }
+  }
+  else { R(mk(e, typed.KArith(op, two.a, two.b), arith_ty(ctx, two.a.ty, two.b.ty)), st) }
+}
+
+// In a contract, arithmetic is mathematical; in code, two bounded operands stay bounded.
+fn arith_ty(ctx: Ctx, a: typed.Ty, b: typed.Ty) -> typed.Ty {
+  if ctx.in_spec { typed.TInt }
+  else if (a == typed.TI64 && is_bounded(b)) || (a == typed.TI32 && b == typed.TI64) { typed.TI64 }
+  else if a == typed.TI32 && b == typed.TI32 { typed.TI32 }
+  else { typed.TInt }
+}
+
+// --- match -----------------------------------------------------------------------------------
+
+// The cases read so far: each case of the enum that has an arm, typed; the arm of `_`, if any;
+// the type the arms have in common so far.
+struct MS {
+  seen: map<nat, typed.TArm>,
+  // the arm `_`, if there is one (Option<nat> would need is_some on it: see NOTES)
+  has_others: bool,
+  others: nat,
+  joined: option.Option<typed.Ty>,
+  st: St,
+}
+
+fn arm_total(e: tree.Expr) -> nat {
+  match e.kind { EMatch(_, arms) => len(arms), _ => 0 }
+}
+
+fn case_index(cases: seq<typed.DCase>, name: string, k: nat) -> nat
+  requires k <= len(cases)
+  property k <= result && result <= len(cases)
+  decreases len(cases) - k
+{
+  if k == len(cases) || cases[k].name == name || short_name(cases[k].name) == name { k } else { case_index(cases, name, k + 1) }
+}
+
+fn data_cases(env: Env, t: typed.Ty) -> seq<typed.DCase> {
+  match t { TData(n) => cases_of(env.data, n), _ => [] }
+}
+
+fn data_name(t: typed.Ty) -> string {
+  match t { TData(n) => n, _ => "" }
+}
+
+fn check_match(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<typed.Ty>) -> R
+  decreases e, 4
+{
+  match e.kind {
+    EMatch(scr, _) =>
+      match check_expr(env, st, ctx, scr, option.None) {
+        R(ts, st1) =>
+          match ts.ty {
+            TData(_) =>
+              match arms_from(refresh(env, st1), MS(map_of([]), false, 0, expected, st1), ctx, e, ts.ty, 0, expected) {
+                MS(seen, has, others, joined, st2) => match_end(refresh(env, st1), ctx, e, ts, expected, match_missing(refresh(env, st1), MS(seen, has, others, joined, st2), ctx, e, ts.ty, 0, expected)),
+              },
+            TError => R(fail(e), st1),
+            _ => R(fail(e), errs(st1, scr, ctx, "'match' needs an enum, this is " + ty_text(ts.ty))),
+          },
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn arms_from(env: Env, ms: MS, ctx: Ctx, e: tree.Expr, t: typed.Ty, i: nat, expected: option.Option<typed.Ty>) -> MS
+  requires i <= arm_total(e)
+  decreases e, 3, arm_total(e) - i
+{
+  match e.kind {
+    EMatch(_, arms) =>
+      if i == len(arms) { ms }
+      else { arms_from(env, arm_step(env, ms, ctx, e, t, i, expected), ctx, e, t, i + 1, expected) },
+    _ => ms,
+  }
+}
+
+fn with_ms_st(ms: MS, st: St) -> MS {
+  MS(ms.seen, ms.has_others, ms.others, ms.joined, st)
+}
+
+// One arm: `_`, or a case of the enum.
+fn arm_step(env: Env, ms: MS, ctx: Ctx, e: tree.Expr, t: typed.Ty, i: nat, expected: option.Option<typed.Ty>) -> MS
+  decreases e, 2
+{
+  match e.kind {
+    EMatch(_, arms) =>
+      if i >= len(arms) { ms }
+      else if arms[i].case == "_" {
+        MS(ms.seen, true, i, ms.joined,
+           if ms.has_others { err(ms.st, arms[i].start, arms[i].stop, ctx.fn_name, "'_' can appear once in a 'match'") } else { ms.st })
+      }
+      else {
+        arm_case(env, with_ms_st(ms, if ms.has_others { err(ms.st, arms[i].start, arms[i].stop, ctx.fn_name, "'_' comes last: it covers every case not named before it") } else { ms.st }),
+                 ctx, e, t, i, case_index(data_cases(env, t), arms[i].case, 0), expected)
+      },
+    _ => ms,
+  }
+}
+
+fn arm_case(env: Env, ms: MS, ctx: Ctx, e: tree.Expr, t: typed.Ty, i: nat, k: nat, expected: option.Option<typed.Ty>) -> MS
+  decreases e, 1, 1
+{
+  match e.kind {
+    EMatch(_, arms) =>
+      if i >= len(arms) { ms }
+      else if k >= len(data_cases(env, t)) { with_ms_st(ms, err(ms.st, arms[i].start, arms[i].stop, ctx.fn_name, "'" + data_name(t) + "' has no case '" + arms[i].case + "'")) }
+      else if k in ms.seen { with_ms_st(ms, err(ms.st, arms[i].start, arms[i].stop, ctx.fn_name, "the case '" + arms[i].case + "' appears twice in this 'match'")) }
+      else if len(arms[i].binders) != len(data_cases(env, t)[k].fields) {
+        with_ms_st(ms, err(ms.st, arms[i].start, arms[i].stop, ctx.fn_name,
+          "the case '" + arms[i].case + "' has " + strings.int_to_string(len(data_cases(env, t)[k].fields)) + " field(s), " + strings.int_to_string(len(arms[i].binders)) + " named"))
+      }
+      else { typed_arm(env, ms, ctx, e, i, k, arms[i].binders, data_cases(env, t)[k].fields, expected) },
+    _ => ms,
+  }
+}
+
+fn declare_binders(st: St, names: seq<string>, fs: seq<typed.DField>, k: nat, start: nat, stop: nat, fn_name: string) -> St
+  requires k <= len(names)
+  decreases len(names) - k
+{
+  if k == len(names) { st }
+  else if names[k] == "_" || k >= len(fs) { declare_binders(st, names, fs, k + 1, start, stop, fn_name) }
+  else { declare_binders(declare(st, names[k], Binding(fs[k].ty, false, "pattern variable"), start, stop, fn_name), names, fs, k + 1, start, stop, fn_name) }
+}
+
+// The body of the arm i, for the case k, with these names for its fields.
+fn typed_arm(env: Env, ms: MS, ctx: Ctx, e: tree.Expr, i: nat, k: nat, names: seq<string>, fs: seq<typed.DField>, expected: option.Option<typed.Ty>) -> MS
+  decreases e, 1, 0
+{
+  match e.kind {
+    EMatch(_, arms) =>
+      if i >= len(arms) { ms }
+      else {
+        match check_expr(env, declare_binders(push(ms.st), names, fs, 0, arms[i].body.start, arms[i].body.stop, ctx.fn_name), ctx, arms[i].body, expected) {
+          R(tb, st2) => joined_arm(ms, restore(st2, ms.st), ctx, arms[i].body, k, names, tb),
+        }
+      },
+    _ => ms,
+  }
+}
+
+fn joined_arm(ms: MS, st: St, ctx: Ctx, body: tree.Expr, k: nat, names: seq<string>, tb: typed.TExpr) -> MS {
+  match ms.joined {
+    None => MS(put(ms.seen, k, typed.TArm(k, names, tb)), ms.has_others, ms.others, option.Some(tb.ty), st),
+    Some(j) =>
+      match join(j, tb.ty) {
+        Some(t) => MS(put(ms.seen, k, typed.TArm(k, names, tb)), ms.has_others, ms.others, option.Some(t), st),
+        None => MS(put(ms.seen, k, typed.TArm(k, names, tb)), ms.has_others, ms.others, option.Some(j),
+                   errs(st, body, ctx, "the cases of this 'match' have different types, " + ty_text(j) + " and " + ty_text(tb.ty))),
+      },
+  }
+}
+
+fn underscores(n: nat) -> seq<string>
+  decreases n
+{
+  if n == 0 { [] } else { ["_"] + underscores(n - 1) }
+}
+
+// The cases without an arm: the arm `_` for each, typed again; without `_`, a message.
+fn match_missing(env: Env, ms: MS, ctx: Ctx, e: tree.Expr, t: typed.Ty, k: nat, expected: option.Option<typed.Ty>) -> MS
+  decreases e, 3, len(data_cases(env, t)) - k
+{
+  if !ms.has_others {
+      if missing_names(data_cases(env, t), ms.seen, 0) == "" { ms }
+      else { with_ms_st(ms, errs(ms.st, e, ctx, "this 'match' forgets the case(s) " + missing_names(data_cases(env, t), ms.seen, 0))) }
+  }
+  else {
+      if k >= len(data_cases(env, t)) { ms }
+      else if k in ms.seen { match_missing(env, ms, ctx, e, t, k + 1, expected) }
+      else {
+        match_missing(env, typed_arm(env, ms, ctx, e, ms.others, k, underscores(len(data_cases(env, t)[k].fields)), data_cases(env, t)[k].fields, expected),
+                      ctx, e, t, k + 1, expected)
+      }
+  }
+}
+
+fn missing_names(cases: seq<typed.DCase>, seen: map<nat, typed.TArm>, k: nat) -> string
+  decreases len(cases) - k
+{
+  if k >= len(cases) { "" }
+  else if k in seen { missing_names(cases, seen, k + 1) }
+  else { listed("'" + cases[k].name + "'", missing_names(cases, seen, k + 1)) }
+}
+
+// `a`, then `rest` after a comma if there is any.
+fn listed(a: string, rest: string) -> string {
+  if rest == "" { a } else { a + ", " + rest }
+}
+
+fn match_end(env: Env, ctx: Ctx, e: tree.Expr, ts: typed.TExpr, expected: option.Option<typed.Ty>, ms: MS) -> R {
+  if len(keys(ms.seen)) != len(data_cases(env, ts.ty)) { R(fail(e), ms.st) }
+  else {
+    match final_arms(ms.st, ms.seen, option.value_or(ms.joined, typed.TError), ctx.fn_name, 0, len(data_cases(env, ts.ty)), []) {
+      RA(arms, st2) => R(mk(e, typed.KMatch(ts, arms), option.value_or(ms.joined, typed.TError)), st2),
+    }
+  }
+}
+
+struct RA {
+  arms: seq<typed.TArm>,
+  st: St,
+}
+
+fn final_arms(st: St, seen: map<nat, typed.TArm>, t: typed.Ty, fn_name: string, k: nat, n: nat, acc: seq<typed.TArm>) -> RA
+  decreases n - k
+{
+  if k >= n || !(k in seen) { RA(acc, st) }
+  else {
+    match coerce(st, seen[k].body, t, fn_name, "this case of 'match'") {
+      R(b, st2) => final_arms(st2, seen, t, fn_name, k + 1, n, acc + [typed.TArm(k, seen[k].names, b)]),
+    }
+  }
+}
+
+// --- contracts and measures ------------------------------------------------------------------
+
+fn spec_ctx(fn_name: string, result_ty: option.Option<typed.Ty>) -> Ctx {
+  Ctx(true, result_ty, fn_name)
+}
+
+fn code_ctx(fn_name: string) -> Ctx {
+  Ctx(false, option.None, fn_name)
+}
+
+// A boolean contract clause, an assertion or an invariant.
+fn check_spec(env: Env, st: St, e: tree.Expr, fn_name: string, result_ty: option.Option<typed.Ty>, what: string) -> R {
+  match check_expr(env, st, spec_ctx(fn_name, result_ty), e, option.None) {
+    R(t, st2) => R(t, expect_bool(st2, t, spec_ctx(fn_name, result_ty), what)),
+  }
+}
+
+// One part of a measure: an int, or a struct or an enum, measured by its size.
+fn measure_part(env: Env, st: St, e: tree.Expr, fn_name: string) -> R {
+  match check_expr(env, st, spec_ctx(fn_name, option.None), e, option.None) {
+    R(t, st2) =>
+      match t.ty {
+        TData(_) => R(typed.TExpr(typed.KCol("Size", [t]), typed.TNat, t.start, t.stop), st2),
+        _ => R(t, expect_int(st2, t, spec_ctx(fn_name, option.None), "a 'decreases' measure")),
+      },
+  }
+}
+
+fn check_measure(env: Env, st: St, e: tree.Expr, fn_name: string, in_loop: bool) -> R {
+  match e.kind {
+    ETuple(parts) =>
+      if len(parts) == 0 { measure_part(env, st, e, fn_name) }
+      else if in_loop {
+        measure_part(env, err(st, e.start, e.stop, fn_name, "a loop's 'decreases' is one measure: an int, or a struct or an enum that gets smaller"), parts[0], fn_name)
+      }
+      else { measure_parts(env, st, e, parts, fn_name, 0, []) },
+    _ => measure_part(env, st, e, fn_name),
+  }
+}
+
+fn measure_parts(env: Env, st: St, e: tree.Expr, parts: seq<tree.Expr>, fn_name: string, k: nat, acc: seq<typed.TExpr>) -> R
+  requires k <= len(parts)
+  decreases len(parts) - k
+{
+  if k == len(parts) { R(typed.TExpr(typed.KTuple(acc), typed.TTuple(types_of(acc, 0)), e.start, e.stop), st) }
+  else { match measure_part(env, st, parts[k], fn_name) { R(t, st2) => measure_parts(env, st2, e, parts, fn_name, k + 1, acc + [t]) } }
+}
+
+// --- statements ------------------------------------------------------------------------------
+//
+// A block is read from the statement that holds it: `which` is 0 for the block of an `if`, 1 for
+// its else, 2 for the body of a `while`, 3 + k for the case k of a `match` statement. The body of
+// a function is the block of an `if` made for it.
+
+struct RB {
+  ts: seq<typed.TStmt>,
+  st: St,
+}
+
+// What the statements of a function need to know about it.
+struct FnInfo {
+  name: string,
+  is_lemma: bool,
+  ret: typed.Ty,
+}
+
+fn block_len(s: tree.Stmt, which: nat) -> nat {
+  match s.kind {
+    SIf(_, t, _, e) => if which == 0 { len(t) } else if which == 1 { len(e) } else { 0 },
+    SWhile(_, _, _, b) => if which == 2 { len(b) } else { 0 },
+    SMatch(_, arms) => if which >= 3 && which - 3 < len(arms) { len(arms[which - 3].body) } else { 0 },
+    _ => 0,
+  }
+}
+
+fn check_block(env: Env, st: St, f: FnInfo, s: tree.Stmt, which: nat, tail: bool, k: nat, acc: seq<typed.TStmt>) -> RB
+  requires k <= block_len(s, which)
+  decreases s, 2, block_len(s, which) - k
+{
+  if k == block_len(s, which) { RB(acc, st) }
+  else {
+    match stmt_in(env, st, f, s, which, k, tail && k + 1 == block_len(s, which)) {
+      RB(ts, st2) => check_block(env, st2, f, s, which, tail, k + 1, acc + ts),
+    }
+  }
+}
+
+// The statement k of a block.
+fn stmt_in(env: Env, st: St, f: FnInfo, s: tree.Stmt, which: nat, k: nat, last: bool) -> RB
+  decreases s, 1
+{
+  match s.kind {
+    SIf(_, t, _, e) =>
+      if which == 0 && k < len(t) { check_stmt(env, st, f, t[k], last) }
+      else if which == 1 && k < len(e) { check_stmt(env, st, f, e[k], last) }
+      else { RB([], st) },
+    SWhile(_, _, _, b) => if k < len(b) { check_stmt(env, st, f, b[k], last) } else { RB([], st) },
+    SMatch(_, arms) =>
+      if which >= 3 && which - 3 < len(arms) && k < len(arms[which - 3].body) { check_stmt(env, st, f, arms[which - 3].body[k], last) }
+      else { RB([], st) },
+    _ => RB([], st),
+  }
+}
+
+// A block in a scope of its own.
+fn scoped_block(env: Env, st: St, f: FnInfo, s: tree.Stmt, which: nat, tail: bool) -> RB
+  decreases s, 3
+{
+  match check_block(env, push(st), f, s, which, tail, 0, []) { RB(ts, st2) => RB(ts, restore(st2, st)) }
+}
+
+fn one(s: tree.Stmt, k: typed.TStmtKind) -> seq<typed.TStmt> {
+  [typed.TStmt(k, s.start, s.stop)]
+}
+
+fn true_at(start: nat, stop: nat) -> typed.TExpr {
+  typed.TExpr(typed.KBool(true), typed.TBool, start, stop)
+}
+
+fn check_stmt(env: Env, st: St, f: FnInfo, s: tree.Stmt, last: bool) -> RB
+  decreases s
+{
+  match s.kind {
+    SLet(m, name, t, v) => check_let(env, st, f, s),
+    SAssign(name, v) => check_assign(env, st, f, s),
+    SIf(c, _, _, _) =>
+      match check_expr(env, st, code_ctx(f.name), c, option.None) {
+        R(tc, st1) =>
+          match scoped_block(env, expect_bool(st1, tc, code_ctx(f.name), "the condition of 'if'"), f, s, 0, last) {
+            RB(tt, st2) => match scoped_block(env, st2, f, s, 1, last) { RB(te, st3) => RB(one(s, typed.TIf(tc, tt, te)), st3) },
+          },
+      },
+    SWhile(_, _, _, _) => check_while(env, st, f, s),
+    SAssert(e) => match check_spec(env, st, e, f.name, option.None, "an assertion") { R(t, st2) => RB(one(s, typed.TAssert(t)), st2) },
+    SReturn(e) =>
+      if f.is_lemma { lemma_returns(st, f, s) }
+      else { match returned(env, st, f, e) { R(t, st2) => RB(one(s, typed.TReturn(t)), st2) } },
+    SFinal(e) =>
+      if f.is_lemma { lemma_returns(st, f, s) }
+      else {
+        match returned(env, (if last { st } else { err(st, s.start, s.stop, f.name, "a value can only end the function body (or the branches of its last 'if'); use 'return' here") }), f, e) {
+          R(t, st2) => RB(one(s, typed.TReturn(t)), st2),
+        }
+      },
+    SUse(name, args) => check_use(env, st, f, s),
+    SMatch(_, _) => check_match_stmt(env, st, f, s, last),
+  }
+}
+
+fn lemma_returns(st: St, f: FnInfo, s: tree.Stmt) -> RB {
+  RB(one(s, typed.TAssert(true_at(s.start, s.stop))),
+     err(st, s.start, s.stop, f.name, "a lemma returns nothing: its body is proof steps (asserts, lemma calls, 'if' to split cases), and what it proves goes in its 'ensures'"))
+}
+
+fn returned(env: Env, st: St, f: FnInfo, e: tree.Expr) -> R {
+  match check_expr(env, st, code_ctx(f.name), e, option.Some(f.ret)) { R(t, st2) => coerce(st2, t, f.ret, f.name, "the returned value") }
+}
+
+fn check_let(env: Env, st: St, f: FnInfo, s: tree.Stmt) -> RB {
+  match s.kind {
+    SLet(m, name, t, v) =>
+      match t {
+        Some(tt) =>
+          match env_ty(env, with_key(st, s.start, s.stop), tt) {
+            RT(dt, st1) =>
+              match check_expr(env, st1, code_ctx(f.name), v, option.Some(dt)) {
+                R(tv0, st2) =>
+                  match coerce(st2, tv0, dt, f.name, "the value of '" + name + "'") {
+                    R(tv, st3) => RB(one(s, typed.TLet(m, name, dt, tv)), declare(st3, name, Binding(dt, m, "local"), s.start, s.stop, f.name)),
+                  },
+              },
+          },
+        None =>
+          match check_expr(env, st, code_ctx(f.name), v, option.None) {
+            R(tv, st2) =>
+              RB(one(s, typed.TLet(m, name, if tv.ty == typed.TNat { typed.TInt } else { tv.ty }, tv)),
+                 declare(st2, name, Binding(if tv.ty == typed.TNat { typed.TInt } else { tv.ty }, m, "local"), s.start, s.stop, f.name)),
+          },
+      },
+    _ => RB([], st),
+  }
+}
+
+fn check_assign(env: Env, st: St, f: FnInfo, s: tree.Stmt) -> RB {
+  match s.kind {
+    SAssign(name, v) =>
+      match find(st, name) {
+        Some(b) =>
+          if b.mutable {
+            match check_expr(env, st, code_ctx(f.name), v, option.Some(b.ty)) {
+              R(tv0, st2) => match coerce(st2, tv0, b.ty, f.name, "the assigned value") { R(tv, st3) => RB(one(s, typed.TAssign(name, tv)), st3) },
+            }
+          }
+          else {
+            match check_expr(env, err(st, s.start, s.stop, f.name, "'" + name + "' is a " + b.what + " and cannot be assigned"
+                                      + (if b.what == "local" { "; declare it with 'let mut' to change it" } else { "" })),
+                             code_ctx(f.name), v, option.None) {
+              R(tv, st2) => RB(one(s, typed.TAssign(name, tv)), st2),
+            }
+          },
+        None =>
+          match check_expr(env, err(st, s.start, s.stop, f.name, "unknown variable '" + name + "'"), code_ctx(f.name), v, option.None) {
+            R(tv, st2) => RB(one(s, typed.TAssign(name, tv)), st2),
+          },
+      },
+    _ => RB([], st),
+  }
+}
+
+struct RI {
+  invs: seq<typed.TExpr>,
+  st: St,
+}
+
+fn check_invs(env: Env, st: St, f: FnInfo, invs: seq<tree.Expr>, k: nat, acc: seq<typed.TExpr>) -> RI
+  requires k <= len(invs)
+  decreases len(invs) - k
+{
+  if k == len(invs) { RI(acc, st) }
+  else { match check_spec(env, st, invs[k], f.name, option.None, "an invariant") { R(t, st2) => check_invs(env, st2, f, invs, k + 1, acc + [t]) } }
+}
+
+fn check_while(env: Env, st: St, f: FnInfo, s: tree.Stmt) -> RB
+  decreases s, 4
+{
+  match s.kind {
+    SWhile(c, invs, dec, _) =>
+      match check_expr(env, st, code_ctx(f.name), c, option.None) {
+        R(tc, st1) =>
+          match check_invs(env, expect_bool(st1, tc, code_ctx(f.name), "the condition of 'while'"), f, invs, 0, []) {
+            RI(tinvs, st2) =>
+              match loop_measure(env, st2, f, s, dec) {
+                R(tdec, st3) => match scoped_block(env, st3, f, s, 2, false) { RB(tb, st4) => RB(one(s, typed.TWhile(tc, tinvs, tdec, tb)), st4) },
+              },
+          },
+      },
+    _ => RB([], st),
+  }
+}
+
+fn loop_measure(env: Env, st: St, f: FnInfo, s: tree.Stmt, dec: option.Option<tree.Expr>) -> R {
+  match dec {
+    Some(d) => check_measure(env, st, d, f.name, true),
+    None =>
+      R(typed.TExpr(typed.KInt(0), typed.TInt, s.start, s.stop),
+        err(st, s.start, s.stop, f.name, "a loop needs a 'decreases' clause: an int that gets smaller at each iteration and stays >= 0 (for example 'decreases hi - lo')")),
+  }
+}
+
+fn bump_lemmas(st: St) -> St {
+  St(st.errs, st.key_start, st.key_stop, st.scopes, st.temps, st.lemmas + 1, st.g)
+}
+
+// `name(args);`: a lemma call, a proof step.
+fn check_use(env: Env, st: St, f: FnInfo, s: tree.Stmt) -> RB {
+  match s.kind {
+    SUse(name, args) =>
+      if !(name in env.fns) {
+        RB(one(s, typed.TAssert(true_at(s.start, s.stop))), err(st, s.start, s.stop, f.name, unknown_function(name)))
+      }
+      else if !env.fns[name].is_lemma {
+        RB(one(s, typed.TAssert(true_at(s.start, s.stop))),
+           err(st, s.start, s.stop, f.name, "this call has no effect (Quod functions are pure); 'return' it or bind it with 'let' (only a lemma is called on its own)"))
+      }
+      else if len(env.fns[name].params) != len(args) {
+        RB(one(s, typed.TAssert(true_at(s.start, s.stop))),
+           err(st, s.start, s.stop, f.name, "'" + name + "' takes " + strings.int_to_string(len(env.fns[name].params)) + " argument(s), " + strings.int_to_string(len(args)) + " given"))
+      }
+      else {
+        match args_from(env, st, code_ctx(f.name), tree.Expr(tree.ECall(name, args), s.start, s.stop), env.fns[name], 0, []) {
+          RL(targs, st2) =>
+            RB(one(s, typed.TLet(false, "lemma." + strings.int_to_string(st2.lemmas + 1), typed.TBool, typed.TExpr(typed.KCall(name, targs), typed.TBool, s.start, s.stop))),
+               bump_lemmas(st2)),
+        }
+      },
+    _ => RB([], st),
+  }
+}
+
+// --- the match statement ---------------------------------------------------------------------
+//
+// A chain of `if`s that test the case, each case starting with a `let` for each field it names:
+// the prover, the evaluator and the generated code see nothing new. The value matched is
+// computed once, in a local of its own if it is not a variable.
+
+// A case of the chain: the case it tests (none for `_`) and its block.
+struct Piece {
+  has_case: bool,
+  case: nat,
+  body: seq<typed.TStmt>,
+}
+
+struct RP {
+  pieces: seq<Piece>,
+  seen: map<nat, bool>,
+  has_others: bool,
+  st: St,
+}
+
+fn bump_temps(st: St) -> St {
+  St(st.errs, st.key_start, st.key_stop, st.scopes, st.temps + 1, st.lemmas, st.g)
+}
+
+fn is_var(e: typed.TExpr) -> bool {
+  match e.kind { KVar(_) => true, _ => false }
+}
+
+fn check_match_stmt(env: Env, st: St, f: FnInfo, s: tree.Stmt, last: bool) -> RB
+  decreases s, 6
+{
+  match s.kind {
+    SMatch(scr, _) =>
+      match check_expr(env, st, code_ctx(f.name), scr, option.None) {
+        R(ts, st1) =>
+          match ts.ty {
+            TData(_) =>
+              if is_var(ts) { match_chain(refresh(env, st1), st1, f, s, last, ts, []) }
+              else {
+                match_chain(refresh(env, st1), bump_temps(st1), f, s, last,
+                            typed.TExpr(typed.KVar("match__" + strings.int_to_string(st1.temps + 1)), ts.ty, ts.start, ts.stop),
+                            one(s, typed.TLet(false, "match__" + strings.int_to_string(st1.temps + 1), ts.ty, ts)))
+              },
+            TError => RB([], st1),
+            _ => RB([], err(st1, scr.start, scr.stop, f.name, "'match' needs an enum, this is " + ty_text(ts.ty))),
+          },
+      },
+    _ => RB([], st),
+  }
+}
+
+fn sarm_total(s: tree.Stmt) -> nat {
+  match s.kind { SMatch(_, arms) => len(arms), _ => 0 }
+}
+
+fn match_chain(env: Env, st: St, f: FnInfo, s: tree.Stmt, last: bool, subject: typed.TExpr, prefix: seq<typed.TStmt>) -> RB
+  decreases s, 6, 0
+{
+  match sarms_walk(env, RP([], map_of([]), false, st), f, s, last, subject, 0) {
+    RP(pieces, seen, has_others, st2) =>
+      RB(if len(pieces) == 1 { prefix + one(s, typed.TIf(true_at(s.start, s.stop), pieces[0].body, [])) }
+         else { prefix + chain(env, s, subject, pieces, 0) },
+         if !has_others && missing_in(data_cases(env, subject.ty), seen, 0) != ""
+         { err(st2, s.start, s.stop, f.name, "this 'match' forgets the case(s) " + missing_in(data_cases(env, subject.ty), seen, 0)) }
+         else { st2 }),
+  }
+}
+
+fn missing_in(cases: seq<typed.DCase>, seen: map<nat, bool>, k: nat) -> string
+  decreases len(cases) - k
+{
+  if k >= len(cases) { "" }
+  else if k in seen { missing_in(cases, seen, k + 1) }
+  else { listed("'" + cases[k].name + "'", missing_in(cases, seen, k + 1)) }
+}
+
+// The last case needs no test: every other one was tested before it.
+fn chain(env: Env, s: tree.Stmt, subject: typed.TExpr, pieces: seq<Piece>, k: nat) -> seq<typed.TStmt>
+  decreases len(pieces) - k
+{
+  if k >= len(pieces) { [] }
+  else if k + 1 == len(pieces) || !pieces[k].has_case { pieces[k].body }
+  else { one(s, typed.TIf(is_case(env, s, subject, pieces[k].case), pieces[k].body, chain(env, s, subject, pieces, k + 1))) }
+}
+
+fn case_tests(cases: seq<typed.DCase>, k: nat, j: nat, s: tree.Stmt) -> seq<typed.TArm>
+  decreases len(cases) - j
+{
+  if j >= len(cases) { [] }
+  else { [typed.TArm(j, underscores(len(cases[j].fields)), typed.TExpr(typed.KBool(j == k), typed.TBool, s.start, s.stop))] + case_tests(cases, k, j + 1, s) }
+}
+
+fn is_case(env: Env, s: tree.Stmt, subject: typed.TExpr, k: nat) -> typed.TExpr {
+  typed.TExpr(typed.KMatch(subject, case_tests(data_cases(env, subject.ty), k, 0, s)), typed.TBool, s.start, s.stop)
+}
+
+fn sarms_walk(env: Env, rp: RP, f: FnInfo, s: tree.Stmt, last: bool, subject: typed.TExpr, i: nat) -> RP
+  requires i <= sarm_total(s)
+  decreases s, 5, sarm_total(s) - i
+{
+  if i == sarm_total(s) { rp }
+  else { sarms_walk(env, sarm_one(env, rp, f, s, last, subject, i), f, s, last, subject, i + 1) }
+}
+
+fn with_rp_st(rp: RP, st: St) -> RP {
+  RP(rp.pieces, rp.seen, rp.has_others, st)
+}
+
+fn sarm_one(env: Env, rp: RP, f: FnInfo, s: tree.Stmt, last: bool, subject: typed.TExpr, i: nat) -> RP
+  decreases s, 4
+{
+  match s.kind {
+    SMatch(_, arms) =>
+      if i >= len(arms) { rp }
+      else if arms[i].case == "_" {
+        match scoped_block(env, if rp.has_others { err(rp.st, arms[i].start, arms[i].stop, f.name, "'_' can appear once in a 'match'") } else { rp.st }, f, s, 3 + i, last) {
+          RB(body, st2) => RP(rp.pieces + [Piece(false, 0, body)], rp.seen, true, st2),
+        }
+      }
+      else {
+        sarm_case(env, with_rp_st(rp, if rp.has_others { err(rp.st, arms[i].start, arms[i].stop, f.name, "'_' comes last: it covers every case not named before it") } else { rp.st }),
+                  f, s, last, subject, i, case_index(data_cases(env, subject.ty), arms[i].case, 0))
+      },
+    _ => rp,
+  }
+}
+
+fn sarm_case(env: Env, rp: RP, f: FnInfo, s: tree.Stmt, last: bool, subject: typed.TExpr, i: nat, k: nat) -> RP
+  decreases s, 3, 1
+{
+  match s.kind {
+    SMatch(_, arms) =>
+      if i >= len(arms) { rp }
+      else if k >= len(data_cases(env, subject.ty)) {
+        with_rp_st(rp, err(rp.st, arms[i].start, arms[i].stop, f.name, "'" + data_name(subject.ty) + "' has no case '" + arms[i].case + "'"))
+      }
+      else if k in rp.seen { with_rp_st(rp, err(rp.st, arms[i].start, arms[i].stop, f.name, "the case '" + arms[i].case + "' appears twice in this 'match'")) }
+      else if len(arms[i].binders) != len(data_cases(env, subject.ty)[k].fields) {
+        RP(rp.pieces, put(rp.seen, k, true), rp.has_others,
+           err(rp.st, arms[i].start, arms[i].stop, f.name, "the case '" + arms[i].case + "' has " + strings.int_to_string(len(data_cases(env, subject.ty)[k].fields))
+               + " field(s), " + strings.int_to_string(len(arms[i].binders)) + " named"))
+      }
+      else {
+        match binder_lets(push(rp.st), f, s, subject, k, arms[i].binders, data_cases(env, subject.ty)[k].fields, 0, []) {
+          RB(lets, st1) =>
+            match check_block(env, st1, f, s, 3 + i, last, 0, []) {
+              RB(body, st2) => RP(rp.pieces + [Piece(true, k, lets + body)], put(rp.seen, k, true), rp.has_others, restore(st2, rp.st)),
+            },
+        }
+      },
+    _ => rp,
+  }
+}
+
+fn binder_lets(st: St, f: FnInfo, s: tree.Stmt, subject: typed.TExpr, k: nat, names: seq<string>, fs: seq<typed.DField>, j: nat, acc: seq<typed.TStmt>) -> RB
+  requires j <= len(names)
+  decreases len(names) - j
+{
+  if j == len(names) { RB(acc, st) }
+  else if names[j] == "_" || j >= len(fs) { binder_lets(st, f, s, subject, k, names, fs, j + 1, acc) }
+  else {
+    binder_lets(declare(st, names[j], Binding(fs[j].ty, false, "pattern variable"), s.start, s.stop, f.name), f, s, subject, k, names, fs, j + 1,
+                acc + one(s, typed.TLet(false, names[j], fs[j].ty, typed.TExpr(typed.KField(subject, k, j), fs[j].ty, s.start, s.stop))))
+  }
+}
+
+// --- functions -------------------------------------------------------------------------------
+
+fn returns_stmt(s: typed.TStmt) -> bool
+  decreases s
+{
+  match s.kind {
+    TReturn(_) => true,
+    // a `match` statement of a single case is `if true { ... }`
+    TIf(c, t, e) => if c.kind == typed.KBool(true) { returns_in(s, 0, 0) } else { returns_in(s, 0, 0) && returns_in(s, 1, 0) },
+    _ => false,
+  }
+}
+
+fn tblock_len(s: typed.TStmt, which: nat) -> nat {
+  match s.kind { TIf(_, t, e) => if which == 0 { len(t) } else { len(e) }, _ => 0 }
+}
+
+// Does some statement of this block return on every path?
+fn returns_in(s: typed.TStmt, which: nat, k: nat) -> bool
+  requires k <= tblock_len(s, which)
+  decreases s, tblock_len(s, which) - k
+{
+  match s.kind {
+    TIf(_, t, e) =>
+      if which == 0 { k < len(t) && (returns_stmt(t[k]) || returns_in(s, which, k + 1)) }
+      else { k < len(e) && (returns_stmt(e[k]) || returns_in(s, which, k + 1)) },
+    _ => false,
+  }
+}
+
+fn always_returns(ts: seq<typed.TStmt>) -> bool {
+  returns_in(typed.TStmt(typed.TIf(true_at(0, 0), ts, []), 0, 0), 0, 0)
+}
+
+struct RPs {
+  ps: seq<typed.TParam>,
+  st: St,
+}
+
+fn check_params(env: Env, st: St, f: tree.FnDecl, k: nat, acc: seq<typed.TParam>) -> RPs
+  requires k <= len(f.params)
+  decreases len(f.params) - k
+{
+  if k == len(f.params) { RPs(acc, st) }
+  else {
+    match env_ty(env, with_key(st, f.params[k].start, f.params[k].stop), f.params[k].ty) {
+      RT(t, st1) =>
+        check_params(env, declare(st1, f.params[k].name, Binding(t, false, "parameter"), f.params[k].start, f.params[k].stop, f.name), f,
+                     k + 1, acc + [typed.TParam(f.params[k].name, t, f.params[k].start, f.params[k].stop)]),
+    }
+  }
+}
+
+fn check_specs(env: Env, st: St, es: seq<tree.Expr>, fn_name: string, result_ty: option.Option<typed.Ty>, what: string, k: nat, acc: seq<typed.TExpr>) -> RL
+  requires k <= len(es)
+  decreases len(es) - k
+{
+  if k == len(es) { RL(acc, st) }
+  else { match check_spec(env, st, es[k], fn_name, result_ty, what) { R(t, st2) => check_specs(env, st2, es, fn_name, result_ty, what, k + 1, acc + [t]) } }
+}
+
+struct RF {
+  f: typed.TFn,
+  st: St,
+}
+
+fn result_of(f: tree.FnDecl, ret: typed.Ty) -> option.Option<typed.Ty> {
+  if f.is_lemma { option.None } else { option.Some(ret) }
+}
+
+fn with_lemmas(st: St, n: nat) -> St {
+  St(st.errs, st.key_start, st.key_stop, st.scopes, st.temps, n, st.g)
+}
+
+// The signature, then the contract, then the body.
+fn check_fn(env: Env, st: St, f: tree.FnDecl, cycle: seq<string>) -> RF {
+  match env_ty(env, with_key(st, f.start, f.stop), f.ret) {
+    RT(ret, st1) =>
+      match check_params(env, push(with_lemmas(st1, 0)), f, 0, []) {
+        RPs(ps, st2) =>
+          match check_specs(env, st2, f.pre, f.name, option.None, "a 'requires' clause", 0, []) {
+            RL(pre, st3) =>
+              match check_specs(env, st3, f.post, f.name, result_of(f, ret), "an 'ensures' clause", 0, []) {
+                RL(post, st4) =>
+                  match check_specs(env, st4, f.props, f.name, result_of(f, ret), "a 'property' clause", 0, []) {
+                    RL(props, st5) => fn_loose(env, property_rule(st5, f), f, ret, ps, pre, post, props, cycle, st),
+                  },
+              },
+          },
+      },
+  }
+}
+
+// A property is a fact about a definition: a function with statements, or a lemma, has none.
+fn property_rule(st: St, f: tree.FnDecl) -> St {
+  if len(f.props) == 0 || (is_expr_body(f) && !f.is_lemma) { st }
+  else {
+    err(st, f.start, f.stop, f.name,
+        "'property' states a fact about the definition of an expression function, which callers know with it; "
+        + (if f.is_lemma { "a lemma states what it proves with 'ensures'" } else { "a function with statements is known by its contract only: write it as an 'ensures'" }))
+  }
+}
+
+struct RLo {
+  relax: option.Option<typed.TLoose>,
+  st: St,
+}
+
+fn check_loose(env: Env, st: St, f: tree.FnDecl, ret: typed.Ty) -> RLo {
+  match f.relax {
+    None => RLo(option.None, st),
+    Some(l) =>
+      match check_spec(env,
+                       declare(declare(push(st), l.left, Binding(ret, false, "result name"), f.start, f.stop, f.name), l.right, Binding(ret, false, "result name"), f.start, f.stop, f.name),
+                       l.relation, f.name, option.None, "a 'loose' relation") {
+        R(rel, st2) => RLo(option.Some(typed.TLoose(l.left, l.right, rel)), restore(st2, st)),
+      },
+  }
+}
+
+struct RM {
+  measure: option.Option<typed.TExpr>,
+  st: St,
+}
+
+fn fn_measure(env: Env, st: St, f: tree.FnDecl) -> RM {
+  match f.measure {
+    None => RM(option.None, st),
+    Some(d) => match check_measure(env, st, d, f.name, false) { R(t, st2) => RM(option.Some(t), st2) },
+  }
+}
+
+fn fn_loose(env: Env, st: St, f: tree.FnDecl, ret: typed.Ty, ps: seq<typed.TParam>, pre: seq<typed.TExpr>, post: seq<typed.TExpr>, props: seq<typed.TExpr>,
+            cycle: seq<string>, outer: St) -> RF {
+  match check_loose(env, st, f, ret) {
+    RLo(relax, st1) =>
+      match fn_measure(env,
+                       if option.is_some(f.relax) && len(f.post) == 0 { err(st1, f.start, f.stop, f.name, "'loose' declares which results may differ, but there is no 'ensures' clause to relax") } else { st1 },
+                       f) {
+        RM(measure, st2) =>
+          fn_body(env,
+                  if len(cycle) > 0 && !option.is_some(f.measure)
+                  { err(st2, f.start, f.stop, f.name, "'" + f.name + "' is recursive, so it needs a 'decreases' clause: an int that gets smaller at each recursive call and stays >= 0") }
+                  else { st2 },
+                  f, ret, ps, pre, post, props, relax, measure, cycle, outer),
+      },
+  }
+}
+
+fn fn_body(env: Env, st: St, f: tree.FnDecl, ret: typed.Ty, ps: seq<typed.TParam>, pre: seq<typed.TExpr>, post: seq<typed.TExpr>, props: seq<typed.TExpr>,
+           relax: option.Option<typed.TLoose>, measure: option.Option<typed.TExpr>, cycle: seq<string>, outer: St) -> RF {
+  match f.body {
+    ExprBody(e) =>
+      match check_expr(env, st, code_ctx(f.name), e, option.Some(ret)) {
+        R(t0, st1) =>
+          match coerce(st1, t0, ret, f.name, "the body") {
+            R(t, st2) => RF(typed.TFn(f.name, ps, ret, pre, post, props, relax, measure, typed.TExprBody(t), true, cycle, f.is_lemma, f.run_by, f.is_private, f.start, f.stop),
+                            restore(st2, outer)),
+          },
+      },
+    StmtBody(items) =>
+      match check_block(env, st, FnInfo(f.name, f.is_lemma, ret),
+                        tree.Stmt(tree.SIf(tree.Expr(tree.EBool(true), 0, 0), items, false, []), f.start, f.stop), 0, !f.is_lemma, 0, []) {
+        RB(ts, st1) =>
+          RF(typed.TFn(f.name, ps, ret, pre, post, props, relax, measure,
+                       typed.TStmtBody(if f.is_lemma { ts + [typed.TStmt(typed.TReturn(true_at(f.start, f.stop)), f.start, f.stop)] } else { ts }),
+                       false, cycle, f.is_lemma, f.run_by, f.is_private, f.start, f.stop),
+             restore(if !f.is_lemma && !always_returns(ts)
+                     { err(st1, f.start, f.stop, f.name, "not every path returns a value: end the body with 'return' (a loop alone does not count, it may run zero times)") }
+                     else { st1 }, outer)),
+      },
+  }
+}
+
+// --- the calls between functions ------------------------------------------------------------
+
+fn calls_expr(e: tree.Expr) -> set<string>
+  decreases e
+{
+  match e.kind {
+    ECall(n, _) => add(calls_items(e, 0), n),
+    ESeq(_) => calls_items(e, 0),
+    ETuple(_) => calls_items(e, 0),
+    EIndex(a, b) => union(calls_expr(a), calls_expr(b)),
+    ESlice(a, lo, hi) => union(calls_expr(a), union(match lo { Some(x) => calls_expr(x), None => set_of([]) }, match hi { Some(x) => calls_expr(x), None => set_of([]) })),
+    EProj(a, _) => calls_expr(a),
+    EUnary(_, a) => calls_expr(a),
+    EField(a, _) => calls_expr(a),
+    EBinary(_, a, b) => union(calls_expr(a), calls_expr(b)),
+    EIf(a, b, c) => union(calls_expr(a), union(calls_expr(b), calls_expr(c))),
+    EQuant(_, _, a, b, c) => union(calls_expr(a), union(calls_expr(b), calls_expr(c))),
+    EMember(a, b) => union(calls_expr(a), calls_expr(b)),
+    EQuantIn(_, _, a, b) => union(calls_expr(a), calls_expr(b)),
+    EMatch(a, _) => union(calls_expr(a), calls_arms(e, 0)),
+    _ => set_of([]),
+  }
+}
+
+fn calls_items(e: tree.Expr, k: nat) -> set<string>
+  decreases e, sub_count(e) - k
+{
+  match e.kind {
+    ECall(_, xs) => if k >= len(xs) { set_of([]) } else { union(calls_expr(xs[k]), calls_items(e, k + 1)) },
+    ESeq(xs) => if k >= len(xs) { set_of([]) } else { union(calls_expr(xs[k]), calls_items(e, k + 1)) },
+    ETuple(xs) => if k >= len(xs) { set_of([]) } else { union(calls_expr(xs[k]), calls_items(e, k + 1)) },
+    _ => set_of([]),
+  }
+}
+
+fn calls_arms(e: tree.Expr, k: nat) -> set<string>
+  decreases e, sub_count(e) - k
+{
+  match e.kind {
+    EMatch(_, arms) => if k >= len(arms) { set_of([]) } else { union(calls_expr(arms[k].body), calls_arms(e, k + 1)) },
+    _ => set_of([]),
+  }
+}
+
+fn calls_exprs(es: seq<tree.Expr>, k: nat) -> set<string>
+  decreases len(es) - k
+{
+  if k >= len(es) { set_of([]) } else { union(calls_expr(es[k]), calls_exprs(es, k + 1)) }
+}
+
+fn calls_stmt(s: tree.Stmt) -> set<string>
+  decreases s
+{
+  match s.kind {
+    SLet(_, _, _, v) => calls_expr(v),
+    SAssign(_, v) => calls_expr(v),
+    SAssert(v) => calls_expr(v),
+    SReturn(v) => calls_expr(v),
+    SFinal(v) => calls_expr(v),
+    SUse(n, args) => add(calls_exprs(args, 0), n),
+    SIf(c, _, _, _) => union(calls_expr(c), union(calls_block(s, 0, 0), calls_block(s, 1, 0))),
+    SWhile(c, invs, d, _) => union(calls_expr(c), union(calls_exprs(invs, 0), union(match d { Some(x) => calls_expr(x), None => set_of([]) }, calls_block(s, 2, 0)))),
+    SMatch(x, arms) => union(calls_expr(x), calls_sarms(s, 0)),
+  }
+}
+
+fn calls_block(s: tree.Stmt, which: nat, k: nat) -> set<string>
+  decreases s, 1, block_len(s, which) - k
+{
+  if k >= block_len(s, which) { set_of([]) }
+  else {
+    match s.kind {
+      SIf(_, t, _, e) =>
+        if which == 0 && k < len(t) { union(calls_stmt(t[k]), calls_block(s, which, k + 1)) }
+        else if which == 1 && k < len(e) { union(calls_stmt(e[k]), calls_block(s, which, k + 1)) }
+        else { set_of([]) },
+      SWhile(_, _, _, b) => if k < len(b) { union(calls_stmt(b[k]), calls_block(s, which, k + 1)) } else { set_of([]) },
+      SMatch(_, arms) =>
+        if which >= 3 && which - 3 < len(arms) && k < len(arms[which - 3].body) { union(calls_stmt(arms[which - 3].body[k]), calls_block(s, which, k + 1)) }
+        else { set_of([]) },
+      _ => set_of([]),
+    }
+  }
+}
+
+fn calls_sarms(s: tree.Stmt, k: nat) -> set<string>
+  decreases s, 2, sarm_total(s) - k
+{
+  if k >= sarm_total(s) { set_of([]) } else { union(calls_block(s, 3 + k, 0), calls_sarms(s, k + 1)) }
+}
+
+fn calls_fn(f: tree.FnDecl) -> set<string> {
+  match f.body {
+    ExprBody(e) => calls_expr(e),
+    StmtBody(items) => calls_stmt(tree.Stmt(tree.SIf(tree.Expr(tree.EBool(true), 0, 0), items, false, []), 0, 0)),
+  }
+}
+
+// The functions each function reaches by one call or more: the direct calls, then what those
+// reach, until nothing changes (at most one round per function).
+fn reach_round(graph: map<string, set<string>>, names: seq<string>, k: nat, acc: map<string, set<string>>) -> map<string, set<string>>
+  decreases len(names) - k
+{
+  if k >= len(names) { acc }
+  else if !(names[k] in graph) { reach_round(graph, names, k + 1, acc) }
+  else { reach_round(graph, names, k + 1, put(acc, names[k], union(graph[names[k]], reach_of(graph, sorted(graph[names[k]]), 0)))) }
+}
+
+fn reach_of(graph: map<string, set<string>>, ns: seq<string>, k: nat) -> set<string>
+  decreases len(ns) - k
+{
+  if k >= len(ns) { set_of([]) }
+  else if ns[k] in graph { union(graph[ns[k]], reach_of(graph, ns, k + 1)) }
+  else { reach_of(graph, ns, k + 1) }
+}
+
+fn reach_all(graph: map<string, set<string>>, names: seq<string>, fuel: nat) -> map<string, set<string>>
+  decreases fuel
+{
+  if fuel == 0 || reach_round(graph, names, 0, graph) == graph { graph }
+  else { reach_all(reach_round(graph, names, 0, graph), names, fuel - 1) }
+}
+
+fn direct_calls(fs: seq<tree.FnDecl>, names: set<string>, k: nat, acc: map<string, set<string>>) -> map<string, set<string>>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else { direct_calls(fs, names, k + 1, put(acc, fs[k].name, inter(calls_fn(fs[k]), names))) }
+}
+
+fn fn_names(fs: seq<tree.FnDecl>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k].name] + fn_names(fs, k + 1) }
+}
+
+// The functions of the cycle of f, if f calls itself, directly or not.
+fn cycle_of(reach: map<string, set<string>>, names: seq<string>, f: string, k: nat) -> seq<string>
+  decreases len(names) - k
+{
+  if !(f in reach) || !(f in reach[f]) || k >= len(names) { [] }
+  else if names[k] in reach && names[k] in reach[f] && f in reach[names[k]] { [names[k]] + cycle_of(reach, names, f, k + 1) }
+  else { cycle_of(reach, names, f, k + 1) }
+}
+
+// --- types that end -------------------------------------------------------------------------
+
+// A value of the type can be built without itself: a data type is finite once one of its cases
+// holds only finite types. A sequence, a map or a set may be empty, so they count as finite.
+fn ends(t: typed.Ty, finite: set<string>) -> bool
+  decreases t
+{
+  match t {
+    TData(n) => n in finite,
+    TTuple(ts) => ends_all(t, finite, 0),
+    _ => true,
+  }
+}
+
+fn ends_all(t: typed.Ty, finite: set<string>, k: nat) -> bool
+  decreases t, arity(t) - k
+{
+  match t {
+    TTuple(ts) => k >= len(ts) || (ends(ts[k], finite) && ends_all(t, finite, k + 1)),
+    _ => true,
+  }
+}
+
+fn fields_end(fs: seq<typed.DField>, finite: set<string>, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k >= len(fs) || (ends(fs[k].ty, finite) && fields_end(fs, finite, k + 1))
+}
+
+fn some_case_ends(cs: seq<typed.DCase>, finite: set<string>, k: nat) -> bool
+  decreases len(cs) - k
+{
+  k < len(cs) && (fields_end(cs[k].fields, finite, 0) || some_case_ends(cs, finite, k + 1))
+}
+
+// One pass over the types in order, as the compiler's loop does.
+fn finite_pass(data: map<string, typed.Data>, order: seq<string>, k: nat, finite: set<string>) -> set<string>
+  decreases len(order) - k
+{
+  if k >= len(order) { finite }
+  else if !(order[k] in data) || order[k] in finite || !some_case_ends(data[order[k]].cases, finite, 0) { finite_pass(data, order, k + 1, finite) }
+  else { finite_pass(data, order, k + 1, add(finite, order[k])) }
+}
+
+// Each pass adds a type or ends: at most one pass per type.
+fn finite_types(data: map<string, typed.Data>, order: seq<string>, finite: set<string>, fuel: nat) -> set<string>
+  decreases fuel
+{
+  if fuel == 0 || finite_pass(data, order, 0, finite) == finite { finite }
+  else { finite_types(data, order, finite_pass(data, order, 0, finite), fuel - 1) }
+}
+
+fn decl_named(decls: seq<tree.TypeDecl>, name: string) -> option.Option<tree.TypeDecl> {
+  if decl_index(decls, name, 0) < len(decls) { option.Some(decls[decl_index(decls, name, 0)]) } else { option.None }
+}
+
+
+fn not_finite(st: St, decls: seq<tree.TypeDecl>, d: typed.Data) -> St {
+  match decl_named(decls, d.name) {
+    Some(x) => err(st, x.start, x.stop, "", infinite_text(d)),
+    None => err(st, 0, 0, "", infinite_text(d)),
+  }
+}
+
+fn infinite_text(d: typed.Data) -> string {
+  "the " + (if d.is_struct { "struct" } else { "enum" }) + " '" + d.origin + "' has no value that ends: "
+    + (if d.is_struct { "it holds itself in a field" } else { "each of its cases holds itself" })
+    + ". A type that holds itself needs a way out: a case without it (as 'Leaf' in 'enum Tree { Leaf, Node(Tree, int, Tree) }'), or a sequence of it, which can be empty"
+}
+
+fn check_finite(st: St, decls: seq<tree.TypeDecl>, data: map<string, typed.Data>, order: seq<string>) -> St {
+  report_infinite(st, decls, data, order, finite_types(data, order, set_of([]), len(order)), 0, set_of([]))
+}
+
+// Each generic once, whatever the number of its copies.
+fn report_infinite(st: St, decls: seq<tree.TypeDecl>, data: map<string, typed.Data>, order: seq<string>, finite: set<string>, k: nat, reported: set<string>) -> St
+  decreases len(order) - k
+{
+  if k >= len(order) { st }
+  else if order[k] in data && !(order[k] in finite) && !(data[order[k]].origin in reported) {
+    report_infinite(not_finite(st, decls, data[order[k]]), decls, data, order, finite, k + 1, add(reported, data[order[k]].origin))
+  }
+  else { report_infinite(st, decls, data, order, finite, k + 1, reported) }
+}
+
+// --- the program ----------------------------------------------------------------------------
+
+struct Dups {
+  errs: seq<typed.Diag>,
+  fns: map<string, tree.FnDecl>,
+}
+
+// A function defined twice, or named `len`: an error, and the first one is kept.
+fn fn_dups(fs: seq<tree.FnDecl>, k: nat, d: Dups) -> Dups
+  decreases len(fs) - k
+{
+  if k >= len(fs) { d }
+  else if fs[k].name in d.fns {
+    fn_dups(fs, k + 1, Dups(d.errs + [typed.Diag(fs[k].start, fs[k].stop, fs[k].name, "a function named '" + fs[k].name + "' is already defined")], d.fns))
+  }
+  else if fs[k].name == "len" {
+    fn_dups(fs, k + 1, Dups(d.errs + [typed.Diag(fs[k].start, fs[k].stop, fs[k].name, "'len' is a built-in function and cannot be redefined")], d.fns))
+  }
+  else { fn_dups(fs, k + 1, Dups(d.errs, put(d.fns, fs[k].name, fs[k]))) }
+}
+
+// The type and the case of each constructor; a later one replaces an earlier one of the same name.
+fn constructors(ts: seq<tree.TypeDecl>, k: nat, j: nat, acc: map<string, (string, nat)>) -> map<string, (string, nat)>
+  decreases len(ts) - k, case_count(ts, k) - j
+{
+  if k >= len(ts) { acc }
+  else if j >= len(ts[k].cases) { constructors(ts, k + 1, 0, acc) }
+  else { constructors(ts, k, j + 1, put(acc, ts[k].cases[j].name, (ts[k].name, j))) }
+}
+
+fn case_count(ts: seq<tree.TypeDecl>, k: nat) -> nat {
+  if k < len(ts) { len(ts[k].cases) } else { 0 }
+}
+
+// A name means one thing: two cases, or a case and a function, would need a qualifier.
+struct Names {
+  errs: seq<typed.Diag>,
+  // what each name already is
+  seen: map<string, string>,
+}
+
+fn case_names(ts: seq<tree.TypeDecl>, fns: map<string, tree.FnDecl>, k: nat, j: nat, acc: Names) -> Names
+  decreases len(ts) - k, case_count(ts, k) - j
+{
+  if k >= len(ts) { acc }
+  else if j >= len(ts[k].cases) { case_names(ts, fns, k + 1, 0, acc) }
+  else { case_names(ts, fns, k, j + 1, case_name_one(ts[k], ts[k].cases[j], fns, acc)) }
+}
+
+fn case_name_one(t: tree.TypeDecl, c: tree.Case, fns: map<string, tree.FnDecl>, acc: Names) -> Names {
+  Names(acc.errs
+          + (if c.name in acc.seen || c.name in fns {
+               [typed.Diag(t.start, t.stop, "", "'" + c.name + "' of this " + (if t.is_struct { "struct" } else { "enum" })
+                  + " is already the name of " + (if c.name in acc.seen { acc.seen[c.name] } else { "a function" }))]
+             } else { [] })
+          + (if has_twice(c.fields, 0) { [typed.Diag(t.start, t.stop, "", "'" + c.name + "' has two fields of the same name")] } else { [] }),
+        put(acc.seen, c.name, "a case or a struct"))
+}
+
+fn has_twice(fs: seq<tree.Field>, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && (named_after(fs, fs[k].name, k + 1) || has_twice(fs, k + 1))
+}
+
+fn named_after(fs: seq<tree.Field>, n: string, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && (fs[k].name == n || named_after(fs, n, k + 1))
+}
+
+// Every struct and enum that is not generic, in the order of the program.
+fn resolve_all(st: St, decls: seq<tree.TypeDecl>, k: nat) -> St
+  decreases len(decls) - k
+{
+  if k >= len(decls) { st }
+  else if len(decls[k].generics) > 0 { resolve_all(st, decls, k + 1) }
+  else { match rty(st, tree.TyNamed(decls[k].name, []), [], type_fuel(st)) { RT(_, st2) => resolve_all(st2, decls, k + 1) } }
+}
+
+struct RFs {
+  fns: seq<typed.TFn>,
+  st: St,
+}
+
+fn check_fns(env: Env, st: St, fs: seq<tree.FnDecl>, reach: map<string, set<string>>, names: seq<string>, k: nat, acc: seq<typed.TFn>) -> RFs
+  decreases len(fs) - k
+{
+  if k >= len(fs) { RFs(acc, st) }
+  else if len(fs[k].generics) > 0 { check_fns(env, st, fs, reach, names, k + 1, acc) }
+  else {
+    match check_fn(refresh(env, st), st, fs[k], cycle_of(reach, names, fs[k].name, 0)) {
+      RF(t, st2) => check_fns(env, st2, fs, reach, names, k + 1, acc + [t]),
+    }
+  }
+}
+
+struct Checked {
+  program: typed.TProgram,
+  errs: seq<typed.Diag>,
+}
+
+fn check_program(p: tree.Program) -> Checked {
+  match fn_dups(p.fns, 0, Dups([], map_of([]))) {
+    Dups(dup_errs, fns) =>
+      program_start(p, dup_errs, fns, resolve_all(St([], 0, 0, [], 0, 0, Glob(map_of([]), [], p.types, map_of([]), set_of([]), [])), p.types, 0)),
+  }
+}
+
+fn program_start(p: tree.Program, dup_errs: seq<typed.Diag>, fns: map<string, tree.FnDecl>, st: St) -> Checked {
+  program_rest(p, dup_errs, fns, Env(st.g.data, fns, constructors(p.types, 0, 0, map_of([]))), st)
+}
+
+fn program_rest(p: tree.Program, dup_errs: seq<typed.Diag>, fns: map<string, tree.FnDecl>, env: Env, st: St) -> Checked {
+  match check_fns(env, st, p.fns, reach_all(direct_calls(p.fns, keys(fns), 0, map_of([])), fn_names(p.fns, 0), len(p.fns)), fn_names(p.fns, 0), 0, []) {
+    RFs(tfns, st2) =>
+      match drain(env, st2, reach_all(direct_calls(p.fns, keys(fns), 0, map_of([])), fn_names(p.fns, 0), len(p.fns)), fn_names(p.fns, 0), 0, [], 10000) {
+        RFs(copies, st3) => program_end(p, dup_errs, fns, tfns + copies, st3),
+      },
+  }
+}
+
+fn program_end(p: tree.Program, dup_errs: seq<typed.Diag>, fns: map<string, tree.FnDecl>, all: seq<typed.TFn>, st: St) -> Checked {
+  Checked(typed.TProgram(data_in(st.g.data, st.g.order, 0), all),
+          case_names(p.types, fns, 0, 0, Names(dup_errs, map_of([]))).errs + run_by_errs(st.g.data, all, all, 0)
+            + check_finite(st, st.g.decls, st.g.data, st.g.order).errs)
+}
+
+fn data_in(data: map<string, typed.Data>, order: seq<string>, k: nat) -> seq<typed.Data>
+  decreases len(order) - k
+{
+  if k >= len(order) { [] }
+  else if order[k] in data { [data[order[k]]] + data_in(data, order, k + 1) }
+  else { data_in(data, order, k + 1) }
+}
+
+// --- run_by: the same parameters, and a contract that says it is the same function ---------
+
+fn run_by_errs(d: map<string, typed.Data>, all: seq<typed.TFn>, fs: seq<typed.TFn>, k: nat) -> seq<typed.Diag>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else {
+    match fs[k].run_by {
+      None => run_by_errs(d, all, fs, k + 1),
+      Some(name) => run_by_one(d, all, fs[k], name) + run_by_errs(d, all, fs, k + 1),
+    }
+  }
+}
+
+fn fn_named(fs: seq<typed.TFn>, name: string, k: nat) -> option.Option<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { option.None }
+  else if fs[k].name == name { option.Some(fs[k]) }
+  else { fn_named(fs, name, k + 1) }
+}
+
+fn refuse(f: typed.TFn, message: string) -> seq<typed.Diag> {
+  [typed.Diag(f.start, f.stop, f.name, message)]
+}
+
+fn run_by_one(d: map<string, typed.Data>, all: seq<typed.TFn>, f: typed.TFn, name: string) -> seq<typed.Diag> {
+  match fn_named(all, name, 0) {
+    None => refuse(f, "'run_by " + name + "': there is no such function"),
+    Some(g) =>
+      if !(g.ret == f.ret && same_params(g.params, f.params, 0)) {
+        refuse(f, "'run_by " + name + "': it must have the same parameters and the same result as '" + f.name + "'")
+      }
+      else if !f.is_expr_fn { refuse(f, "'run_by' is for a function whose body is an expression: '" + f.name + "' is the one contracts read") }
+      else if !some_equality(g.post, f, 0) {
+        refuse(f, "'run_by " + name + "': its contract must state 'ensures result == " + f.name + "(" + param_list(f.params, 0) + ")'")
+      }
+      else { asks_more(f, name, more_required(texts(d, g.pre, 0), texts(d, f.pre, 0), 0)) },
+  }
+}
+
+// It runs wherever the function does: it may not ask for more.
+fn asks_more(f: typed.TFn, name: string, r: option.Option<string>) -> seq<typed.Diag> {
+  match r {
+    Some(x) => refuse(f, "'run_by " + name + "': it requires " + x + ", which '" + f.name + "' does not: it would run on inputs it was not proved for"),
+    None => [],
+  }
+}
+
+fn same_params(a: seq<typed.TParam>, b: seq<typed.TParam>, k: nat) -> bool
+  decreases len(a) - k
+{
+  if len(a) != len(b) { false }
+  else if k >= len(a) { true }
+  else { a[k].name == b[k].name && a[k].ty == b[k].ty && same_params(a, b, k + 1) }
+}
+
+fn param_list(ps: seq<typed.TParam>, k: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { "" }
+  else if k + 1 == len(ps) { ps[k].name }
+  else { ps[k].name + ", " + param_list(ps, k + 1) }
+}
+
+fn some_equality(es: seq<typed.TExpr>, f: typed.TFn, k: nat) -> bool
+  decreases len(es) - k
+{
+  k < len(es) && (is_equality(es[k], f) || some_equality(es, f, k + 1))
+}
+
+fn is_equality(e: typed.TExpr, f: typed.TFn) -> bool {
+  match e.kind {
+    KEq(a, b) => a.kind == typed.KResult && is_call_of(b, f),
+    _ => false,
+  }
+}
+
+fn is_call_of(b: typed.TExpr, f: typed.TFn) -> bool {
+  match b.kind {
+    KCall(n, args) => n == f.name && len(args) == len(f.params) && args_are(args, f.params, 0),
+    _ => false,
+  }
+}
+
+fn args_are(args: seq<typed.TExpr>, ps: seq<typed.TParam>, k: nat) -> bool
+  decreases len(args) - k
+{
+  if k >= len(args) || k >= len(ps) { true }
+  else { args[k].kind == typed.KVar(ps[k].name) && args_are(args, ps, k + 1) }
+}
+
+// --- a typed expression as text -------------------------------------------------------------
+// As the compiler prints one (Typed.toSyntax, then Printer.exprText): to compare two contracts
+// by their text, whatever their positions. A typed expression is printed as it would be written.
+
+// How tightly an expression binds, as in the parser: a child that binds less is put in parentheses.
+fn prec_of(e: typed.TExpr) -> nat {
+  match e.kind {
+    // an int used as a nat is printed as the int (a ToNat is never put on a ToNat)
+    KToNat(x) => base_prec(x),
+    _ => base_prec(e),
+  }
+}
+
+fn base_prec(e: typed.TExpr) -> nat {
+  match e.kind {
+    KArith(op, _, _) => op_prec(op),
+    KConcat(_, _) => 6,
+    KCmp(_, _, _) => 5,
+    KEq(_, _) => 5,
+    KLogic(op, _, _) => op_prec(op),
+    KNeg(_) => 8,
+    KNot(_) => 8,
+    KQuant(_, _, _, _, _) => 0,
+    KIf(_, _, _) => 0,
+    KMatch(_, _) => 0,
+    KInt(v) => if e.ty != typed.TChar && v < 0 { 8 } else { 10 },
+    // (a Size, printed as its value, is only in a measure: never compared as a requires)
+    _ => 10,
+  }
+}
+
+fn op_prec(op: string) -> nat {
+  if op == "<==>" { 1 }
+  else if op == "==>" { 2 }
+  else if op == "||" { 3 }
+  else if op == "&&" { 4 }
+  else if op == "+" || op == "-" { 6 }
+  else if op == "*" || op == "/" || op == "%" { 7 }
+  else { 5 }
+}
+
+// The least binding strength each side may have without parentheses: `==>` groups to the right,
+// a comparison is not chained, the others group to the left.
+fn left_min(op: string) -> nat {
+  if op == "==>" || op_prec(op) == 5 { op_prec(op) + 1 } else { op_prec(op) }
+}
+
+fn right_min(op: string) -> nat {
+  if op == "==>" { op_prec(op) } else { op_prec(op) + 1 }
+}
+
+fn paren(min: nat, p: nat, text: string) -> string {
+  if p < min { "(" + text + ")" } else { text }
+}
+
+fn tcount(e: typed.TExpr) -> nat {
+  match e.kind {
+    KSeq(xs) => len(xs),
+    KTuple(xs) => len(xs),
+    KCons(_, xs) => len(xs),
+    KCol(_, xs) => len(xs),
+    KCall(_, xs) => len(xs),
+    KMatch(_, arms) => len(arms),
+    _ => 0,
+  }
+}
+
+fn etext(d: map<string, typed.Data>, e: typed.TExpr) -> string
+  decreases e
+{
+  match e.kind {
+    KInt(v) => if e.ty == typed.TChar { "'" + scalar_text(39, v) + "'" } else { strings.int_to_string(v) },
+    KBool(b) => if b { "true" } else { "false" },
+    KVar(n) => n,
+    KResult => "result",
+    KSeq(xs) => if e.ty == typed.TSeq(typed.TChar) && all_ints(xs, 0) { "\"" + chars_text(xs, 0) + "\"" } else { "[" + items_text(d, e, 0) + "]" },
+    KTuple(_) => "(" + items_text(d, e, 0) + ")",
+    KIndex(s, i) => paren(9, prec_of(s), etext(d, s)) + "[" + etext(d, i) + "]",
+    KSlice(s, lo, hi) => paren(9, prec_of(s), etext(d, s)) + "[" + bound_text(d, e, 0) + ".." + bound_text(d, e, 1) + "]",
+    KProj(t, k) => paren(9, prec_of(t), etext(d, t)) + "." + strings.int_to_string(k),
+    KCons(k, xs) => if len(xs) == 0 { case_label(d, e.ty, k) } else { case_label(d, e.ty, k) + "(" + items_text(d, e, 0) + ")" },
+    KField(a, k, i) => paren(10, prec_of(a), etext(d, a)) + "." + field_label(d, a.ty, k, i),
+    KMatch(s, _) => "match " + etext(d, s) + " { " + arms_text(d, e, 0) + " }",
+    KLen(s) => "len(" + etext(d, s) + ")",
+    KCol(_, _) => col_text(d, e),
+    KQuantIn(q, v, c, b) => quant_word(q) + " " + v + " in " + paren(6, prec_of(c), etext(d, c)) + ": " + etext(d, b),
+    KCall(n, _) => n + "(" + items_text(d, e, 0) + ")",
+    _ => op_text(d, e),
+  }
+}
+
+// The operators, the conditional and the quantifier over a range.
+fn op_text(d: map<string, typed.Data>, e: typed.TExpr) -> string
+  decreases e, 1
+{
+  match e.kind {
+    KNeg(x) => "-" + paren(8, prec_of(x), etext(d, x)),
+    KNot(x) => "!" + paren(8, prec_of(x), etext(d, x)),
+    KArith(op, a, b) => paren(left_min(op), prec_of(a), etext(d, a)) + " " + op + " " + paren(right_min(op), prec_of(b), etext(d, b)),
+    KConcat(a, b) => paren(6, prec_of(a), etext(d, a)) + " + " + paren(7, prec_of(b), etext(d, b)),
+    KCmp(op, a, b) => paren(6, prec_of(a), etext(d, a)) + " " + op + " " + paren(6, prec_of(b), etext(d, b)),
+    KEq(a, b) => paren(6, prec_of(a), etext(d, a)) + " == " + paren(6, prec_of(b), etext(d, b)),
+    KLogic(op, a, b) => paren(left_min(op), prec_of(a), etext(d, a)) + " " + op + " " + paren(right_min(op), prec_of(b), etext(d, b)),
+    KIf(c, a, b) => "if " + etext(d, c) + " { " + etext(d, a) + " } else { " + etext(d, b) + " }",
+    KQuant(q, v, lo, hi, b) => quant_word(q) + " " + v + " in " + paren(6, prec_of(lo), etext(d, lo)) + ".." + paren(6, prec_of(hi), etext(d, hi)) + ": " + etext(d, b),
+    KToNat(x) => etext(d, x),
+    KConvert(x) => convert_name(e.ty) + "(" + etext(d, x) + ")",
+    _ => "?",
+  }
+}
+
+fn quant_word(q: bool) -> string {
+  if q { "forall" } else { "exists" }
+}
+
+fn convert_name(t: typed.Ty) -> string {
+  if t == typed.TChar { "char_of" } else if t == typed.TI32 { "to_i32" } else if t == typed.TI64 { "to_i64" } else { "code" }
+}
+
+// A bound of a slice: 0 the low one, 1 the high one ("" when it is not written).
+fn bound_text(d: map<string, typed.Data>, e: typed.TExpr, which: nat) -> string
+  decreases e, 1
+{
+  match e.kind {
+    KSlice(_, lo, hi) =>
+      if which == 0 { match lo { Some(x) => etext(d, x), None => "" } }
+      else { match hi { Some(x) => etext(d, x), None => "" } },
+    _ => "",
+  }
+}
+
+// An operation on a map or a set, under the name it is written with.
+fn col_text(d: map<string, typed.Data>, e: typed.TExpr) -> string
+  decreases e, 1
+{
+  match e.kind {
+    KCol(op, xs) =>
+      if op == "Has" && len(xs) == 2 { paren(6, prec_of(xs[1]), etext(d, xs[1])) + " in " + paren(6, prec_of(xs[0]), etext(d, xs[0])) }
+      else if op == "Size" && len(xs) == 1 { etext(d, xs[0]) }
+      else if op == "Get" && len(xs) == 2 { paren(9, prec_of(xs[0]), etext(d, xs[0])) + "[" + etext(d, xs[1]) + "]" }
+      else { col_name(op) + "(" + items_text(d, e, 0) + ")" },
+    _ => "",
+  }
+}
+
+fn col_name(op: string) -> string {
+  if op == "MapOf" { "map_of" }
+  else if op == "SetOf" { "set_of" }
+  else if op == "Put" { "put" }
+  else if op == "MapRemove" || op == "SetRemove" { "remove" }
+  else if op == "SetAdd" { "add" }
+  else if op == "Keys" { "keys" }
+  else if op == "Sorted" { "sorted" }
+  else if op == "Union" { "union" }
+  else if op == "Inter" { "inter" }
+  else if op == "Diff" { "diff" }
+  else if op == "Subset" { "subset" }
+  else if op == "Has" { "has" }
+  else if op == "Get" { "get" }
+  else { "size" }
+}
+
+fn comma(k: nat) -> string {
+  if k == 0 { "" } else { ", " }
+}
+
+// The items of a sequence, a tuple, a case, a call or an operation, from the k-th, with commas.
+fn items_text(d: map<string, typed.Data>, e: typed.TExpr, k: nat) -> string
+  decreases e, 0, tcount(e) - k
+{
+  if k >= tcount(e) { "" }
+  else {
+    match e.kind {
+      KSeq(xs) => comma(k) + etext(d, xs[k]) + items_text(d, e, k + 1),
+      KTuple(xs) => comma(k) + etext(d, xs[k]) + items_text(d, e, k + 1),
+      KCons(_, xs) => comma(k) + etext(d, xs[k]) + items_text(d, e, k + 1),
+      KCol(_, xs) => comma(k) + etext(d, xs[k]) + items_text(d, e, k + 1),
+      KCall(_, xs) => comma(k) + etext(d, xs[k]) + items_text(d, e, k + 1),
+      _ => "",
+    }
+  }
+}
+
+fn arms_text(d: map<string, typed.Data>, e: typed.TExpr, k: nat) -> string
+  decreases e, 0, tcount(e) - k
+{
+  match e.kind {
+    KMatch(s, arms) =>
+      if k >= len(arms) { "" }
+      else { comma(k) + case_label(d, s.ty, arms[k].case) + binders_text(arms[k].names) + " => " + etext(d, arms[k].body) + arms_text(d, e, k + 1) },
+    _ => "",
+  }
+}
+
+fn binders_text(names: seq<string>) -> string {
+  if len(names) == 0 { "" } else { "(" + names_from(names, 0) + ")" }
+}
+
+fn names_from(names: seq<string>, k: nat) -> string
+  decreases len(names) - k
+{
+  if k >= len(names) { "" } else { comma(k) + names[k] + names_from(names, k + 1) }
+}
+
+fn case_label(d: map<string, typed.Data>, t: typed.Ty, k: nat) -> string {
+  match t {
+    TData(n) => if n in d && k < len(d[n].cases) { d[n].cases[k].name } else { "?" },
+    _ => "?",
+  }
+}
+
+fn field_label(d: map<string, typed.Data>, t: typed.Ty, k: nat, i: nat) -> string {
+  match t {
+    TData(n) => if n in d && k < len(d[n].cases) && i < len(d[n].cases[k].fields) { d[n].cases[k].fields[i].name } else { "?" },
+    _ => "?",
+  }
+}
+
+fn all_ints(xs: seq<typed.TExpr>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k >= len(xs) || (is_int(xs[k]) && all_ints(xs, k + 1))
+}
+
+fn is_int(e: typed.TExpr) -> bool {
+  match e.kind { KInt(_) => true, _ => false }
+}
+
+fn int_of(e: typed.TExpr) -> int {
+  match e.kind { KInt(v) => v, _ => 0 }
+}
+
+fn chars_text(xs: seq<typed.TExpr>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" } else { scalar_text(34, int_of(xs[k])) + chars_text(xs, k + 1) }
+}
+
+// A Unicode scalar value as it is written in a literal quoted by `quote`.
+fn scalar_text(quote: int, v: int) -> string {
+  if v == 10 { "\\n" }
+  else if v == 9 { "\\t" }
+  else if v == 13 { "\\r" }
+  else if v == 0 { "\\0" }
+  else if v == 92 { "\\\\" }
+  else if v == quote { "\\" + char_text(quote) }
+  else if v < 32 || v == 127 { if v >= 0 { "\\u{" + hex(v) + "}" } else { "?" } }
+  else { char_text(v) }
+}
+
+fn char_text(v: int) -> string {
+  if 0 <= v && v <= 1114111 && !(55296 <= v && v <= 57343) { [char_of(v)] } else { "?" }
+}
+
+fn hex(v: nat) -> string
+  decreases v
+{
+  if v < 16 { [hex_digit(v)] } else { hex(v / 16) + [hex_digit(v % 16)] }
+}
+
+fn hex_digit(v: nat) -> char
+  requires v < 16
+{
+  if v < 10 { char_of(48 + v) } else { char_of(55 + v) }
+}
+
+// --- run_by: the other function may not ask for more --------------------------------------
+
+fn texts(d: map<string, typed.Data>, es: seq<typed.TExpr>, k: nat) -> seq<string>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] } else { [etext(d, es[k])] + texts(d, es, k + 1) }
+}
+
+fn has_text(xs: seq<string>, s: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == s || has_text(xs, s, k + 1))
+}
+
+// The first requires of `g` that `f` does not have, by their texts.
+fn more_required(gs: seq<string>, fs: seq<string>, k: nat) -> option.Option<string>
+  decreases len(gs) - k
+{
+  if k >= len(gs) { option.None }
+  else if !has_text(fs, gs[k], 0) { option.Some(gs[k]) }
+  else { more_required(gs, fs, k + 1) }
+}
+
+// --- generics in expressions -------------------------------------------------------------------
+
+// The environment with the data types known now: a check that resolved a new copy of a generic
+// type is followed by reads of it.
+fn refresh(env: Env, st: St) -> Env {
+  Env(st.g.data, env.fns, env.cons)
+}
+
+struct RTs {
+  tys: seq<typed.Ty>,
+  st: St,
+}
+
+// The types of the arguments of a call, for an inference only: their errors are reported when
+// they are checked, and dropped here (what they resolved stays known).
+fn quiet_types(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> RTs
+  decreases e, 1, 6
+{
+  match quiet_from(env, st, ctx, e, 0, []) {
+    RTs(tys, st2) => RTs(tys, St(st2.errs[..min_nat(len(st.errs), len(st2.errs))], st2.key_start, st2.key_stop, st2.scopes, st2.temps, st2.lemmas, st2.g)),
+  }
+}
+
+fn min_nat(a: nat, b: nat) -> nat {
+  if a < b { a } else { b }
+}
+
+fn quiet_from(env: Env, st: St, ctx: Ctx, e: tree.Expr, i: nat, acc: seq<typed.Ty>) -> RTs
+  decreases e, 1, 5, arg_count(e) - i
+{
+  match e.kind {
+    ECall(_, args) =>
+      if i >= len(args) { RTs(acc, st) }
+      else { match check_expr(env, st, ctx, args[i], option.None) { R(x, st2) => quiet_from(env, st2, ctx, e, i + 1, acc + [x.ty]) } },
+    _ => RTs(acc, st),
+  }
+}
+
+fn unify_all(data: map<string, typed.Data>, patterns: seq<tree.Ty>, tys: seq<typed.Ty>, names: seq<string>, env: map<string, tree.Ty>, k: nat) -> map<string, tree.Ty>
+  decreases len(patterns) - k
+{
+  if k >= len(patterns) || k >= len(tys) { env } else { unify_all(data, patterns, tys, names, unify(data, patterns[k], tys[k], names, env), k + 1) }
+}
+
+fn param_types(ps: seq<tree.Param>, k: nat) -> seq<tree.Ty>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k].ty] + param_types(ps, k + 1) }
+}
+
+fn field_tys(fs: seq<tree.Field>, k: nat) -> seq<tree.Ty>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k].ty] + field_tys(fs, k + 1) }
+}
+
+// The data type of a value of a case: a generic one from what is expected, or from the fields given.
+struct RD {
+  found: bool,
+  name: string,
+  st: St,
+}
+
+fn data_of(env: Env, st: St, ctx: Ctx, e: tree.Expr, tn: string, k: nat, expected: option.Option<typed.Ty>) -> RD
+  decreases e, 1, 9
+{
+  if decl_index(st.g.decls, tn, 0) >= len(st.g.decls) { RD(false, "", st) }
+  else if len(st.g.decls[decl_index(st.g.decls, tn, 0)].generics) == 0 {
+    match rty_named(st, tn, [], type_fuel(st)) { RT(t, st2) => RD(true, data_name(t), st2) }
+  }
+  else if expected_copy(st, tn, expected) != "" { RD(true, expected_copy(st, tn, expected), st) }
+  else { generic_data(env, st, ctx, e, st.g.decls[decl_index(st.g.decls, tn, 0)], k) }
+}
+
+fn expected_copy(st: St, tn: string, expected: option.Option<typed.Ty>) -> string {
+  match expected {
+    Some(t) => match t { TData(d) => if d in st.g.data && st.g.data[d].origin == tn { d } else { "" }, _ => "" },
+    None => "",
+  }
+}
+
+fn generic_data(env: Env, st: St, ctx: Ctx, e: tree.Expr, decl: tree.TypeDecl, k: nat) -> RD
+  decreases e, 1, 8
+{
+  if k >= len(decl.cases) { RD(false, "", st) }
+  else if len(decl.cases[k].fields) != arg_count(e) {
+    RD(false, "", errs(st, e, ctx, "'" + decl.cases[k].name + "' takes " + strings.int_to_string(len(decl.cases[k].fields)) + " value(s), "
+                                   + strings.int_to_string(arg_count(e)) + " given"))
+  }
+  else {
+    match quiet_types(env, st, ctx, e) {
+      RTs(tys, st1) => generic_data_from(st1, ctx, e, decl, unify_all(st1.g.data, field_tys(decl.cases[k].fields, 0), tys, decl.generics, map_of([]), 0)),
+    }
+  }
+}
+
+fn generic_data_from(st: St, ctx: Ctx, e: tree.Expr, decl: tree.TypeDecl, env: map<string, tree.Ty>) -> RD {
+  match unknown_param(decl.generics, env, 0) {
+    Some(n) =>
+      RD(false, "", errs(st, e, ctx, "nothing here says what " + n + " is in this '" + decl.name + "': give a variable or a result its type, as in 'let x: "
+                                     + decl.name + "<int> = ...'")),
+    None => match rty(st, tree.TyNamed(decl.name, env_args(decl.generics, env, 0)), [], type_fuel(st)) { RT(t, st2) => RD(true, data_name(t), st2) },
+  }
+}
+
+// A call to a generic function: a copy for the types of this call, checked once, then called.
+fn check_generic(env: Env, st: St, ctx: Ctx, e: tree.Expr, f: tree.FnDecl, expected: option.Option<typed.Ty>) -> R
+  decreases e, 5, 1
+{
+  if len(f.params) != arg_count(e) {
+    R(fail(e), errs(st, e, ctx, "'" + f.name + "' takes " + strings.int_to_string(len(f.params)) + " argument(s), " + strings.int_to_string(arg_count(e)) + " given"))
+  }
+  else {
+    match quiet_types(env, st, ctx, e) {
+      RTs(tys, st1) =>
+        match generic_env(st1, f, unify_all(st1.g.data, param_types(f.params, 0), tys, f.generics, map_of([]), 0), expected) {
+          GE(tenv) =>
+            match unknown_param(f.generics, tenv, 0) {
+              Some(n) => R(fail(e), errs(st1, e, ctx, "nothing here says what the type parameter " + n + " of '" + f.name + "' is: give a variable or a result its type")),
+              None => match copy_of(st1, f, tenv) { RC(copy, st2) => call_fn(refresh(env, st2), st2, ctx, e, copy) },
+            },
+        },
+    }
+  }
+}
+
+struct GE {
+  env: map<string, tree.Ty>,
+}
+
+fn generic_env(st: St, f: tree.FnDecl, from_args: map<string, tree.Ty>, expected: option.Option<typed.Ty>) -> GE {
+  match expected {
+    Some(t) => GE(unify(st.g.data, f.ret, t, f.generics, from_args)),
+    None => GE(from_args),
+  }
+}
+
+struct RC {
+  f: tree.FnDecl,
+  st: St,
+}
+
+// The copy of `f` for these types: made and queued the first time.
+fn copy_of(st: St, f: tree.FnDecl, tenv: map<string, tree.Ty>) -> RC {
+  match types_for(st, f.generics, tenv, 0, []) {
+    RTs(tys, st1) =>
+      if (f.name + "__" + suffixes(tys, 0)) in st1.g.copies { RC(copied(f, tenv, f.name + "__" + suffixes(tys, 0)), st1) }
+      else { new_copy(st1, f, tenv, f.name + "__" + suffixes(tys, 0)) },
+  }
+}
+
+fn types_for(st: St, names: seq<string>, tenv: map<string, tree.Ty>, k: nat, acc: seq<typed.Ty>) -> RTs
+  decreases len(names) - k
+{
+  if k >= len(names) { RTs(acc, st) }
+  else {
+    match rty(st, if names[k] in tenv { tenv[names[k]] } else { tree.TyInt }, [], type_fuel(st)) {
+      RT(t, st2) => types_for(st2, names, tenv, k + 1, acc + [t]),
+    }
+  }
+}
+
+fn new_copy(st: St, f: tree.FnDecl, tenv: map<string, tree.Ty>, name: string) -> RC {
+  RC(copied(f, tenv, name),
+     with_g(st, Glob(st.g.data, st.g.order, st.g.decls, st.g.origins, add(st.g.copies, name),
+                     st.g.pending + [Pending(name, f.name, tenv)])))
+}
+
+fn copied(f: tree.FnDecl, tenv: map<string, tree.Ty>, name: string) -> tree.FnDecl {
+  tree.FnDecl(name, subst_params(tenv, f.params, 0), subst(tenv, f.ret), f.pre, f.post, f.props, f.relax, f.measure,
+              subst_body(tenv, f.body), f.is_lemma, f.run_by, [], f.is_private, f.start, f.stop)
+}
+
+fn subst_params(tenv: map<string, tree.Ty>, ps: seq<tree.Param>, k: nat) -> seq<tree.Param>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [tree.Param(ps[k].name, subst(tenv, ps[k].ty), ps[k].start, ps[k].stop)] + subst_params(tenv, ps, k + 1) }
+}
+
+fn subst_body(tenv: map<string, tree.Ty>, b: tree.Body) -> tree.Body {
+  match b {
+    ExprBody(x) => b,
+    StmtBody(items) => tree.StmtBody(subst_items(tenv, items)),
+  }
+}
+
+// The statements, with the types written in their `let`s replaced (only a `let` writes a type).
+fn subst_items(tenv: map<string, tree.Ty>, items: seq<tree.Stmt>) -> seq<tree.Stmt> {
+  match subst_stmt(tenv, tree.Stmt(tree.SIf(tree.Expr(tree.EBool(true), 0, 0), items, false, []), 0, 0)).kind {
+    SIf(_, t, _, _) => t,
+    _ => items,
+  }
+}
+
+fn subst_stmt(tenv: map<string, tree.Ty>, s: tree.Stmt) -> tree.Stmt
+  decreases s
+{
+  match s.kind {
+    SLet(m, n, t, v) => tree.Stmt(tree.SLet(m, n, subst_opt(tenv, t), v), s.start, s.stop),
+    SIf(c, _, has_else, _) => tree.Stmt(tree.SIf(c, subst_block(tenv, s, 0, 0), has_else, subst_block(tenv, s, 1, 0)), s.start, s.stop),
+    SWhile(c, invs, d, _) => tree.Stmt(tree.SWhile(c, invs, d, subst_block(tenv, s, 2, 0)), s.start, s.stop),
+    SMatch(x, _) => tree.Stmt(tree.SMatch(x, subst_arms(tenv, s, 0)), s.start, s.stop),
+    _ => s,
+  }
+}
+
+fn subst_opt(tenv: map<string, tree.Ty>, t: option.Option<tree.Ty>) -> option.Option<tree.Ty> {
+  match t {
+    Some(x) => option.Some(subst(tenv, x)),
+    None => t,
+  }
+}
+
+fn subst_block(tenv: map<string, tree.Ty>, s: tree.Stmt, which: nat, k: nat) -> seq<tree.Stmt>
+  decreases s, 1, block_len(s, which) - k
+{
+  if k >= block_len(s, which) { [] }
+  else {
+    match s.kind {
+      SIf(_, t, _, e) =>
+        if which == 0 && k < len(t) { [subst_stmt(tenv, t[k])] + subst_block(tenv, s, which, k + 1) }
+        else if which == 1 && k < len(e) { [subst_stmt(tenv, e[k])] + subst_block(tenv, s, which, k + 1) }
+        else { [] },
+      SWhile(_, _, _, b) => if k < len(b) { [subst_stmt(tenv, b[k])] + subst_block(tenv, s, which, k + 1) } else { [] },
+      SMatch(_, arms) =>
+        if which >= 3 && which - 3 < len(arms) && k < len(arms[which - 3].body) { [subst_stmt(tenv, arms[which - 3].body[k])] + subst_block(tenv, s, which, k + 1) }
+        else { [] },
+      _ => [],
+    }
+  }
+}
+
+fn subst_arms(tenv: map<string, tree.Ty>, s: tree.Stmt, k: nat) -> seq<tree.SArm>
+  decreases s, 2, sarm_total(s) - k
+{
+  match s.kind {
+    SMatch(_, arms) =>
+      if k >= len(arms) { [] }
+      else { [tree.SArm(arms[k].case, arms[k].binders, subst_block(tenv, s, 3 + k, 0), arms[k].start, arms[k].stop)] + subst_arms(tenv, s, k + 1) },
+    _ => [],
+  }
+}
+
+// The copies of generic functions, in the order they were made: checking one may make others.
+fn drain(env: Env, st: St, reach: map<string, set<string>>, names: seq<string>, k: nat, acc: seq<typed.TFn>, fuel: nat) -> RFs
+  decreases fuel
+{
+  if fuel == 0 || k >= len(st.g.pending) { RFs(acc, st) }
+  else if !(st.g.pending[k].origin in env.fns) { drain(env, st, reach, names, k + 1, acc, fuel - 1) }
+  else {
+    match check_fn(refresh(env, st), st, copied(env.fns[st.g.pending[k].origin], st.g.pending[k].tenv, st.g.pending[k].name),
+                   cycle_of(reach, names, st.g.pending[k].origin, 0)) {
+      RF(t, st2) => drain(env, st2, reach, names, k + 1, acc + [t], fuel - 1),
+    }
+  }
+}

@@ -9,153 +9,9 @@
 // which nothing reads, so a position that moved forward is still a token.
 
 import lexer
+import tree
 import option
 import strings
-
-// --- the tree --------------------------------------------------------------------------------
-
-enum Ty {
-  TyInt,
-  TyNat,
-  TyBool,
-  TyChar,
-  TyI32,
-  TyI64,
-  TySeq(Ty),
-  TyMap(Ty, Ty),
-  TySet(Ty),
-  TyNamed(string, seq<Ty>),
-  TyTuple(seq<Ty>),
-}
-
-// An expression, with the offsets in the text where it starts and stops.
-struct Expr {
-  kind: ExprKind,
-  start: nat,
-  stop: nat,
-}
-
-enum ExprKind {
-  EInt(int),
-  EBool(bool),
-  EChar(char),
-  EStr(string),
-  EVar(string),
-  EResult,
-  ESeq(seq<Expr>),
-  ETuple(seq<Expr>),
-  EIndex(Expr, Expr),
-  ESlice(Expr, option.Option<Expr>, option.Option<Expr>),
-  EProj(Expr, nat),
-  EField(Expr, string),
-  EMatch(Expr, seq<Arm>),
-  ECall(string, seq<Expr>),
-  EUnary(string, Expr),
-  EBinary(string, Expr, Expr),
-  EIf(Expr, Expr, Expr),
-  // forall (true) or exists, the variable, lo, hi, the body
-  EQuant(bool, string, Expr, Expr, Expr),
-  EMember(Expr, Expr),
-  EQuantIn(bool, string, Expr, Expr),
-}
-
-// A case of a `match`: its name ("_" for the others), the names of its fields, its value, and
-// where its name is.
-struct Arm {
-  case: string,
-  binders: seq<string>,
-  body: Expr,
-  start: nat,
-  stop: nat,
-}
-
-struct Stmt {
-  kind: StmtKind,
-  start: nat,
-  stop: nat,
-}
-
-enum StmtKind {
-  SLet(bool, string, option.Option<Ty>, Expr),
-  SAssign(string, Expr),
-  // the condition, the block, whether there is an else, the else block
-  SIf(Expr, seq<Stmt>, bool, seq<Stmt>),
-  SWhile(Expr, seq<Expr>, option.Option<Expr>, seq<Stmt>),
-  SAssert(Expr),
-  SReturn(Expr),
-  SFinal(Expr),
-  SUse(string, seq<Expr>),
-  SMatch(Expr, seq<SArm>),
-}
-
-struct SArm {
-  case: string,
-  binders: seq<string>,
-  body: seq<Stmt>,
-  start: nat,
-  stop: nat,
-}
-
-enum Body {
-  ExprBody(Expr),
-  StmtBody(seq<Stmt>),
-}
-
-struct Param {
-  name: string,
-  ty: Ty,
-  start: nat,
-  stop: nat,
-}
-
-struct Loose {
-  left: string,
-  right: string,
-  relation: Expr,
-}
-
-struct FnDecl {
-  name: string,
-  params: seq<Param>,
-  ret: Ty,
-  pre: seq<Expr>,
-  post: seq<Expr>,
-  props: seq<Expr>,
-  relax: option.Option<Loose>,
-  measure: option.Option<Expr>,
-  body: Body,
-  is_lemma: bool,
-  run_by: option.Option<string>,
-  generics: seq<string>,
-  is_private: bool,
-  start: nat,
-  stop: nat,
-}
-
-struct Field {
-  name: string,
-  ty: Ty,
-}
-
-struct Case {
-  name: string,
-  fields: seq<Field>,
-}
-
-struct TypeDecl {
-  name: string,
-  generics: seq<string>,
-  is_struct: bool,
-  cases: seq<Case>,
-  start: nat,
-  stop: nat,
-}
-
-struct Program {
-  imports: seq<string>,
-  types: seq<TypeDecl>,
-  fns: seq<FnDecl>,
-}
 
 // What a function of the parser gives: what it read and the position after it, or a message and
 // the offset in the text where the reading stopped.
@@ -165,7 +21,7 @@ enum Parsed<T> {
 }
 
 enum Outcome {
-  Done(Program),
+  Done(tree.Program),
   Rejected(string, nat),
 }
 
@@ -263,20 +119,20 @@ fn colon_equals() -> string {
 
 // --- types -----------------------------------------------------------------------------------
 
-fn ty(ts: seq<lexer.Token>, i: nat) -> Parsed<Ty>
+fn ty(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Ty>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 5
 {
-  if kw(ts, i, "int") { Got(TyInt, i + 1) }
-  else if kw(ts, i, "nat") { Got(TyNat, i + 1) }
-  else if kw(ts, i, "bool") { Got(TyBool, i + 1) }
-  else if word(ts, i, "char") { Got(TyChar, i + 1) }
-  else if word(ts, i, "i32") { Got(TyI32, i + 1) }
-  else if word(ts, i, "i64") { Got(TyI64, i + 1) }
+  if kw(ts, i, "int") { Got(tree.TyInt, i + 1) }
+  else if kw(ts, i, "nat") { Got(tree.TyNat, i + 1) }
+  else if kw(ts, i, "bool") { Got(tree.TyBool, i + 1) }
+  else if word(ts, i, "char") { Got(tree.TyChar, i + 1) }
+  else if word(ts, i, "i32") { Got(tree.TyI32, i + 1) }
+  else if word(ts, i, "i64") { Got(tree.TyI64, i + 1) }
   else if word(ts, i, "map") && sym(ts, i + 1, "<") { map_ty(ts, i) }
   else if word(ts, i, "set") && sym(ts, i + 1, "<") { inner_ty(ts, i, 0) }
-  else if word(ts, i, "string") { Got(TySeq(TyChar), i + 1) }
+  else if word(ts, i, "string") { Got(tree.TySeq(tree.TyChar), i + 1) }
   else if is_ident(ts, i) { named_ty(ts, i) }
   else if kw(ts, i, "seq") {
     if sym(ts, i + 1, "<") { inner_ty(ts, i, 1) } else { Stuck(here(ts, i + 1, "'<'"), at(ts, i + 1)) }
@@ -286,7 +142,7 @@ fn ty(ts: seq<lexer.Token>, i: nat) -> Parsed<Ty>
 }
 
 // `map<K, V>`, at `map`.
-fn map_ty(ts: seq<lexer.Token>, i: nat) -> Parsed<Ty>
+fn map_ty(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Ty>
   requires ok(ts) && i + 2 < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 4
@@ -298,7 +154,7 @@ fn map_ty(ts: seq<lexer.Token>, i: nat) -> Parsed<Ty>
 }
 
 // `set<T>` (0) or `seq<T>` (1), at `set` or `seq`.
-fn inner_ty(ts: seq<lexer.Token>, i: nat, which: nat) -> Parsed<Ty>
+fn inner_ty(ts: seq<lexer.Token>, i: nat, which: nat) -> Parsed<tree.Ty>
   requires ok(ts) && i + 2 < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 4
@@ -307,13 +163,13 @@ fn inner_ty(ts: seq<lexer.Token>, i: nat, which: nat) -> Parsed<Ty>
     Stuck(m, p) => Stuck(m, p),
     Got(t, n) =>
       if !sym(ts, n, ">") { Stuck(here(ts, n, "'>'"), at(ts, n)) }
-      else if which == 0 { Got(TySet(t), n + 1) }
-      else { Got(TySeq(t), n + 1) },
+      else if which == 0 { Got(tree.TySet(t), n + 1) }
+      else { Got(tree.TySeq(t), n + 1) },
   }
 }
 
 // `(T1, T2)`, at `(`; `(T)` is T.
-fn tuple_ty(ts: seq<lexer.Token>, i: nat) -> Parsed<Ty>
+fn tuple_ty(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Ty>
   requires ok(ts) && i + 1 < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 4
@@ -323,13 +179,13 @@ fn tuple_ty(ts: seq<lexer.Token>, i: nat) -> Parsed<Ty>
     Got(first, j) =>
       match ty_list(ts, j, [first], ")") {
         Stuck(m, p) => Stuck(m, p),
-        Got(all, n) => if len(all) == 1 { Got(all[0], n) } else { Got(TyTuple(all), n) },
+        Got(all, n) => if len(all) == 1 { Got(all[0], n) } else { Got(tree.TyTuple(all), n) },
       },
   }
 }
 
 // `, V>` after the key type of a map.
-fn map_value(ts: seq<lexer.Token>, i: nat, k: Ty) -> Parsed<Ty>
+fn map_value(ts: seq<lexer.Token>, i: nat, k: tree.Ty) -> Parsed<tree.Ty>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 6
@@ -338,13 +194,13 @@ fn map_value(ts: seq<lexer.Token>, i: nat, k: Ty) -> Parsed<Ty>
   else {
     match ty(ts, i + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(v, n) => if sym(ts, n, ">") { Got(TyMap(k, v), n + 1) } else { Stuck(here(ts, n, "'>'"), at(ts, n)) },
+      Got(v, n) => if sym(ts, n, ">") { Got(tree.TyMap(k, v), n + 1) } else { Stuck(here(ts, n, "'>'"), at(ts, n)) },
     }
   }
 }
 
 // A struct or an enum, `Name` or `module.Name`, at its name.
-fn named_ty(ts: seq<lexer.Token>, i: nat) -> Parsed<Ty>
+fn named_ty(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Ty>
   requires ok(ts) && is_ident(ts, i)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 4
@@ -354,7 +210,7 @@ fn named_ty(ts: seq<lexer.Token>, i: nat) -> Parsed<Ty>
 }
 
 // A named type whose name is read; its type arguments, if any, start at i.
-fn named(ts: seq<lexer.Token>, i: nat, name: string) -> Parsed<Ty>
+fn named(ts: seq<lexer.Token>, i: nat, name: string) -> Parsed<tree.Ty>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i <= n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 6
@@ -365,16 +221,16 @@ fn named(ts: seq<lexer.Token>, i: nat, name: string) -> Parsed<Ty>
       Got(first, j) =>
         match ty_list(ts, j, [first], ">") {
           Stuck(m, p) => Stuck(m, p),
-          Got(all, n) => Got(TyNamed(name, all), n),
+          Got(all, n) => Got(tree.TyNamed(name, all), n),
         },
     }
   } else {
-    Got(TyNamed(name, []), i)
+    Got(tree.TyNamed(name, []), i)
   }
 }
 
 // `, T` as long as there is a comma, then the closing symbol.
-fn ty_list(ts: seq<lexer.Token>, i: nat, acc: seq<Ty>, close: string) -> Parsed<seq<Ty>>
+fn ty_list(ts: seq<lexer.Token>, i: nat, acc: seq<tree.Ty>, close: string) -> Parsed<seq<tree.Ty>>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 6
@@ -395,7 +251,7 @@ fn ty_list(ts: seq<lexer.Token>, i: nat, acc: seq<Ty>, close: string) -> Parsed<
 // expr 30 > iff 29 > implies 28 > or 27 > and 26 > comparison 25 > additive 24 > multiplicative 23
 // > unary 22 > postfix 21 > primary 20 > the forms that primary reads 19.
 
-fn expr(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn expr(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 30
@@ -403,7 +259,7 @@ fn expr(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
   iff(ts, i)
 }
 
-fn iff(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn iff(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 29
@@ -414,7 +270,7 @@ fn iff(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
   }
 }
 
-fn iff_rest(ts: seq<lexer.Token>, j: nat, left: Expr, s: nat) -> Parsed<Expr>
+fn iff_rest(ts: seq<lexer.Token>, j: nat, left: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && 0 < j && j < len(ts)
   property match result { Got(_, n) => j <= n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 29
@@ -422,7 +278,7 @@ fn iff_rest(ts: seq<lexer.Token>, j: nat, left: Expr, s: nat) -> Parsed<Expr>
   if sym(ts, j, "<==>") {
     match implies(ts, j + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(r, k) => iff_rest(ts, k, Expr(EBinary("<==>", left, r), s, end_at(ts, k)), s),
+      Got(r, k) => iff_rest(ts, k, tree.Expr(tree.EBinary("<==>", left, r), s, end_at(ts, k)), s),
     }
   } else {
     Got(left, j)
@@ -430,7 +286,7 @@ fn iff_rest(ts: seq<lexer.Token>, j: nat, left: Expr, s: nat) -> Parsed<Expr>
 }
 
 // `==>` is right-associative: a ==> b ==> c is a ==> (b ==> c).
-fn implies(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn implies(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 28
@@ -441,7 +297,7 @@ fn implies(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
   }
 }
 
-fn implies_rest(ts: seq<lexer.Token>, j: nat, left: Expr, s: nat) -> Parsed<Expr>
+fn implies_rest(ts: seq<lexer.Token>, j: nat, left: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && 0 < j && j < len(ts)
   property match result { Got(_, n) => j <= n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 28
@@ -449,14 +305,14 @@ fn implies_rest(ts: seq<lexer.Token>, j: nat, left: Expr, s: nat) -> Parsed<Expr
   if sym(ts, j, "==>") {
     match implies(ts, j + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(r, k) => Got(Expr(EBinary("==>", left, r), s, end_at(ts, k)), k),
+      Got(r, k) => Got(tree.Expr(tree.EBinary("==>", left, r), s, end_at(ts, k)), k),
     }
   } else {
     Got(left, j)
   }
 }
 
-fn or_expr(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn or_expr(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 27
@@ -467,7 +323,7 @@ fn or_expr(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
   }
 }
 
-fn or_rest(ts: seq<lexer.Token>, j: nat, left: Expr, s: nat) -> Parsed<Expr>
+fn or_rest(ts: seq<lexer.Token>, j: nat, left: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && 0 < j && j < len(ts)
   property match result { Got(_, n) => j <= n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 27
@@ -475,14 +331,14 @@ fn or_rest(ts: seq<lexer.Token>, j: nat, left: Expr, s: nat) -> Parsed<Expr>
   if sym(ts, j, "||") {
     match and_expr(ts, j + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(r, k) => or_rest(ts, k, Expr(EBinary("||", left, r), s, end_at(ts, k)), s),
+      Got(r, k) => or_rest(ts, k, tree.Expr(tree.EBinary("||", left, r), s, end_at(ts, k)), s),
     }
   } else {
     Got(left, j)
   }
 }
 
-fn and_expr(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn and_expr(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 26
@@ -493,7 +349,7 @@ fn and_expr(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
   }
 }
 
-fn and_rest(ts: seq<lexer.Token>, j: nat, left: Expr, s: nat) -> Parsed<Expr>
+fn and_rest(ts: seq<lexer.Token>, j: nat, left: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && 0 < j && j < len(ts)
   property match result { Got(_, n) => j <= n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 26
@@ -501,7 +357,7 @@ fn and_rest(ts: seq<lexer.Token>, j: nat, left: Expr, s: nat) -> Parsed<Expr>
   if sym(ts, j, "&&") {
     match comparison(ts, j + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(r, k) => and_rest(ts, k, Expr(EBinary("&&", left, r), s, end_at(ts, k)), s),
+      Got(r, k) => and_rest(ts, k, tree.Expr(tree.EBinary("&&", left, r), s, end_at(ts, k)), s),
     }
   } else {
     Got(left, j)
@@ -526,7 +382,7 @@ fn is_cmp(ts: seq<lexer.Token>, i: nat) -> bool
   sym(ts, i, "==") || sym(ts, i, "!=") || sym(ts, i, "<") || sym(ts, i, "<=") || sym(ts, i, ">") || sym(ts, i, ">=")
 }
 
-fn comparison(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn comparison(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 25
@@ -537,7 +393,7 @@ fn comparison(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
   }
 }
 
-fn membership(ts: seq<lexer.Token>, j: nat, first: Expr, s: nat) -> Parsed<Expr>
+fn membership(ts: seq<lexer.Token>, j: nat, first: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && kw(ts, j, "in")
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 25
@@ -548,7 +404,7 @@ fn membership(ts: seq<lexer.Token>, j: nat, first: Expr, s: nat) -> Parsed<Expr>
       if is_cmp(ts, k) || kw(ts, k, "in") {
         Stuck(here(ts, k, "the end of 'x in s' (it does not chain with a comparison or another 'in'; use parentheses, as in '(x in s) == true')"), at(ts, k))
       } else {
-        Got(Expr(EMember(first, r), s, end_at(ts, k)), k)
+        Got(tree.Expr(tree.EMember(first, r), s, end_at(ts, k)), k)
       },
   }
 }
@@ -556,7 +412,7 @@ fn membership(ts: seq<lexer.Token>, j: nat, first: Expr, s: nat) -> Parsed<Expr>
 // A comparison of a chain: its operator, its right side, and where its operator is.
 struct Link {
   op: string,
-  right: Expr,
+  right: tree.Expr,
   where: nat,
 }
 
@@ -582,26 +438,26 @@ fn all_ops(ls: seq<Link>, k: nat, a: string, b: string) -> bool
   if k == len(ls) { true } else if ls[k].op == a || ls[k].op == b { all_ops(ls, k + 1, a, b) } else { false }
 }
 
-fn joined(acc: option.Option<Expr>, link: Expr, s: nat, e: nat) -> Expr {
+fn joined(acc: option.Option<tree.Expr>, link: tree.Expr, s: nat, e: nat) -> tree.Expr {
   match acc {
     None => link,
-    Some(a) => Expr(EBinary("&&", a, link), s, e),
+    Some(a) => tree.Expr(tree.EBinary("&&", a, link), s, e),
   }
 }
 
 // `a < b < c` is `a < b && b < c`; each comparison ends where the chain ends.
-fn build_chain(ls: seq<Link>, k: nat, prev: Expr, acc: option.Option<Expr>, s: nat, e: nat) -> Expr
+fn build_chain(ls: seq<Link>, k: nat, prev: tree.Expr, acc: option.Option<tree.Expr>, s: nat, e: nat) -> tree.Expr
   requires k <= len(ls)
   decreases len(ls) - k
 {
   if k == len(ls) {
     option.value_or(acc, prev)
   } else {
-    build_chain(ls, k + 1, ls[k].right, option.Some(joined(acc, Expr(EBinary(ls[k].op, prev, ls[k].right), prev.start, e), s, e)), s, e)
+    build_chain(ls, k + 1, ls[k].right, option.Some(joined(acc, tree.Expr(tree.EBinary(ls[k].op, prev, ls[k].right), prev.start, e), s, e)), s, e)
   }
 }
 
-fn chain(ts: seq<lexer.Token>, j: nat, first: Expr, s: nat) -> Parsed<Expr>
+fn chain(ts: seq<lexer.Token>, j: nat, first: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && 0 < j && j < len(ts)
   property match result { Got(_, n) => j <= n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 25
@@ -619,7 +475,7 @@ fn chain(ts: seq<lexer.Token>, j: nat, first: Expr, s: nat) -> Parsed<Expr>
 
 // --- arithmetic ------------------------------------------------------------------------------
 
-fn additive(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn additive(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 24
@@ -630,7 +486,7 @@ fn additive(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
   }
 }
 
-fn add_rest(ts: seq<lexer.Token>, j: nat, left: Expr, s: nat) -> Parsed<Expr>
+fn add_rest(ts: seq<lexer.Token>, j: nat, left: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && 0 < j && j < len(ts)
   property match result { Got(_, n) => j <= n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 24
@@ -638,14 +494,14 @@ fn add_rest(ts: seq<lexer.Token>, j: nat, left: Expr, s: nat) -> Parsed<Expr>
   if sym(ts, j, "+") || sym(ts, j, "-") {
     match multiplicative(ts, j + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(r, k) => add_rest(ts, k, Expr(EBinary(if sym(ts, j, "+") { "+" } else { "-" }, left, r), s, end_at(ts, k)), s),
+      Got(r, k) => add_rest(ts, k, tree.Expr(tree.EBinary(if sym(ts, j, "+") { "+" } else { "-" }, left, r), s, end_at(ts, k)), s),
     }
   } else {
     Got(left, j)
   }
 }
 
-fn multiplicative(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn multiplicative(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 23
@@ -660,7 +516,7 @@ fn mul_op(ts: seq<lexer.Token>, j: nat) -> string {
   if sym(ts, j, "*") { "*" } else if sym(ts, j, "/") { "/" } else { "%" }
 }
 
-fn mul_rest(ts: seq<lexer.Token>, j: nat, left: Expr, s: nat) -> Parsed<Expr>
+fn mul_rest(ts: seq<lexer.Token>, j: nat, left: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && 0 < j && j < len(ts)
   property match result { Got(_, n) => j <= n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 23
@@ -668,14 +524,14 @@ fn mul_rest(ts: seq<lexer.Token>, j: nat, left: Expr, s: nat) -> Parsed<Expr>
   if sym(ts, j, "*") || sym(ts, j, "/") || sym(ts, j, "%") {
     match unary(ts, j + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(r, k) => mul_rest(ts, k, Expr(EBinary(mul_op(ts, j), left, r), s, end_at(ts, k)), s),
+      Got(r, k) => mul_rest(ts, k, tree.Expr(tree.EBinary(mul_op(ts, j), left, r), s, end_at(ts, k)), s),
     }
   } else {
     Got(left, j)
   }
 }
 
-fn unary(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn unary(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 22
@@ -683,15 +539,15 @@ fn unary(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
   if sym(ts, i, "-") || sym(ts, i, "!") { prefixed(ts, i) } else { postfix(ts, i) }
 }
 
-fn negated(e: Expr, s: nat, stop: nat) -> Expr {
+fn negated(e: tree.Expr, s: nat, stop: nat) -> tree.Expr {
   match e.kind {
-    EInt(v) => Expr(EInt(-v), s, stop),
-    _ => Expr(EUnary("-", e), s, stop),
+    EInt(v) => tree.Expr(tree.EInt(-v), s, stop),
+    _ => tree.Expr(tree.EUnary("-", e), s, stop),
   }
 }
 
 // `-e` (a number is folded into a negative literal) or `!e`, at the operator.
-fn prefixed(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn prefixed(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && (sym(ts, i, "-") || sym(ts, i, "!"))
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 21
@@ -700,11 +556,11 @@ fn prefixed(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
     Stuck(m, p) => Stuck(m, p),
     Got(e, k) =>
       if sym(ts, i, "-") { Got(negated(e, at(ts, i), end_at(ts, k)), k) }
-      else { Got(Expr(EUnary("!", e), at(ts, i), end_at(ts, k)), k) },
+      else { Got(tree.Expr(tree.EUnary("!", e), at(ts, i), end_at(ts, k)), k) },
   }
 }
 
-fn postfix(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn postfix(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 21
@@ -716,7 +572,7 @@ fn postfix(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
 }
 
 // `[i]`, `[a..b]`, `.0` or `.name`, as long as there is one.
-fn postfix_rest(ts: seq<lexer.Token>, j: nat, e: Expr, s: nat) -> Parsed<Expr>
+fn postfix_rest(ts: seq<lexer.Token>, j: nat, e: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && j < len(ts)
   property match result { Got(_, n) => j <= n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 21
@@ -731,7 +587,7 @@ fn postfix_rest(ts: seq<lexer.Token>, j: nat, e: Expr, s: nat) -> Parsed<Expr>
   }
 }
 
-fn selector(ts: seq<lexer.Token>, j: nat, e: Expr, s: nat) -> Parsed<Expr>
+fn selector(ts: seq<lexer.Token>, j: nat, e: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && (sym(ts, j, "[") || sym(ts, j, "."))
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 20
@@ -740,7 +596,7 @@ fn selector(ts: seq<lexer.Token>, j: nat, e: Expr, s: nat) -> Parsed<Expr>
   else if sym(ts, j + 1, "..") {
     match slice_end(ts, j + 2) {
       Stuck(m, p) => Stuck(m, p),
-      Got(hi, n) => Got(Expr(ESlice(e, option.None, hi), s, end_at(ts, n)), n),
+      Got(hi, n) => Got(tree.Expr(tree.ESlice(e, option.None, hi), s, end_at(ts, n)), n),
     }
   }
   else {
@@ -751,7 +607,7 @@ fn selector(ts: seq<lexer.Token>, j: nat, e: Expr, s: nat) -> Parsed<Expr>
   }
 }
 
-fn index_tail(ts: seq<lexer.Token>, k: nat, e: Expr, idx: Expr, s: nat) -> Parsed<Expr>
+fn index_tail(ts: seq<lexer.Token>, k: nat, e: tree.Expr, idx: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 20
@@ -759,15 +615,15 @@ fn index_tail(ts: seq<lexer.Token>, k: nat, e: Expr, idx: Expr, s: nat) -> Parse
   if sym(ts, k, "..") {
     match slice_end(ts, k + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(hi, n) => Got(Expr(ESlice(e, option.Some(idx), hi), s, end_at(ts, n)), n),
+      Got(hi, n) => Got(tree.Expr(tree.ESlice(e, option.Some(idx), hi), s, end_at(ts, n)), n),
     }
   }
-  else if sym(ts, k, "]") { Got(Expr(EIndex(e, idx), s, end_at(ts, k + 1)), k + 1) }
+  else if sym(ts, k, "]") { Got(tree.Expr(tree.EIndex(e, idx), s, end_at(ts, k + 1)), k + 1) }
   else { Stuck(here(ts, k, "']'"), at(ts, k)) }
 }
 
 // The upper bound of a slice, if any, and its `]`.
-fn slice_end(ts: seq<lexer.Token>, k: nat) -> Parsed<option.Option<Expr>>
+fn slice_end(ts: seq<lexer.Token>, k: nat) -> Parsed<option.Option<tree.Expr>>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 25
@@ -793,13 +649,13 @@ fn number(ts: seq<lexer.Token>, i: nat) -> nat
   match ts[i].kind { Number(v) => v, _ => 0 }
 }
 
-fn dot(ts: seq<lexer.Token>, j: nat, e: Expr, s: nat) -> Parsed<Expr>
+fn dot(ts: seq<lexer.Token>, j: nat, e: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && sym(ts, j, ".")
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 19
 {
-  if is_number(ts, j + 1) && number(ts, j + 1) < 1000 { Got(Expr(EProj(e, number(ts, j + 1)), s, end_at(ts, j + 2)), j + 2) }
-  else if is_ident(ts, j + 1) { Got(Expr(EField(e, ident(ts, j + 1)), s, end_at(ts, j + 2)), j + 2) }
+  if is_number(ts, j + 1) && number(ts, j + 1) < 1000 { Got(tree.Expr(tree.EProj(e, number(ts, j + 1)), s, end_at(ts, j + 2)), j + 2) }
+  else if is_ident(ts, j + 1) { Got(tree.Expr(tree.EField(e, ident(ts, j + 1)), s, end_at(ts, j + 2)), j + 2) }
   else { Stuck(here(ts, j + 1, "a tuple component number or a field name after '.' (as in 't.0', 'f.name')"), at(ts, j + 1)) }
 }
 
@@ -818,15 +674,15 @@ fn is_string(ts: seq<lexer.Token>, i: nat) -> bool
 }
 
 // The literal of one token at i: a number, a character, a string, true, false, or result.
-fn literal(ts: seq<lexer.Token>, i: nat) -> ExprKind
+fn literal(ts: seq<lexer.Token>, i: nat) -> tree.ExprKind
   requires i < len(ts)
 {
   match ts[i].kind {
-    Number(v) => EInt(v),
-    CharLit(c) => EChar(c),
-    StringLit(t) => EStr(t),
-    Keyword(k) => if k == "true" { EBool(true) } else if k == "false" { EBool(false) } else { EResult },
-    _ => EResult,
+    Number(v) => tree.EInt(v),
+    CharLit(c) => tree.EChar(c),
+    StringLit(t) => tree.EStr(t),
+    Keyword(k) => if k == "true" { tree.EBool(true) } else if k == "false" { tree.EBool(false) } else { tree.EResult },
+    _ => tree.EResult,
   }
 }
 
@@ -836,18 +692,18 @@ fn is_literal(ts: seq<lexer.Token>, i: nat) -> bool
   is_number(ts, i) || is_char(ts, i) || is_string(ts, i) || kw(ts, i, "true") || kw(ts, i, "false") || kw(ts, i, "result")
 }
 
-fn primary(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn primary(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 20
 {
-  if is_literal(ts, i) { Got(Expr(literal(ts, i), at(ts, i), end_at(ts, i + 1)), i + 1) }
+  if is_literal(ts, i) { Got(tree.Expr(literal(ts, i), at(ts, i), end_at(ts, i + 1)), i + 1) }
   else if is_ident(ts, i) { name_expr(ts, i) }
   else if sym(ts, i, "(") { paren(ts, i) }
   else if sym(ts, i, "[") {
     match exprs(ts, i + 1, "]") {
       Stuck(m, p) => Stuck(m, p),
-      Got(items, n) => Got(Expr(ESeq(items), at(ts, i), end_at(ts, n)), n),
+      Got(items, n) => Got(tree.Expr(tree.ESeq(items), at(ts, i), end_at(ts, n)), n),
     }
   }
   else if kw(ts, i, "if") { if_expr(ts, i) }
@@ -856,7 +712,7 @@ fn primary(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
 }
 
 // A name: a variable, a call, a call to a function of a module, or `match`.
-fn name_expr(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn name_expr(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && is_ident(ts, i)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 19
@@ -864,22 +720,22 @@ fn name_expr(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
   if ident(ts, i) == "match" && (is_ident(ts, i + 1) || kw(ts, i + 1, "result")) { match_expr(ts, i + 1, at(ts, i)) }
   else if sym(ts, i + 1, ".") && is_ident(ts, i + 2) && sym(ts, i + 3, "(") { call(ts, i + 3, ident(ts, i) + "." + ident(ts, i + 2), at(ts, i)) }
   else if sym(ts, i + 1, "(") { call(ts, i + 1, ident(ts, i), at(ts, i)) }
-  else { Got(Expr(EVar(ident(ts, i)), at(ts, i), end_at(ts, i + 1)), i + 1) }
+  else { Got(tree.Expr(tree.EVar(ident(ts, i)), at(ts, i), end_at(ts, i + 1)), i + 1) }
 }
 
-fn call(ts: seq<lexer.Token>, j: nat, name: string, s: nat) -> Parsed<Expr>
+fn call(ts: seq<lexer.Token>, j: nat, name: string, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && sym(ts, j, "(")
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 19
 {
   match exprs(ts, j + 1, ")") {
     Stuck(m, p) => Stuck(m, p),
-    Got(args, n) => Got(Expr(ECall(name, args), s, end_at(ts, n)), n),
+    Got(args, n) => Got(tree.Expr(tree.ECall(name, args), s, end_at(ts, n)), n),
   }
 }
 
 // `a, b)` or `a, b]`, just after the opening symbol: a comma may end the list.
-fn exprs(ts: seq<lexer.Token>, k: nat, close: string) -> Parsed<seq<Expr>>
+fn exprs(ts: seq<lexer.Token>, k: nat, close: string) -> Parsed<seq<tree.Expr>>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 41
@@ -887,7 +743,7 @@ fn exprs(ts: seq<lexer.Token>, k: nat, close: string) -> Parsed<seq<Expr>>
   if sym(ts, k, close) { Got([], k + 1) } else { exprs_from(ts, k, [], close) }
 }
 
-fn exprs_from(ts: seq<lexer.Token>, k: nat, acc: seq<Expr>, close: string) -> Parsed<seq<Expr>>
+fn exprs_from(ts: seq<lexer.Token>, k: nat, acc: seq<tree.Expr>, close: string) -> Parsed<seq<tree.Expr>>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 40
@@ -904,7 +760,7 @@ fn exprs_from(ts: seq<lexer.Token>, k: nat, acc: seq<Expr>, close: string) -> Pa
 }
 
 // `(e)` is e; `(a, b)` is a tuple.
-fn paren(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn paren(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && sym(ts, i, "(")
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 19
@@ -918,7 +774,7 @@ fn paren(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
   }
 }
 
-fn tuple_rest(ts: seq<lexer.Token>, j: nat, acc: seq<Expr>, s: nat) -> Parsed<Expr>
+fn tuple_rest(ts: seq<lexer.Token>, j: nat, acc: seq<tree.Expr>, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && j < len(ts)
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 40
@@ -929,12 +785,12 @@ fn tuple_rest(ts: seq<lexer.Token>, j: nat, acc: seq<Expr>, s: nat) -> Parsed<Ex
       Got(e, k) => tuple_rest(ts, k, acc + [e], s),
     }
   }
-  else if sym(ts, j, ")") { Got(Expr(ETuple(acc), s, end_at(ts, j + 1)), j + 1) }
+  else if sym(ts, j, ")") { Got(tree.Expr(tree.ETuple(acc), s, end_at(ts, j + 1)), j + 1) }
   else { Stuck(here(ts, j, "')'"), at(ts, j)) }
 }
 
 // `if c { a } else { b }`, both branches single expressions; `else if` goes on.
-fn if_expr(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn if_expr(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && kw(ts, i, "if")
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 19
@@ -945,7 +801,7 @@ fn if_expr(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
   }
 }
 
-fn if_then(ts: seq<lexer.Token>, j: nat, c: Expr, s: nat) -> Parsed<Expr>
+fn if_then(ts: seq<lexer.Token>, j: nat, c: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && sym(ts, j, "{")
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 19
@@ -956,7 +812,7 @@ fn if_then(ts: seq<lexer.Token>, j: nat, c: Expr, s: nat) -> Parsed<Expr>
   }
 }
 
-fn if_else(ts: seq<lexer.Token>, k: nat, c: Expr, a: Expr, s: nat) -> Parsed<Expr>
+fn if_else(ts: seq<lexer.Token>, k: nat, c: tree.Expr, a: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 19
@@ -965,20 +821,20 @@ fn if_else(ts: seq<lexer.Token>, k: nat, c: Expr, a: Expr, s: nat) -> Parsed<Exp
   else if kw(ts, k + 1, "if") {
     match if_expr(ts, k + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(b, n) => Got(Expr(EIf(c, a, b), s, end_at(ts, n)), n),
+      Got(b, n) => Got(tree.Expr(tree.EIf(c, a, b), s, end_at(ts, n)), n),
     }
   }
   else if sym(ts, k + 1, "{") {
     match expr(ts, k + 2) {
       Stuck(m, p) => Stuck(m, p),
-      Got(b, n) => if sym(ts, n, "}") { Got(Expr(EIf(c, a, b), s, end_at(ts, n + 1)), n + 1) } else { Stuck(here(ts, n, "'}'"), at(ts, n)) },
+      Got(b, n) => if sym(ts, n, "}") { Got(tree.Expr(tree.EIf(c, a, b), s, end_at(ts, n + 1)), n + 1) } else { Stuck(here(ts, n, "'}'"), at(ts, n)) },
     }
   }
   else { Stuck(here(ts, k + 1, "'{'"), at(ts, k + 1)) }
 }
 
 // `forall i in lo..hi: body`, or `forall x in s: body`, at the quantifier.
-fn quant(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn quant(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && (kw(ts, i, "forall") || kw(ts, i, "exists"))
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 19
@@ -993,7 +849,7 @@ fn quant(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
   }
 }
 
-fn quant_body(ts: seq<lexer.Token>, j: nat, all: bool, v: string, lo: Expr, s: nat) -> Parsed<Expr>
+fn quant_body(ts: seq<lexer.Token>, j: nat, all: bool, v: string, lo: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && j < len(ts)
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 19
@@ -1007,27 +863,27 @@ fn quant_body(ts: seq<lexer.Token>, j: nat, all: bool, v: string, lo: Expr, s: n
   else if sym(ts, j, ":") {
     match expr(ts, j + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(b, n) => Got(Expr(EQuantIn(all, v, lo, b), s, end_at(ts, n)), n),
+      Got(b, n) => Got(tree.Expr(tree.EQuantIn(all, v, lo, b), s, end_at(ts, n)), n),
     }
   }
   else { Stuck(here(ts, j, "':'"), at(ts, j)) }
 }
 
-fn range_body(ts: seq<lexer.Token>, k: nat, all: bool, v: string, lo: Expr, hi: Expr, s: nat) -> Parsed<Expr>
+fn range_body(ts: seq<lexer.Token>, k: nat, all: bool, v: string, lo: tree.Expr, hi: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && sym(ts, k, ":")
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 19
 {
   match expr(ts, k + 1) {
     Stuck(m, p) => Stuck(m, p),
-    Got(b, n) => Got(Expr(EQuant(all, v, lo, hi, b), s, end_at(ts, n)), n),
+    Got(b, n) => Got(tree.Expr(tree.EQuant(all, v, lo, hi, b), s, end_at(ts, n)), n),
   }
 }
 
 // --- match -----------------------------------------------------------------------------------
 
 // `match e { Case(a, _) => x, _ => y }`, after the word `match`, which starts at s.
-fn match_expr(ts: seq<lexer.Token>, i: nat, s: nat) -> Parsed<Expr>
+fn match_expr(ts: seq<lexer.Token>, i: nat, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 31
@@ -1039,7 +895,7 @@ fn match_expr(ts: seq<lexer.Token>, i: nat, s: nat) -> Parsed<Expr>
       else {
         match arms_from(ts, j + 1, []) {
           Stuck(m, p) => Stuck(m, p),
-          Got(arms, n) => Got(Expr(EMatch(scr, arms), s, end_at(ts, n)), n),
+          Got(arms, n) => Got(tree.Expr(tree.EMatch(scr, arms), s, end_at(ts, n)), n),
         }
       },
   }
@@ -1088,7 +944,7 @@ fn binder(ts: seq<lexer.Token>, k: nat, acc: seq<string>) -> Parsed<seq<string>>
 }
 
 // One case of a match expression, `Name(a, _) => e`.
-fn arm(ts: seq<lexer.Token>, k: nat) -> Parsed<Arm>
+fn arm(ts: seq<lexer.Token>, k: nat) -> Parsed<tree.Arm>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 40
@@ -1098,17 +954,18 @@ fn arm(ts: seq<lexer.Token>, k: nat) -> Parsed<Arm>
     Got(h, m) =>
       match expr(ts, m) {
         Stuck(m2, p) => Stuck(m2, p),
-        Got(b, n) => Got(Arm(h.0, h.1, b, at(ts, k), end_at(ts, k + 1)), n),
+        Got(b, n) => Got(tree.Arm(h.0, h.1, b, at(ts, k), end_at(ts, k + 1)), n),
       },
   }
 }
 
-fn arms_from(ts: seq<lexer.Token>, k: nat, acc: seq<Arm>) -> Parsed<seq<Arm>>
+fn arms_from(ts: seq<lexer.Token>, k: nat, acc: seq<tree.Arm>) -> Parsed<seq<tree.Arm>>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 41
 {
-  if sym(ts, k, "}") { Got(acc, k + 1) }
+  // `k + 1 < len(ts)` follows from `sym`: said again for the solver, which gave up on it once the tree grew
+  if sym(ts, k, "}") && k + 1 < len(ts) { Got(acc, k + 1) }
   else {
     match arm(ts, k) {
       Stuck(m, p) => Stuck(m, p),
@@ -1117,7 +974,7 @@ fn arms_from(ts: seq<lexer.Token>, k: nat, acc: seq<Arm>) -> Parsed<seq<Arm>>
   }
 }
 
-fn arm_next(ts: seq<lexer.Token>, n: nat, acc: seq<Arm>) -> Parsed<seq<Arm>>
+fn arm_next(ts: seq<lexer.Token>, n: nat, acc: seq<tree.Arm>) -> Parsed<seq<tree.Arm>>
   requires ok(ts) && n < len(ts)
   property match result { Got(_, r) => n < r && r < len(ts), Stuck(_, _) => true }
   decreases len(ts) - n, 42
@@ -1128,7 +985,7 @@ fn arm_next(ts: seq<lexer.Token>, n: nat, acc: seq<Arm>) -> Parsed<seq<Arm>>
 }
 
 // A `decreases` measure: `a`, or `a, b`, a tuple from the start of a to the end of b.
-fn measure(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
+fn measure(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
 {
@@ -1138,7 +995,7 @@ fn measure(ts: seq<lexer.Token>, i: nat) -> Parsed<Expr>
   }
 }
 
-fn measure_rest(ts: seq<lexer.Token>, j: nat, parts: seq<Expr>) -> Parsed<Expr>
+fn measure_rest(ts: seq<lexer.Token>, j: nat, parts: seq<tree.Expr>) -> Parsed<tree.Expr>
   requires ok(ts) && j < len(ts) && len(parts) > 0
   property match result { Got(_, n) => j <= n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j
@@ -1150,7 +1007,7 @@ fn measure_rest(ts: seq<lexer.Token>, j: nat, parts: seq<Expr>) -> Parsed<Expr>
     }
   }
   else if len(parts) == 1 { Got(parts[0], j) }
-  else { Got(Expr(ETuple(parts), parts[0].start, parts[len(parts) - 1].stop), j) }
+  else { Got(tree.Expr(tree.ETuple(parts), parts[0].start, parts[len(parts) - 1].stop), j) }
 }
 
 // --- statements ------------------------------------------------------------------------------
@@ -1158,7 +1015,7 @@ fn measure_rest(ts: seq<lexer.Token>, j: nat, parts: seq<Expr>) -> Parsed<Expr>
 // Levels: if_blocks, loop_clauses 62 > stmt_next, loop_body 61 > block 60 > stmts_from 59
 // > statement 58 > the statements 57; sarm_next 42 > sarms_from 41 > sarm 40.
 
-fn block(ts: seq<lexer.Token>, i: nat) -> Parsed<seq<Stmt>>
+fn block(ts: seq<lexer.Token>, i: nat) -> Parsed<seq<tree.Stmt>>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 60
@@ -1172,7 +1029,7 @@ fn is_end(ts: seq<lexer.Token>, k: nat) -> bool
   ts[k].kind == lexer.End
 }
 
-fn stmts_from(ts: seq<lexer.Token>, k: nat, acc: seq<Stmt>) -> Parsed<seq<Stmt>>
+fn stmts_from(ts: seq<lexer.Token>, k: nat, acc: seq<tree.Stmt>) -> Parsed<seq<tree.Stmt>>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 59
@@ -1187,12 +1044,12 @@ fn stmts_from(ts: seq<lexer.Token>, k: nat, acc: seq<Stmt>) -> Parsed<seq<Stmt>>
   }
 }
 
-fn is_final(s: Stmt) -> bool {
+fn is_final(s: tree.Stmt) -> bool {
   match s.kind { SFinal(_) => true, _ => false }
 }
 
 // After a statement: an expression without ';' ends the block.
-fn stmt_next(ts: seq<lexer.Token>, n: nat, s: Stmt, acc: seq<Stmt>) -> Parsed<seq<Stmt>>
+fn stmt_next(ts: seq<lexer.Token>, n: nat, s: tree.Stmt, acc: seq<tree.Stmt>) -> Parsed<seq<tree.Stmt>>
   requires ok(ts) && n < len(ts)
   property match result { Got(_, r) => n < r && r < len(ts), Stuck(_, _) => true }
   decreases len(ts) - n, 61
@@ -1204,7 +1061,7 @@ fn stmt_next(ts: seq<lexer.Token>, n: nat, s: Stmt, acc: seq<Stmt>) -> Parsed<se
   else { stmts_from(ts, n, acc + [s]) }
 }
 
-fn statement(ts: seq<lexer.Token>, i: nat) -> Parsed<Stmt>
+fn statement(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 58
@@ -1226,7 +1083,7 @@ fn statement(ts: seq<lexer.Token>, i: nat) -> Parsed<Stmt>
 }
 
 // `assert e;` or `return e;`.
-fn simple_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<Stmt>
+fn simple_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && (kw(ts, i, "assert") || kw(ts, i, "return"))
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
 {
@@ -1234,12 +1091,12 @@ fn simple_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<Stmt>
     Stuck(m, p) => Stuck(m, p),
     Got(e, n) =>
       if !sym(ts, n, ";") { Stuck(here(ts, n, "';'"), at(ts, n)) }
-      else if kw(ts, i, "assert") { Got(Stmt(SAssert(e), at(ts, i), end_at(ts, n + 1)), n + 1) }
-      else { Got(Stmt(SReturn(e), at(ts, i), end_at(ts, n + 1)), n + 1) },
+      else if kw(ts, i, "assert") { Got(tree.Stmt(tree.SAssert(e), at(ts, i), end_at(ts, n + 1)), n + 1) }
+      else { Got(tree.Stmt(tree.SReturn(e), at(ts, i), end_at(ts, n + 1)), n + 1) },
   }
 }
 
-fn let_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<Stmt>
+fn let_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && kw(ts, i, "let")
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
 {
@@ -1251,7 +1108,7 @@ fn let_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<Stmt>
   else { Stuck(here(ts, i + 1, "a variable name after 'let'"), at(ts, i + 1)) }
 }
 
-fn let_type(ts: seq<lexer.Token>, j: nat, mutable: bool, name: string, s: nat) -> Parsed<Stmt>
+fn let_type(ts: seq<lexer.Token>, j: nat, mutable: bool, name: string, s: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && 0 < j && j < len(ts)
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
 {
@@ -1265,7 +1122,7 @@ fn let_type(ts: seq<lexer.Token>, j: nat, mutable: bool, name: string, s: nat) -
   else { let_value(ts, j, mutable, name, option.None, s) }
 }
 
-fn let_value(ts: seq<lexer.Token>, j: nat, mutable: bool, name: string, t: option.Option<Ty>, s: nat) -> Parsed<Stmt>
+fn let_value(ts: seq<lexer.Token>, j: nat, mutable: bool, name: string, t: option.Option<tree.Ty>, s: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && j < len(ts)
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
 {
@@ -1273,24 +1130,24 @@ fn let_value(ts: seq<lexer.Token>, j: nat, mutable: bool, name: string, t: optio
   else {
     match expr(ts, j + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(v, n) => if sym(ts, n, ";") { Got(Stmt(SLet(mutable, name, t, v), s, end_at(ts, n + 1)), n + 1) } else { Stuck(here(ts, n, "';'"), at(ts, n)) },
+      Got(v, n) => if sym(ts, n, ";") { Got(tree.Stmt(tree.SLet(mutable, name, t, v), s, end_at(ts, n + 1)), n + 1) } else { Stuck(here(ts, n, "';'"), at(ts, n)) },
     }
   }
 }
 
 // `x = e;`
-fn assign(ts: seq<lexer.Token>, i: nat) -> Parsed<Stmt>
+fn assign(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && is_ident(ts, i) && sym(ts, i + 1, "=")
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
 {
   match expr(ts, i + 2) {
     Stuck(m, p) => Stuck(m, p),
-    Got(v, n) => if sym(ts, n, ";") { Got(Stmt(SAssign(ident(ts, i), v), at(ts, i), end_at(ts, n + 1)), n + 1) } else { Stuck(here(ts, n, "';'"), at(ts, n)) },
+    Got(v, n) => if sym(ts, n, ";") { Got(tree.Stmt(tree.SAssign(ident(ts, i), v), at(ts, i), end_at(ts, n + 1)), n + 1) } else { Stuck(here(ts, n, "';'"), at(ts, n)) },
   }
 }
 
 // An expression: with ';', a call of a lemma; without, the value of the block.
-fn expr_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<Stmt>
+fn expr_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && i < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
 {
@@ -1304,20 +1161,20 @@ fn no_effect() -> string {
   "this expression has no effect (Quod functions are pure); 'return' it or bind it with 'let'"
 }
 
-fn expr_end(ts: seq<lexer.Token>, n: nat, e: Expr, s: nat) -> Parsed<Stmt>
+fn expr_end(ts: seq<lexer.Token>, n: nat, e: tree.Expr, s: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && 0 < n && n < len(ts)
   property match result { Got(_, r) => n <= r && r < len(ts), Stuck(_, _) => true }
 {
-  if !sym(ts, n, ";") { Got(Stmt(SFinal(e), s, end_at(ts, n)), n) }
+  if !sym(ts, n, ";") { Got(tree.Stmt(tree.SFinal(e), s, end_at(ts, n)), n) }
   else {
     match e.kind {
-      ECall(name, args) => if name != "len" { Got(Stmt(SUse(name, args), s, end_at(ts, n + 1)), n + 1) } else { Stuck(no_effect(), e.start) },
+      ECall(name, args) => if name != "len" { Got(tree.Stmt(tree.SUse(name, args), s, end_at(ts, n + 1)), n + 1) } else { Stuck(no_effect(), e.start) },
       _ => Stuck(no_effect(), e.start),
     }
   }
 }
 
-fn if_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<Stmt>
+fn if_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && kw(ts, i, "if")
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 57
@@ -1328,7 +1185,7 @@ fn if_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<Stmt>
   }
 }
 
-fn if_blocks(ts: seq<lexer.Token>, j: nat, c: Expr, s: nat) -> Parsed<Stmt>
+fn if_blocks(ts: seq<lexer.Token>, j: nat, c: tree.Expr, s: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && j < len(ts)
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 62
@@ -1339,27 +1196,27 @@ fn if_blocks(ts: seq<lexer.Token>, j: nat, c: Expr, s: nat) -> Parsed<Stmt>
   }
 }
 
-fn if_else_stmt(ts: seq<lexer.Token>, k: nat, c: Expr, t: seq<Stmt>, s: nat) -> Parsed<Stmt>
+fn if_else_stmt(ts: seq<lexer.Token>, k: nat, c: tree.Expr, t: seq<tree.Stmt>, s: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && 0 < k && k < len(ts)
   property match result { Got(_, n) => k <= n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 57
 {
-  if !kw(ts, k, "else") { Got(Stmt(SIf(c, t, false, []), s, end_at(ts, k)), k) }
+  if !kw(ts, k, "else") { Got(tree.Stmt(tree.SIf(c, t, false, []), s, end_at(ts, k)), k) }
   else if kw(ts, k + 1, "if") {
     match if_stmt(ts, k + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(e, n) => Got(Stmt(SIf(c, t, true, [e]), s, end_at(ts, n)), n),
+      Got(e, n) => Got(tree.Stmt(tree.SIf(c, t, true, [e]), s, end_at(ts, n)), n),
     }
   }
   else {
     match block(ts, k + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(e, n) => Got(Stmt(SIf(c, t, true, e), s, end_at(ts, n)), n),
+      Got(e, n) => Got(tree.Stmt(tree.SIf(c, t, true, e), s, end_at(ts, n)), n),
     }
   }
 }
 
-fn while_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<Stmt>
+fn while_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && kw(ts, i, "while")
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 57
@@ -1372,8 +1229,8 @@ fn while_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<Stmt>
 
 // The invariants and the measure of a loop, as they are read.
 struct LoopHead {
-  invs: seq<Expr>,
-  dec: option.Option<Expr>,
+  invs: seq<tree.Expr>,
+  dec: option.Option<tree.Expr>,
 }
 
 fn loop_clause(ts: seq<lexer.Token>, j: nat, h: LoopHead) -> Parsed<LoopHead>
@@ -1395,7 +1252,7 @@ fn loop_clause(ts: seq<lexer.Token>, j: nat, h: LoopHead) -> Parsed<LoopHead>
   }
 }
 
-fn loop_clauses(ts: seq<lexer.Token>, j: nat, c: Expr, h: LoopHead, s: nat) -> Parsed<Stmt>
+fn loop_clauses(ts: seq<lexer.Token>, j: nat, c: tree.Expr, h: LoopHead, s: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && j < len(ts)
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 62
@@ -1409,14 +1266,14 @@ fn loop_clauses(ts: seq<lexer.Token>, j: nat, c: Expr, h: LoopHead, s: nat) -> P
   else { loop_body(ts, j, c, h, s) }
 }
 
-fn loop_body(ts: seq<lexer.Token>, j: nat, c: Expr, h: LoopHead, s: nat) -> Parsed<Stmt>
+fn loop_body(ts: seq<lexer.Token>, j: nat, c: tree.Expr, h: LoopHead, s: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && j < len(ts)
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 61
 {
   match block(ts, j) {
     Stuck(m, p) => Stuck(m, p),
-    Got(b, n) => Got(Stmt(SWhile(c, h.invs, h.dec, b), s, end_at(ts, n)), n),
+    Got(b, n) => Got(tree.Stmt(tree.SWhile(c, h.invs, h.dec, b), s, end_at(ts, n)), n),
   }
 }
 
@@ -1442,7 +1299,7 @@ fn head_then_block(ts: seq<lexer.Token>, k: nat) -> bool
   }
 }
 
-fn match_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<Stmt>
+fn match_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Stmt>
   requires ok(ts) && i + 1 < len(ts)
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 57
@@ -1454,13 +1311,13 @@ fn match_stmt(ts: seq<lexer.Token>, i: nat) -> Parsed<Stmt>
       else {
         match sarms_from(ts, j + 1, []) {
           Stuck(m, p) => Stuck(m, p),
-          Got(arms, n) => Got(Stmt(SMatch(scr, arms), at(ts, i), end_at(ts, n)), n),
+          Got(arms, n) => Got(tree.Stmt(tree.SMatch(scr, arms), at(ts, i), end_at(ts, n)), n),
         }
       },
   }
 }
 
-fn sarm(ts: seq<lexer.Token>, k: nat) -> Parsed<SArm>
+fn sarm(ts: seq<lexer.Token>, k: nat) -> Parsed<tree.SArm>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 40
@@ -1472,18 +1329,19 @@ fn sarm(ts: seq<lexer.Token>, k: nat) -> Parsed<SArm>
       else {
         match block(ts, m) {
           Stuck(m2, p) => Stuck(m2, p),
-          Got(b, n) => Got(SArm(h.0, h.1, b, at(ts, k), end_at(ts, k + 1)), n),
+          Got(b, n) => Got(tree.SArm(h.0, h.1, b, at(ts, k), end_at(ts, k + 1)), n),
         }
       },
   }
 }
 
-fn sarms_from(ts: seq<lexer.Token>, k: nat, acc: seq<SArm>) -> Parsed<seq<SArm>>
+fn sarms_from(ts: seq<lexer.Token>, k: nat, acc: seq<tree.SArm>) -> Parsed<seq<tree.SArm>>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 41
 {
-  if sym(ts, k, "}") { Got(acc, k + 1) }
+  // `k + 1 < len(ts)` follows from `sym`: said again for the solver, which gave up on it once the tree grew
+  if sym(ts, k, "}") && k + 1 < len(ts) { Got(acc, k + 1) }
   else {
     match sarm(ts, k) {
       Stuck(m, p) => Stuck(m, p),
@@ -1492,7 +1350,7 @@ fn sarms_from(ts: seq<lexer.Token>, k: nat, acc: seq<SArm>) -> Parsed<seq<SArm>>
   }
 }
 
-fn sarm_next(ts: seq<lexer.Token>, n: nat, acc: seq<SArm>) -> Parsed<seq<SArm>>
+fn sarm_next(ts: seq<lexer.Token>, n: nat, acc: seq<tree.SArm>) -> Parsed<seq<tree.SArm>>
   requires ok(ts) && n < len(ts)
   property match result { Got(_, r) => n < r && r < len(ts), Stuck(_, _) => true }
   decreases len(ts) - n, 42
@@ -1503,7 +1361,7 @@ fn sarm_next(ts: seq<lexer.Token>, n: nat, acc: seq<SArm>) -> Parsed<seq<SArm>>
 // --- functions -------------------------------------------------------------------------------
 
 // A block that holds only an expression, or an if/else whose branches do, is an expression body.
-fn as_expr(st: Stmt) -> option.Option<Expr>
+fn as_expr(st: tree.Stmt) -> option.Option<tree.Expr>
   decreases st
 {
   match st.kind {
@@ -1514,19 +1372,19 @@ fn as_expr(st: Stmt) -> option.Option<Expr>
   }
 }
 
-fn both(a: option.Option<Expr>, b: option.Option<Expr>, c: Expr, s: nat, e: nat) -> option.Option<Expr> {
+fn both(a: option.Option<tree.Expr>, b: option.Option<tree.Expr>, c: tree.Expr, s: nat, e: nat) -> option.Option<tree.Expr> {
   match a {
     None => option.None,
-    Some(x) => match b { None => option.None, Some(y) => option.Some(Expr(EIf(c, x, y), s, e)) },
+    Some(x) => match b { None => option.None, Some(y) => option.Some(tree.Expr(tree.EIf(c, x, y), s, e)) },
   }
 }
 
-fn classify(items: seq<Stmt>) -> Body {
-  if len(items) != 1 { StmtBody(items) }
+fn classify(items: seq<tree.Stmt>) -> tree.Body {
+  if len(items) != 1 { tree.StmtBody(items) }
   else {
     match as_expr(items[0]) {
-      None => StmtBody(items),
-      Some(e) => ExprBody(e),
+      None => tree.StmtBody(items),
+      Some(e) => tree.ExprBody(e),
     }
   }
 }
@@ -1550,7 +1408,7 @@ fn type_params(ts: seq<lexer.Token>, k: nat, acc: seq<string>) -> Parsed<seq<str
   else { Stuck(here(ts, k + 1, "'>'"), at(ts, k + 1)) }
 }
 
-fn param(ts: seq<lexer.Token>, k: nat) -> Parsed<Param>
+fn param(ts: seq<lexer.Token>, k: nat) -> Parsed<tree.Param>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
 {
@@ -1559,13 +1417,13 @@ fn param(ts: seq<lexer.Token>, k: nat) -> Parsed<Param>
   else {
     match ty(ts, k + 2) {
       Stuck(m, p) => Stuck(m, p),
-      Got(t, n) => Got(Param(ident(ts, k), t, at(ts, k), end_at(ts, n)), n),
+      Got(t, n) => Got(tree.Param(ident(ts, k), t, at(ts, k), end_at(ts, n)), n),
     }
   }
 }
 
 // The parameters, after `(`: a comma may end the list.
-fn params_from(ts: seq<lexer.Token>, k: nat, acc: seq<Param>) -> Parsed<seq<Param>>
+fn params_from(ts: seq<lexer.Token>, k: nat, acc: seq<tree.Param>) -> Parsed<seq<tree.Param>>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 1
@@ -1579,7 +1437,7 @@ fn params_from(ts: seq<lexer.Token>, k: nat, acc: seq<Param>) -> Parsed<seq<Para
   }
 }
 
-fn param_next(ts: seq<lexer.Token>, m: nat, acc: seq<Param>) -> Parsed<seq<Param>>
+fn param_next(ts: seq<lexer.Token>, m: nat, acc: seq<tree.Param>) -> Parsed<seq<tree.Param>>
   requires ok(ts) && m < len(ts) && len(acc) > 0
   property match result { Got(_, n) => m < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - m, 0
@@ -1594,8 +1452,8 @@ fn param_next(ts: seq<lexer.Token>, m: nat, acc: seq<Param>) -> Parsed<seq<Param
 struct Head {
   name: string,
   generics: seq<string>,
-  params: seq<Param>,
-  ret: Ty,
+  params: seq<tree.Param>,
+  ret: tree.Ty,
   is_lemma: bool,
   is_private: bool,
   start: nat,
@@ -1603,16 +1461,16 @@ struct Head {
 
 // The contract of a function, as it is read.
 struct Clauses {
-  pre: seq<Expr>,
-  post: seq<Expr>,
-  props: seq<Expr>,
-  relax: option.Option<Loose>,
-  measure: option.Option<Expr>,
+  pre: seq<tree.Expr>,
+  post: seq<tree.Expr>,
+  props: seq<tree.Expr>,
+  relax: option.Option<tree.Loose>,
+  measure: option.Option<tree.Expr>,
   run_by: option.Option<string>,
 }
 
 // `fn name<T>(params) -> type contract { body }`, or `lemma`, at `fn` or `lemma`.
-fn fn_decl(ts: seq<lexer.Token>, i: nat, private: bool) -> Parsed<FnDecl>
+fn fn_decl(ts: seq<lexer.Token>, i: nat, private: bool) -> Parsed<tree.FnDecl>
   requires ok(ts) && (kw(ts, i, "fn") || kw(ts, i, "lemma"))
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
 {
@@ -1624,12 +1482,12 @@ fn fn_decl(ts: seq<lexer.Token>, i: nat, private: bool) -> Parsed<FnDecl>
       Stuck(m, p) => Stuck(m, p),
       Got(gs, j) =>
         if kw(ts, i, "lemma") && len(gs) > 0 { Stuck("a lemma cannot be generic: write a generic function that returns a bool", at(ts, i + 2)) }
-        else { fn_params(ts, j, Head(ident(ts, i + 1), gs, [], TyBool, kw(ts, i, "lemma"), private, at(ts, i))) },
+        else { fn_params(ts, j, Head(ident(ts, i + 1), gs, [], tree.TyBool, kw(ts, i, "lemma"), private, at(ts, i))) },
     }
   }
 }
 
-fn fn_params(ts: seq<lexer.Token>, j: nat, h: Head) -> Parsed<FnDecl>
+fn fn_params(ts: seq<lexer.Token>, j: nat, h: Head) -> Parsed<tree.FnDecl>
   requires ok(ts) && j < len(ts)
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
 {
@@ -1646,7 +1504,7 @@ fn no_clauses() -> Clauses {
   Clauses([], [], [], option.None, option.None, option.None)
 }
 
-fn fn_ret(ts: seq<lexer.Token>, k: nat, h: Head) -> Parsed<FnDecl>
+fn fn_ret(ts: seq<lexer.Token>, k: nat, h: Head) -> Parsed<tree.FnDecl>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
 {
@@ -1669,7 +1527,7 @@ fn is_clause(ts: seq<lexer.Token>, j: nat) -> bool
   kw(ts, j, "requires") || kw(ts, j, "ensures") || word(ts, j, "property") || kw(ts, j, "loose") || word(ts, j, "run_by") || kw(ts, j, "decreases")
 }
 
-fn fn_clauses(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<FnDecl>
+fn fn_clauses(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<tree.FnDecl>
   requires ok(ts) && j < len(ts)
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j
@@ -1683,7 +1541,7 @@ fn fn_clauses(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<FnDec
   else { fn_body(ts, j, h, c) }
 }
 
-fn with_expr(c: Clauses, which: nat, e: Expr) -> Clauses {
+fn with_expr(c: Clauses, which: nat, e: tree.Expr) -> Clauses {
   if which == 0 { Clauses(c.pre + [e], c.post, c.props, c.relax, c.measure, c.run_by) }
   else if which == 1 { Clauses(c.pre, c.post + [e], c.props, c.relax, c.measure, c.run_by) }
   else { Clauses(c.pre, c.post, c.props + [e], c.relax, c.measure, c.run_by) }
@@ -1733,7 +1591,7 @@ fn loose_relation(ts: seq<lexer.Token>, k: nat, a: string, b: string, c: Clauses
 {
   match expr(ts, k) {
     Stuck(m, p) => Stuck(m, p),
-    Got(e, n) => Got(Clauses(c.pre, c.post, c.props, option.Some(Loose(a, b, e)), c.measure, c.run_by), n),
+    Got(e, n) => Got(Clauses(c.pre, c.post, c.props, option.Some(tree.Loose(a, b, e)), c.measure, c.run_by), n),
   }
 }
 
@@ -1759,7 +1617,7 @@ fn decreases_clause(ts: seq<lexer.Token>, j: nat, c: Clauses) -> Parsed<Clauses>
   }
 }
 
-fn fn_body(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<FnDecl>
+fn fn_body(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<tree.FnDecl>
   requires ok(ts) && j < len(ts)
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
 {
@@ -1769,8 +1627,8 @@ fn fn_body(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<FnDecl>
     match block(ts, j) {
       Stuck(m, p) => Stuck(m, p),
       Got(items, n) =>
-        Got(FnDecl(h.name, h.params, h.ret, c.pre, c.post, c.props, c.relax, c.measure,
-                   if h.is_lemma { StmtBody(items) } else { classify(items) },
+        Got(tree.FnDecl(h.name, h.params, h.ret, c.pre, c.post, c.props, c.relax, c.measure,
+                   if h.is_lemma { tree.StmtBody(items) } else { classify(items) },
                    h.is_lemma, c.run_by, h.generics, h.is_private, h.start, end_at(ts, n)), n),
     }
   }
@@ -1779,7 +1637,7 @@ fn fn_body(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<FnDecl>
 // --- type declarations -----------------------------------------------------------------------
 
 // `struct Name { a: int, b: string }` or `enum Name { A, B(int, string) }`, at `struct` or `enum`.
-fn type_decl(ts: seq<lexer.Token>, i: nat) -> Parsed<TypeDecl>
+fn type_decl(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.TypeDecl>
   requires ok(ts) && (word(ts, i, "struct") || word(ts, i, "enum"))
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
 {
@@ -1797,27 +1655,27 @@ fn type_decl(ts: seq<lexer.Token>, i: nat) -> Parsed<TypeDecl>
   }
 }
 
-fn struct_body(ts: seq<lexer.Token>, k: nat, name: string, gs: seq<string>, s: nat) -> Parsed<TypeDecl>
+fn struct_body(ts: seq<lexer.Token>, k: nat, name: string, gs: seq<string>, s: nat) -> Parsed<tree.TypeDecl>
   requires ok(ts) && 0 < k && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
 {
   match fields_from(ts, k, []) {
     Stuck(m, p) => Stuck(m, p),
-    Got(fs, n) => Got(TypeDecl(name, gs, true, [Case(name, fs)], s, end_at(ts, n)), n),
+    Got(fs, n) => Got(tree.TypeDecl(name, gs, true, [tree.Case(name, fs)], s, end_at(ts, n)), n),
   }
 }
 
-fn enum_body(ts: seq<lexer.Token>, k: nat, name: string, gs: seq<string>, s: nat) -> Parsed<TypeDecl>
+fn enum_body(ts: seq<lexer.Token>, k: nat, name: string, gs: seq<string>, s: nat) -> Parsed<tree.TypeDecl>
   requires ok(ts) && 0 < k && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
 {
   match cases_from(ts, k, []) {
     Stuck(m, p) => Stuck(m, p),
-    Got(cs, n) => Got(TypeDecl(name, gs, false, cs, s, end_at(ts, n)), n),
+    Got(cs, n) => Got(tree.TypeDecl(name, gs, false, cs, s, end_at(ts, n)), n),
   }
 }
 
-fn field(ts: seq<lexer.Token>, k: nat) -> Parsed<Field>
+fn field(ts: seq<lexer.Token>, k: nat) -> Parsed<tree.Field>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
 {
@@ -1826,12 +1684,12 @@ fn field(ts: seq<lexer.Token>, k: nat) -> Parsed<Field>
   else {
     match ty(ts, k + 2) {
       Stuck(m, p) => Stuck(m, p),
-      Got(t, n) => Got(Field(ident(ts, k), t), n),
+      Got(t, n) => Got(tree.Field(ident(ts, k), t), n),
     }
   }
 }
 
-fn fields_from(ts: seq<lexer.Token>, k: nat, acc: seq<Field>) -> Parsed<seq<Field>>
+fn fields_from(ts: seq<lexer.Token>, k: nat, acc: seq<tree.Field>) -> Parsed<seq<tree.Field>>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 1
@@ -1845,7 +1703,7 @@ fn fields_from(ts: seq<lexer.Token>, k: nat, acc: seq<Field>) -> Parsed<seq<Fiel
   }
 }
 
-fn field_next(ts: seq<lexer.Token>, n: nat, acc: seq<Field>) -> Parsed<seq<Field>>
+fn field_next(ts: seq<lexer.Token>, n: nat, acc: seq<tree.Field>) -> Parsed<seq<tree.Field>>
   requires ok(ts) && n < len(ts)
   property match result { Got(_, r) => n < r && r < len(ts), Stuck(_, _) => true }
   decreases len(ts) - n, 2
@@ -1855,7 +1713,7 @@ fn field_next(ts: seq<lexer.Token>, n: nat, acc: seq<Field>) -> Parsed<seq<Field
   else { Stuck(here(ts, n, "',' or '}'"), at(ts, n)) }
 }
 
-fn case_decl(ts: seq<lexer.Token>, k: nat) -> Parsed<Case>
+fn case_decl(ts: seq<lexer.Token>, k: nat) -> Parsed<tree.Case>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
 {
@@ -1863,13 +1721,13 @@ fn case_decl(ts: seq<lexer.Token>, k: nat) -> Parsed<Case>
   else if sym(ts, k + 1, "(") {
     match case_fields(ts, k + 2, []) {
       Stuck(m, p) => Stuck(m, p),
-      Got(fs, n) => Got(Case(ident(ts, k), fs), n),
+      Got(fs, n) => Got(tree.Case(ident(ts, k), fs), n),
     }
   }
-  else { Got(Case(ident(ts, k), []), k + 1) }
+  else { Got(tree.Case(ident(ts, k), []), k + 1) }
 }
 
-fn cases_from(ts: seq<lexer.Token>, k: nat, acc: seq<Case>) -> Parsed<seq<Case>>
+fn cases_from(ts: seq<lexer.Token>, k: nat, acc: seq<tree.Case>) -> Parsed<seq<tree.Case>>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 1
@@ -1883,7 +1741,7 @@ fn cases_from(ts: seq<lexer.Token>, k: nat, acc: seq<Case>) -> Parsed<seq<Case>>
   }
 }
 
-fn case_next(ts: seq<lexer.Token>, n: nat, acc: seq<Case>) -> Parsed<seq<Case>>
+fn case_next(ts: seq<lexer.Token>, n: nat, acc: seq<tree.Case>) -> Parsed<seq<tree.Case>>
   requires ok(ts) && n < len(ts)
   property match result { Got(_, r) => n < r && r < len(ts), Stuck(_, _) => true }
   decreases len(ts) - n, 2
@@ -1894,25 +1752,25 @@ fn case_next(ts: seq<lexer.Token>, n: nat, acc: seq<Case>) -> Parsed<seq<Case>>
 }
 
 // A field of a case: `value: int`, or `int`, named by its place.
-fn case_field(ts: seq<lexer.Token>, k: nat, count: nat) -> Parsed<Field>
+fn case_field(ts: seq<lexer.Token>, k: nat, count: nat) -> Parsed<tree.Field>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
 {
   if is_ident(ts, k) && sym(ts, k + 1, ":") {
     match ty(ts, k + 2) {
       Stuck(m, p) => Stuck(m, p),
-      Got(t, n) => Got(Field(ident(ts, k), t), n),
+      Got(t, n) => Got(tree.Field(ident(ts, k), t), n),
     }
   }
   else {
     match ty(ts, k) {
       Stuck(m, p) => Stuck(m, p),
-      Got(t, n) => Got(Field("f" + strings.int_to_string(count), t), n),
+      Got(t, n) => Got(tree.Field("f" + strings.int_to_string(count), t), n),
     }
   }
 }
 
-fn case_fields(ts: seq<lexer.Token>, k: nat, acc: seq<Field>) -> Parsed<seq<Field>>
+fn case_fields(ts: seq<lexer.Token>, k: nat, acc: seq<tree.Field>) -> Parsed<seq<tree.Field>>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k, 1
@@ -1926,7 +1784,7 @@ fn case_fields(ts: seq<lexer.Token>, k: nat, acc: seq<Field>) -> Parsed<seq<Fiel
   }
 }
 
-fn case_field_next(ts: seq<lexer.Token>, n: nat, acc: seq<Field>) -> Parsed<seq<Field>>
+fn case_field_next(ts: seq<lexer.Token>, n: nat, acc: seq<tree.Field>) -> Parsed<seq<tree.Field>>
   requires ok(ts) && n < len(ts)
   property match result { Got(_, r) => n < r && r < len(ts), Stuck(_, _) => true }
   decreases len(ts) - n, 2
@@ -1937,8 +1795,8 @@ fn case_field_next(ts: seq<lexer.Token>, n: nat, acc: seq<Field>) -> Parsed<seq<
 // --- the program -----------------------------------------------------------------------------
 
 enum Item {
-  IFn(FnDecl),
-  IType(TypeDecl),
+  IFn(tree.FnDecl),
+  IType(tree.TypeDecl),
 }
 
 fn item(ts: seq<lexer.Token>, k: nat) -> Parsed<Item>
@@ -1967,14 +1825,14 @@ fn fn_item(ts: seq<lexer.Token>, k: nat, private: bool) -> Parsed<Item>
   }
 }
 
-fn with_item(p: Program, it: Item) -> Program {
+fn with_item(p: tree.Program, it: Item) -> tree.Program {
   match it {
-    IFn(f) => Program(p.imports, p.types, p.fns + [f]),
-    IType(t) => Program(p.imports, p.types + [t], p.fns),
+    IFn(f) => tree.Program(p.imports, p.types, p.fns + [f]),
+    IType(t) => tree.Program(p.imports, p.types + [t], p.fns),
   }
 }
 
-fn items_from(ts: seq<lexer.Token>, k: nat, p: Program) -> Parsed<Program>
+fn items_from(ts: seq<lexer.Token>, k: nat, p: tree.Program) -> Parsed<tree.Program>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k <= n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - k
@@ -1988,14 +1846,28 @@ fn items_from(ts: seq<lexer.Token>, k: nat, p: Program) -> Parsed<Program>
   }
 }
 
-fn imports_from(ts: seq<lexer.Token>, k: nat, acc: seq<string>) -> Parsed<Program>
+// Where the imports at the top of the file end: at the first token that does not start `import name`.
+fn imports_end(ts: seq<lexer.Token>, k: nat) -> nat
   requires ok(ts) && k < len(ts)
-  property match result { Got(_, n) => k <= n && n < len(ts), Stuck(_, _) => true }
+  property k <= result && result < len(ts)
   decreases len(ts) - k
 {
-  if !word(ts, k, "import") { items_from(ts, k, Program(acc, [], [])) }
-  else if !is_ident(ts, k + 1) { Stuck(here(ts, k + 1, "a module name after 'import', the name of a file without '.quod'"), at(ts, k + 1)) }
-  else { imports_from(ts, k + 2, acc + [ident(ts, k + 1)]) }
+  if word(ts, k, "import") && is_ident(ts, k + 1) { imports_end(ts, k + 2) } else { k }
+}
+
+// The imports from k to n, each `import name`.
+fn imports_list(ts: seq<lexer.Token>, k: nat, n: nat) -> seq<tree.Import>
+  requires n < len(ts)
+  decreases n - k
+{
+  if k + 1 >= n { [] } else { [import_at(ts, k)] + imports_list(ts, k + 2, n) }
+}
+
+// `import name` at k: the name, and where the word `import` is.
+fn import_at(ts: seq<lexer.Token>, k: nat) -> tree.Import
+  requires k + 1 < len(ts)
+{
+  tree.Import(ident(ts, k + 1), ts[k].start, ts[k].stop)
 }
 
 fn bad(t: lexer.Token) -> option.Option<string> {
@@ -2017,8 +1889,13 @@ fn parse_tokens(toks: seq<lexer.Token>, size: nat) -> Outcome {
 fn parse_all(ts: seq<lexer.Token>) -> Outcome
   requires ok(ts)
 {
-  match imports_from(ts, 0, []) {
-    Stuck(m, p) => Rejected(m, p),
-    Got(prog, _) => Done(prog),
+  if word(ts, imports_end(ts, 0), "import") {
+    Rejected(here(ts, imports_end(ts, 0) + 1, "a module name after 'import', the name of a file without '.quod'"), at(ts, imports_end(ts, 0) + 1))
+  }
+  else {
+    match items_from(ts, imports_end(ts, 0), tree.Program(imports_list(ts, 0, imports_end(ts, 0)), [], [])) {
+      Stuck(m, p) => Rejected(m, p),
+      Got(prog, _) => Done(prog),
+    }
   }
 }
