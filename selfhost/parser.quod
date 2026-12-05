@@ -1274,14 +1274,14 @@ fn loop_clause(ts: seq<lexer.Token>, j: nat, h: LoopHead) -> Parsed<LoopHead>
   if kw(ts, j, "invariant") {
     match expr(ts, j + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(e, n) => Got(LoopHead(h.invs + [e], h.dec), n),
+      Got(e, n) => Got(h with { invs: h.invs + [e] }, n),
     }
   }
   else if option.is_some(h.dec) { Stuck("a loop has at most one 'decreases' clause", at(ts, j)) }
   else {
     match measure(ts, j + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(e, n) => Got(LoopHead(h.invs, option.Some(e)), n),
+      Got(e, n) => Got(h with { dec: option.Some(e) }, n),
     }
   }
 }
@@ -1529,7 +1529,7 @@ fn fn_params(ts: seq<lexer.Token>, j: nat, h: Head) -> Parsed<tree.FnDecl>
   else {
     match params_from(ts, j + 1, []) {
       Stuck(m, p) => Stuck(m, p),
-      Got(ps, k) => fn_ret(ts, k, Head(h.name, h.generics, ps, h.ret, h.is_lemma, h.is_private, h.start)),
+      Got(ps, k) => fn_ret(ts, k, h with { params: ps }),
     }
   }
 }
@@ -1550,7 +1550,7 @@ fn fn_ret(ts: seq<lexer.Token>, k: nat, h: Head) -> Parsed<tree.FnDecl>
   else {
     match ty(ts, k + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(t, n) => fn_clauses(ts, n, Head(h.name, h.generics, h.params, t, false, h.is_private, h.start), no_clauses()),
+      Got(t, n) => fn_clauses(ts, n, h with { ret: t, is_lemma: false }, no_clauses()),
     }
   }
 }
@@ -1576,9 +1576,9 @@ fn fn_clauses(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<tree.
 }
 
 fn with_expr(c: Clauses, which: nat, e: tree.Expr) -> Clauses {
-  if which == 0 { Clauses(c.pre + [e], c.post, c.props, c.relax, c.measure, c.run_by) }
-  else if which == 1 { Clauses(c.pre, c.post + [e], c.props, c.relax, c.measure, c.run_by) }
-  else { Clauses(c.pre, c.post, c.props + [e], c.relax, c.measure, c.run_by) }
+  if which == 0 { c with { pre: c.pre + [e] } }
+  else if which == 1 { c with { post: c.post + [e] } }
+  else { c with { props: c.props + [e] } }
 }
 
 fn clause(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<Clauses>
@@ -1625,7 +1625,7 @@ fn loose_relation(ts: seq<lexer.Token>, k: nat, a: string, b: string, c: Clauses
 {
   match expr(ts, k) {
     Stuck(m, p) => Stuck(m, p),
-    Got(e, n) => Got(Clauses(c.pre, c.post, c.props, option.Some(tree.Loose(a, b, e)), c.measure, c.run_by), n),
+    Got(e, n) => Got(c with { relax: option.Some(tree.Loose(a, b, e)) }, n),
   }
 }
 
@@ -1635,7 +1635,7 @@ fn run_by_clause(ts: seq<lexer.Token>, j: nat, c: Clauses) -> Parsed<Clauses>
 {
   if option.is_some(c.run_by) { Stuck("a function has at most one 'run_by' clause", at(ts, j)) }
   else if !is_ident(ts, j + 1) { Stuck(here(ts, j + 1, "the name of the function that runs this one"), at(ts, j + 1)) }
-  else { Got(Clauses(c.pre, c.post, c.props, c.relax, c.measure, option.Some(ident(ts, j + 1))), j + 2) }
+  else { Got(c with { run_by: option.Some(ident(ts, j + 1)) }, j + 2) }
 }
 
 fn decreases_clause(ts: seq<lexer.Token>, j: nat, c: Clauses) -> Parsed<Clauses>
@@ -1646,7 +1646,7 @@ fn decreases_clause(ts: seq<lexer.Token>, j: nat, c: Clauses) -> Parsed<Clauses>
   else {
     match measure(ts, j + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(e, n) => Got(Clauses(c.pre, c.post, c.props, c.relax, option.Some(e), c.run_by), n),
+      Got(e, n) => Got(c with { measure: option.Some(e) }, n),
     }
   }
 }

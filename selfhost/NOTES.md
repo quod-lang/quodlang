@@ -275,9 +275,15 @@ same errors and the same typed trees on a set of programs that use it, and the f
    every obligation pass within the default time limit.
 4. **`in` works on maps and sets, not on sequences.** A search function (`place_in`) took its
    place.
+5. **The compiler in Quod now uses it.** 42 places rebuilt a struct field by field to change one
+   or two fields: 25 in the type checker (most on its state `St`, 8 fields), 10 in the parser,
+   4 in `modules.quod`, 3 in the generator. A script rewrote them as `with`; it skipped the
+   places where the variable was of another type with fields of the same names (`R(fail(e),
+   ms.st)`). Every file was proved again at the first try, with the same counts of obligations
+   (629, 1,428, 1,873, 1,478), and the fixpoint holds. Two `nat` fields side by side
+   (`key_start`, `key_stop`) can no longer be swapped by mistake in these places.
 
 ### Next
 
 - The C# generator, with the choice of the version of C#.
 - A Quod-in-Quod compiler that covers the whole command line would be the mark of 1.0.0.
-- Use `with` in the compiler in Quod itself, where it rebuilds a state field by field.

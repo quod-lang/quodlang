@@ -1706,15 +1706,14 @@ fn gen_fn(cx0: Cx, f0: typed.TFn, all: bool, n: nat) -> Out {
 }
 
 fn gen_fn_as(cx0: Cx, f: typed.TFn, all: bool, n: nat) -> Out {
-  match require_checks(Cx(cx0.d, cx0.checks, cx0.local, f.name in cx0.checks, set_of([])), f, requires_kept(not_true(f.pre, 0), all, true, 0), 0, n) {
+  match require_checks(cx0 with { checking: f.name in cx0.checks, in_place: set_of([]) }, f, requires_kept(not_true(f.pre, 0), all, true, 0), 0, n) {
     Out(enforced, n1) =>
-      match gen_body(Cx(cx0.d, cx0.checks, cx0.local, f.name in cx0.checks,
-                        match f.body { TStmtBody(items) => appendable(items, f.name in cx0.checks), TExprBody(_) => set_of([]) }), f, n1) {
+      match gen_body(cx0 with { checking: f.name in cx0.checks, in_place: match f.body { TStmtBody(items) => appendable(items, f.name in cx0.checks), TExprBody(_) => set_of([]) } }, f, n1) {
         Out(body, n2) =>
           Out((if f.is_private { "" }
                else {
                  "def " + py_name(f.name) + "(" + params_text(f.params, 0) + ") -> " + py_type(f.ret) + ":\n"
-                 + doc_text(doc_lines(Cx(cx0.d, cx0.checks, cx0.local, f.name in cx0.checks, set_of([])), f, all))
+                 + doc_text(doc_lines(cx0 with { checking: f.name in cx0.checks, in_place: set_of([]) }, f, all))
                  + nat_checks(f, all, 0) + enforced
                  + "    return " + impl_name(f.name) + "(" + args_text(f.params, 0) + ")\n\n\n"
                })

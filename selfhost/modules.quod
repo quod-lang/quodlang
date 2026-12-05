@@ -136,7 +136,7 @@ fn visit(mods: map<string, Source>, root_name: string, path: string, stack: seq<
   else if p.imports[k].name in w.known { visit(mods, root_name, path, stack, p, k + 1, w, fuel) }
   else {
     visit(mods, root_name, path, stack, p, k + 1,
-          enter(mods, root_name, path, stack, p.imports[k], Walk(w.errors, w.warnings, add(w.known, p.imports[k].name), w.order), fuel), fuel)
+          enter(mods, root_name, path, stack, p.imports[k], w with { known: add(w.known, p.imports[k].name) }, fuel), fuel)
   }
 }
 
@@ -160,17 +160,17 @@ fn enter(mods: map<string, Source>, root_name: string, path: string, stack: seq<
 // A local file that hides a module of the standard library: a warning.
 fn shadow(mods: map<string, Source>, path: string, imp: tree.Import, w: Walk) -> Walk {
   if imp.name in mods && mods[imp.name].local && mods[imp.name].library {
-    Walk(w.errors, w.warnings + [MDiag(path, imp.start, imp.stop, "", "the file " + imp.name + ".quod hides the module '" + imp.name + "' of the standard library", false)], w.known, w.order)
+    w with { warnings: w.warnings + [MDiag(path, imp.start, imp.stop, "", "the file " + imp.name + ".quod hides the module '" + imp.name + "' of the standard library", false)] }
   }
   else { w }
 }
 
 fn with_error(w: Walk, d: MDiag) -> Walk {
-  Walk(w.errors + [d], w.warnings, w.known, w.order)
+  w with { errors: w.errors + [d] }
 }
 
 fn with_order(w: Walk, name: string) -> Walk {
-  Walk(w.errors, w.warnings, w.known, w.order + [name])
+  w with { order: w.order + [name] }
 }
 
 // Once the graph is read: the calls each module may not make, then the flattened program.

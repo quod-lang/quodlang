@@ -105,7 +105,7 @@ struct RT {
 }
 
 fn err(st: St, start: nat, stop: nat, fn_name: string, message: string) -> St {
-  St(st.errs + [typed.Diag(start, stop, fn_name, message, fn_name)], st.key_start, st.key_stop, st.key_owner, st.scopes, st.temps, st.lemmas, st.g)
+  st with { errs: st.errs + [typed.Diag(start, stop, fn_name, message, fn_name)] }
 }
 
 fn err_at(st: St, e: typed.TExpr, ctx: Ctx, message: string) -> St {
@@ -113,16 +113,16 @@ fn err_at(st: St, e: typed.TExpr, ctx: Ctx, message: string) -> St {
 }
 
 fn with_key(st: St, start: nat, stop: nat, owner: string) -> St {
-  St(st.errs, start, stop, owner, st.scopes, st.temps, st.lemmas, st.g)
+  st with { key_start: start, key_stop: stop, key_owner: owner }
 }
 
 // An error about a type, with no function: in the file of the module of `owner`.
 fn err_in(st: St, start: nat, stop: nat, owner: string, message: string) -> St {
-  St(st.errs + [typed.Diag(start, stop, "", message, owner)], st.key_start, st.key_stop, st.key_owner, st.scopes, st.temps, st.lemmas, st.g)
+  st with { errs: st.errs + [typed.Diag(start, stop, "", message, owner)] }
 }
 
 fn with_scopes(st: St, scopes: seq<map<string, Binding>>) -> St {
-  St(st.errs, st.key_start, st.key_stop, st.key_owner, scopes, st.temps, st.lemmas, st.g)
+  st with { scopes: scopes }
 }
 
 fn retyped(e: typed.TExpr, t: typed.Ty) -> typed.TExpr {
@@ -585,7 +585,7 @@ fn bind(st: St, name: string, b: Binding) -> St {
 // The state while types are resolved: the data types known so far (a type being resolved is
 // already there, without its cases), and their order, each after those it holds.
 fn with_g(st: St, g: Glob) -> St {
-  St(st.errs, st.key_start, st.key_stop, st.key_owner, st.scopes, st.temps, st.lemmas, g)
+  st with { g: g }
 }
 
 fn with_data(st: St, data: map<string, typed.Data>, order: seq<string>) -> St {
@@ -1979,7 +1979,7 @@ fn args_from(env: Env, st: St, ctx: Ctx, e: tree.Expr, f: tree.FnDecl, i: nat, a
 fn hint_collection(st: St, before: nat, name: string) -> St {
   if !is_collection_op(name) || len(st.errs) <= before { st }
   else {
-    St(st.errs[..before] + hinted(st.errs, before, name), st.key_start, st.key_stop, st.key_owner, st.scopes, st.temps, st.lemmas, st.g)
+    st with { errs: st.errs[..before] + hinted(st.errs, before, name) }
   }
 }
 
@@ -2138,7 +2138,7 @@ fn arms_from(env: Env, ms: MS, ctx: Ctx, e: tree.Expr, t: typed.Ty, i: nat, expe
 }
 
 fn with_ms_st(ms: MS, st: St) -> MS {
-  MS(ms.seen, ms.has_others, ms.others, ms.joined, st)
+  ms with { st: st }
 }
 
 // One arm: `_`, or a case of the enum.
@@ -2149,8 +2149,7 @@ fn arm_step(env: Env, ms: MS, ctx: Ctx, e: tree.Expr, t: typed.Ty, i: nat, expec
     EMatch(_, arms) =>
       if i >= len(arms) { ms }
       else if arms[i].case == "_" {
-        MS(ms.seen, true, i, ms.joined,
-           if ms.has_others { err(ms.st, arms[i].start, arms[i].stop, ctx.fn_name, "'_' can appear once in a 'match'") } else { ms.st })
+        ms with { has_others: true, others: i, st: if ms.has_others { err(ms.st, arms[i].start, arms[i].stop, ctx.fn_name, "'_' can appear once in a 'match'") } else { ms.st } }
       }
       else {
         arm_case(env, with_ms_st(ms, if ms.has_others { err(ms.st, arms[i].start, arms[i].stop, ctx.fn_name, "'_' comes last: it covers every case not named before it") } else { ms.st }),
@@ -2204,12 +2203,11 @@ fn typed_arm(env: Env, ms: MS, ctx: Ctx, e: tree.Expr, i: nat, k: nat, names: se
 
 fn joined_arm(ms: MS, st: St, ctx: Ctx, body: tree.Expr, k: nat, names: seq<string>, tb: typed.TExpr) -> MS {
   match ms.joined {
-    None => MS(put(ms.seen, k, typed.TArm(k, names, tb)), ms.has_others, ms.others, option.Some(tb.ty), st),
+    None => ms with { seen: put(ms.seen, k, typed.TArm(k, names, tb)), joined: option.Some(tb.ty), st: st },
     Some(j) =>
       match join(j, tb.ty) {
-        Some(t) => MS(put(ms.seen, k, typed.TArm(k, names, tb)), ms.has_others, ms.others, option.Some(t), st),
-        None => MS(put(ms.seen, k, typed.TArm(k, names, tb)), ms.has_others, ms.others, option.Some(j),
-                   errs(st, body, ctx, "the cases of this 'match' have different types, " + ty_text(j) + " and " + ty_text(tb.ty))),
+        Some(t) => ms with { seen: put(ms.seen, k, typed.TArm(k, names, tb)), joined: option.Some(t), st: st },
+        None => ms with { seen: put(ms.seen, k, typed.TArm(k, names, tb)), joined: option.Some(j), st: errs(st, body, ctx, "the cases of this 'match' have different types, " + ty_text(j) + " and " + ty_text(tb.ty)) },
       },
   }
 }
@@ -2526,7 +2524,7 @@ fn loop_measure(env: Env, st: St, f: FnInfo, s: tree.Stmt, dec: option.Option<tr
 }
 
 fn bump_lemmas(st: St) -> St {
-  St(st.errs, st.key_start, st.key_stop, st.key_owner, st.scopes, st.temps, st.lemmas + 1, st.g)
+  st with { lemmas: st.lemmas + 1 }
 }
 
 // `name(args);`: a lemma call, a proof step.
@@ -2576,7 +2574,7 @@ struct RP {
 }
 
 fn bump_temps(st: St) -> St {
-  St(st.errs, st.key_start, st.key_stop, st.key_owner, st.scopes, st.temps + 1, st.lemmas, st.g)
+  st with { temps: st.temps + 1 }
 }
 
 fn is_var(e: typed.TExpr) -> bool {
@@ -2660,7 +2658,7 @@ fn sarms_walk(env: Env, rp: RP, f: FnInfo, s: tree.Stmt, last: bool, subject: ty
 }
 
 fn with_rp_st(rp: RP, st: St) -> RP {
-  RP(rp.pieces, rp.seen, rp.has_others, st)
+  rp with { st: st }
 }
 
 fn sarm_one(env: Env, rp: RP, f: FnInfo, s: tree.Stmt, last: bool, subject: typed.TExpr, i: nat) -> RP
@@ -2671,7 +2669,7 @@ fn sarm_one(env: Env, rp: RP, f: FnInfo, s: tree.Stmt, last: bool, subject: type
       if i >= len(arms) { rp }
       else if arms[i].case == "_" {
         match scoped_block(env, if rp.has_others { err(rp.st, arms[i].start, arms[i].stop, f.name, "'_' can appear once in a 'match'") } else { rp.st }, f, s, 3 + i, last) {
-          RB(body, st2) => RP(rp.pieces + [Piece(false, 0, body)], rp.seen, true, st2),
+          RB(body, st2) => rp with { pieces: rp.pieces + [Piece(false, 0, body)], has_others: true, st: st2 },
         }
       }
       else {
@@ -2693,15 +2691,14 @@ fn sarm_case(env: Env, rp: RP, f: FnInfo, s: tree.Stmt, last: bool, subject: typ
       }
       else if k in rp.seen { with_rp_st(rp, err(rp.st, arms[i].start, arms[i].stop, f.name, "the case '" + arms[i].case + "' appears twice in this 'match'")) }
       else if len(arms[i].binders) != len(data_cases(env, subject.ty)[k].fields) {
-        RP(rp.pieces, put(rp.seen, k, true), rp.has_others,
-           err(rp.st, arms[i].start, arms[i].stop, f.name, "the case '" + arms[i].case + "' has " + strings.int_to_string(len(data_cases(env, subject.ty)[k].fields))
-               + " field(s), " + strings.int_to_string(len(arms[i].binders)) + " named"))
+        rp with { seen: put(rp.seen, k, true), st: err(rp.st, arms[i].start, arms[i].stop, f.name, "the case '" + arms[i].case + "' has " + strings.int_to_string(len(data_cases(env, subject.ty)[k].fields))
+               + " field(s), " + strings.int_to_string(len(arms[i].binders)) + " named") }
       }
       else {
         match binder_lets(push(rp.st), f, s, subject, k, arms[i].binders, data_cases(env, subject.ty)[k].fields, 0, []) {
           RB(lets, st1) =>
             match check_block(env, st1, f, s, 3 + i, last, 0, []) {
-              RB(body, st2) => RP(rp.pieces + [Piece(true, k, lets + body)], put(rp.seen, k, true), rp.has_others, restore(st2, rp.st)),
+              RB(body, st2) => rp with { pieces: rp.pieces + [Piece(true, k, lets + body)], seen: put(rp.seen, k, true), st: restore(st2, rp.st) },
             },
         }
       },
@@ -2792,7 +2789,7 @@ fn result_of(f: tree.FnDecl, ret: typed.Ty) -> option.Option<typed.Ty> {
 }
 
 fn with_lemmas(st: St, n: nat) -> St {
-  St(st.errs, st.key_start, st.key_stop, st.key_owner, st.scopes, st.temps, n, st.g)
+  st with { lemmas: n }
 }
 
 // The signature, then the contract, then the body.
@@ -3254,12 +3251,12 @@ fn fn_dups(fs: seq<tree.FnDecl>, k: nat, d: Dups) -> Dups
 {
   if k >= len(fs) { d }
   else if fs[k].name in d.fns {
-    fn_dups(fs, k + 1, Dups(d.errs + [typed.Diag(fs[k].start, fs[k].stop, fs[k].name, "a function named '" + fs[k].name + "' is already defined", fs[k].name)], d.fns))
+    fn_dups(fs, k + 1, d with { errs: d.errs + [typed.Diag(fs[k].start, fs[k].stop, fs[k].name, "a function named '" + fs[k].name + "' is already defined", fs[k].name)] })
   }
   else if fs[k].name == "len" {
-    fn_dups(fs, k + 1, Dups(d.errs + [typed.Diag(fs[k].start, fs[k].stop, fs[k].name, "'len' is a built-in function and cannot be redefined", fs[k].name)], d.fns))
+    fn_dups(fs, k + 1, d with { errs: d.errs + [typed.Diag(fs[k].start, fs[k].stop, fs[k].name, "'len' is a built-in function and cannot be redefined", fs[k].name)] })
   }
-  else { fn_dups(fs, k + 1, Dups(d.errs, put(d.fns, fs[k].name, fs[k]))) }
+  else { fn_dups(fs, k + 1, d with { fns: put(d.fns, fs[k].name, fs[k]) }) }
 }
 
 // The type and the case of each constructor; a later one replaces an earlier one of the same name.
@@ -3289,20 +3286,19 @@ fn case_names(ts: seq<tree.TypeDecl>, fns: map<string, tree.FnDecl>, k: nat, j: 
 {
   if k >= len(ts) { acc }
   else if j == 0 && ts[k].name in acc.types {
-    case_names(ts, fns, k + 1, 0, Names(acc.errs + [typed.Diag(ts[k].start, ts[k].stop, "", "a type named '" + ts[k].name + "' is already defined", ts[k].name)], acc.seen, acc.types))
+    case_names(ts, fns, k + 1, 0, acc with { errs: acc.errs + [typed.Diag(ts[k].start, ts[k].stop, "", "a type named '" + ts[k].name + "' is already defined", ts[k].name)] })
   }
-  else if j >= len(ts[k].cases) { case_names(ts, fns, k + 1, 0, Names(acc.errs, acc.seen, add(acc.types, ts[k].name))) }
+  else if j >= len(ts[k].cases) { case_names(ts, fns, k + 1, 0, acc with { types: add(acc.types, ts[k].name) }) }
   else { case_names(ts, fns, k, j + 1, case_name_one(ts[k], ts[k].cases[j], fns, acc)) }
 }
 
 fn case_name_one(t: tree.TypeDecl, c: tree.Case, fns: map<string, tree.FnDecl>, acc: Names) -> Names {
-  Names(acc.errs
+  acc with { errs: acc.errs
           + (if c.name in acc.seen || c.name in fns {
                [typed.Diag(t.start, t.stop, "", "'" + c.name + "' of this " + (if t.is_struct { "struct" } else { "enum" })
                   + " is already the name of " + (if c.name in acc.seen { acc.seen[c.name] } else { "a function" }), t.name)]
              } else { [] })
-          + (if has_twice(c.fields, 0) { [typed.Diag(t.start, t.stop, "", "'" + c.name + "' has two fields of the same name", t.name)] } else { [] }),
-        put(acc.seen, c.name, "a case or a struct"), acc.types)
+          + (if has_twice(c.fields, 0) { [typed.Diag(t.start, t.stop, "", "'" + c.name + "' has two fields of the same name", t.name)] } else { [] }), seen: put(acc.seen, c.name, "a case or a struct") }
 }
 
 fn has_twice(fs: seq<tree.Field>, k: nat) -> bool
@@ -3768,7 +3764,7 @@ fn more_required(gs: seq<string>, fs: seq<string>, k: nat) -> option.Option<stri
 // The environment with the data types known now: a check that resolved a new copy of a generic
 // type is followed by reads of it.
 fn refresh(env: Env, st: St) -> Env {
-  Env(st.g.data, env.fns, env.cons)
+  env with { data: st.g.data }
 }
 
 struct RTs {
