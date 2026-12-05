@@ -1906,6 +1906,16 @@ struct Query {
   start: nat,
   stop: nat,
   fn_name: string,
+  // the parameters of the function, to read their values in a model
+  params: seq<Sym>,
+  // is the goal an 'exists' to prove (with no witness, the solver rarely finds one)?
+  hint: bool,
+}
+
+// A parameter of the function being checked: its constant, and its type to read its value.
+struct Sym {
+  name: string,
+  ty: typed.Ty,
 }
 
 // What the verifier has said so far: the commands for the solver, the counter of fresh names, and
@@ -1915,6 +1925,8 @@ struct V {
   lines: seq<string>,
   n: nat,
   queries: seq<Query>,
+  // the parameters of the function being checked
+  params: seq<Sym>,
 }
 
 // The state along a path of a function: what the names stand for, what is known (the newest
@@ -1939,7 +1951,7 @@ fn const_of(v: V, base: string, t: typed.Ty) -> V {
 fn check(v: V, st: St, o: Obligation, fn_name: string) -> V {
   v with {
     lines: v.lines + ["(push 1)"] + asserted(reversed(st.assume, 0), 0) + ["(assert (not " + o.goal + "))", "(check-sat)", "(pop 1)"],
-    queries: v.queries + [Query("goal", o.label, o.start, o.stop, fn_name)],
+    queries: v.queries + [Query("goal", o.label, o.start, o.stop, fn_name, v.params, has_positive_exists(o.goal))],
   }
 }
 
@@ -2016,7 +2028,7 @@ fn params_in(cx: Ctx, v: V, ps: seq<typed.TParam>, k: nat, st: St) -> Ps
   else {
     match type_facts(cx.data, ps[k].ty, fresh_name(ps[k].name, v.n), v.n + 1) {
       Facts(fs, m) =>
-        params_in(cx, const_of(v, ps[k].name, ps[k].ty) with { n: m }, ps, k + 1,
+        params_in(cx, const_of(v, ps[k].name, ps[k].ty) with { n: m, params: v.params + [Sym(fresh_name(ps[k].name, v.n), ps[k].ty)] }, ps, k + 1,
                   st with { env: put(st.env, ps[k].name, fresh_name(ps[k].name, v.n)), assume: reversed(fs, 0) + st.assume, types: put(st.types, ps[k].name, ps[k].ty) }),
     }
   }
@@ -2030,7 +2042,7 @@ struct Ps {
 // Check that a recursive expression function terminates, before its definition is known: only the
 // "recursive call decreases" obligations of its body, under its requires.
 fn termination(cx: Ctx, v: V, f: typed.TFn) -> V {
-  match params_in(cx, said(v, ["(push 1)"]), f.params, 0, St(map_of([]), [], true, map_of([]))) {
+  match params_in(cx, said(v with { params: [] }, ["(push 1)"]), f.params, 0, St(map_of([]), [], true, map_of([]))) {
     Ps(v1, st1) =>
       match contract_terms(cx, 100, f.pre, 0, st1.env, Trs([], Out([], [], v1.n))) {
         Trs(reqs, silent1) =>
@@ -2078,7 +2090,7 @@ fn program_lines(data: map<string, typed.Data>, fns: seq<typed.TFn>, timeout: na
       functions(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals),
       recursive_defs(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals),
                      terminations(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals),
-                                  plain_defs(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals), V(lines, 0, []), fns, 0), fns, 0), fns, 0),
+                                  plain_defs(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals), V(lines, 0, [], []), fns, 0), fns, 0), fns, 0),
       fns, timeout, 0),
   }
 }
@@ -2537,7 +2549,7 @@ fn requires_check(v: V, st: St, f: typed.TFn, timeout: nat) -> V {
     v with {
       lines: v.lines + ["(push 1)"] + asserted(reversed(st.assume, 0), 0) + limits(if timeout < 1000 { timeout } else { 1000 })
                + ["(check-sat)"] + limits(timeout) + ["(pop 1)"],
-      queries: v.queries + [Query("requires", "precondition is satisfiable", f.start, f.stop, f.name)],
+      queries: v.queries + [Query("requires", "precondition is satisfiable", f.start, f.stop, f.name, v.params, false)],
     }
   }
 }
@@ -2545,7 +2557,7 @@ fn requires_check(v: V, st: St, f: typed.TFn, timeout: nat) -> V {
 // The obligations of a function: under its parameter types and its requires, those of its body
 // and its ensures.
 fn function(cx: Ctx, v: V, f: typed.TFn, timeout: nat) -> V {
-  match params_in(cx, said(v, ["(push 1)"]), f.params, 0, St(map_of([]), [], true, map_of([]))) {
+  match params_in(cx, said(v with { params: [] }, ["(push 1)"]), f.params, 0, St(map_of([]), [], true, map_of([]))) {
     Ps(v1, st1) =>
       match assumed_all(cx with { current: option.Some(FnInfo(f, option.None, !(f.is_expr_fn && len(f.cycle) > 0))) }, v1, st1, f.pre, f.name, 0) {
         VS(v2, st2) => function_body(cx, requires_check(v2, st2, f, timeout), st2, f),
@@ -2574,4 +2586,431 @@ fn functions(cx: Ctx, v: V, fs: seq<typed.TFn>, timeout: nat, k: nat) -> V
   decreases len(fs) - k
 {
   if k >= len(fs) { v } else { functions(cx, function(cx, v, fs[k], timeout), fs, timeout, k + 1) }
+}
+
+// --- answers -----------------------------------------------------------------------------------
+
+// The host runs the solver on the commands and gives back its answer to each check: "sat",
+// "unsat", "unknown timeout" or "unknown " and the solver's reason. After "sat" or another
+// "unknown", it reads the values of the parameters in the solver's model, in rounds: each round
+// says which terms to ask with get-value, from the answers known so far. Then verdict says what
+// to report.
+
+// Does the goal contain an 'exists' to prove, not one under a 'not' (a 'forall' the other way,
+// with no witness to give)?
+fn has_positive_exists(goal: string) -> bool {
+  positive_from(goal, 0)
+}
+
+fn positive_from(goal: string, i: nat) -> bool
+  decreases len(goal) - i, 1
+{
+  if i > len(goal) { false } else { positive_at(goal, i, strings.find(goal[i..], "(exists ((")) }
+}
+
+fn positive_at(goal: string, i: nat, k: int) -> bool
+  requires i <= len(goal)
+  requires k < 0 || strings.occurs_at(goal[i..], "(exists ((", k)
+  decreases len(goal) - i, 0
+{
+  if k < 0 { false }
+  else if i + k >= 5 && strings.occurs_at(goal, "(not ", i + k - 5) { positive_from(goal, i + k + 1) }
+  else { true }
+}
+
+// The items of an S-expression list, "(a (b c) d)": "a", "(b c)", "d"; [] when s is not a list.
+fn list_items(s: string) -> seq<string> {
+  if len(strings.trim(s)) >= 2 && strings.trim(s)[0] == '(' && strings.trim(s)[len(strings.trim(s)) - 1] == ')' {
+    sexp_items(strings.trim(s)[1..len(strings.trim(s)) - 1])
+  } else {
+    []
+  }
+}
+
+fn sexp_items(s: string) -> seq<string> {
+  items_from(s, 0, 0, 0)
+}
+
+// The items of s from position i on, the current one starting at start, at this depth of parentheses.
+fn items_from(s: string, i: nat, start: nat, depth: nat) -> seq<string>
+  requires start <= i && i <= len(s)
+  decreases len(s) - i
+{
+  if i >= len(s) { if start < len(s) { [s[start..]] } else { [] } }
+  else if depth == 0 && strings.is_space(s[i]) { (if start < i { [s[start..i]] } else { [] }) + items_from(s, i + 1, i + 1, 0) }
+  else if s[i] == '(' { items_from(s, i + 1, start, depth + 1) }
+  else if s[i] == ')' { items_from(s, i + 1, start, if depth > 0 { depth - 1 } else { 0 }) }
+  else { items_from(s, i + 1, start, depth) }
+}
+
+// An integer of the model: "5" or "(- 5)".
+fn int_value(v: string) -> option.Option<int> {
+  if len(strings.trim(v)) >= 1 && strings.all_digits(strings.trim(v)) { option.Some(strings.parse_int(strings.trim(v))) }
+  else { negative(list_items(v)) }
+}
+
+fn negative(items: seq<string>) -> option.Option<int> {
+  if len(items) == 2 && items[0] == "-" && len(items[1]) >= 1 && strings.all_digits(items[1]) { option.Some(-strings.parse_int(items[1])) }
+  else { option.None }
+}
+
+fn is_scalar(n: int) -> bool {
+  0 <= n && n <= 1114111 && !(55296 <= n && n <= 57343)
+}
+
+fn upper_hex(n: nat) -> string
+  decreases n
+{
+  if n < 16 { [char_of(if n < 10 { 48 + n } else { 55 + n })] } else { upper_hex(n / 16) + upper_hex(n % 16) }
+}
+
+// A character as a value shows it: control characters by their code.
+fn char_text(c: nat) -> string {
+  if c < 32 || c == 127 { [char_of(92)] + "u{" + upper_hex(c) + "}" }
+  else if is_scalar(c) { [char_of(c)] }
+  else { "?" }
+}
+
+// What the model says of a value: its text, the terms still to ask, or that it cannot be read.
+enum Got {
+  Known(seq<string>),
+  Need(seq<string>),
+  Bad,
+}
+
+fn combined(a: Got, b: Got) -> Got {
+  match a {
+    Bad => Bad,
+    Need(xs) =>
+      match b {
+        Bad => Bad,
+        Need(ys) => Need(xs + ys),
+        Known(_) => Need(xs),
+      },
+    Known(xs) =>
+      match b {
+        Known(ys) => Known(xs + ys),
+        _ => b,
+      },
+  }
+}
+
+fn scalar_text(t: typed.Ty, v: string) -> Got {
+  match t {
+    TBool => if strings.trim(v) == "true" || strings.trim(v) == "false" { Known([strings.trim(v)]) } else { Bad },
+    TChar => char_value(strings.trim(v)),
+    TInt => int_text(int_value(v)),
+    TNat => int_text(int_value(v)),
+    TI32 => int_text(int_value(v)),
+    TI64 => int_text(int_value(v)),
+    _ => Bad,
+  }
+}
+
+fn int_text(n: option.Option<int>) -> Got {
+  match n {
+    Some(x) => Known([strings.int_to_string(x)]),
+    None => Bad,
+  }
+}
+
+fn char_value(v: string) -> Got {
+  if len(v) >= 1 && strings.all_digits(v) && is_scalar(strings.parse_int(v)) { Known(["'" + char_text(strings.parse_int(v)) + "'"]) } else { Bad }
+}
+
+// The value of a term of type t in the model, as Quod shows a value. Sequences are read through
+// their length and their elements (at most 50), data through their case and its fields.
+fn value(data: map<string, typed.Data>, t: typed.Ty, term: string, known: map<string, string>, fuel: nat) -> Got
+  decreases fuel, 2
+{
+  match t {
+    TSeq(e) => seq_value(data, t, term, known, fuel),
+    TTuple(ts) => tuple_text(values_of(data, ts, tuple_parts(sort_of(t), term, len(ts), 0), known, fuel, 0)),
+    TData(n) => data_value(data, n, term, known, fuel),
+    _ => if term in known { scalar_text(t, known[term]) } else { Need([term]) },
+  }
+}
+
+fn tuple_text(g: Got) -> Got {
+  match g {
+    Known(xs) => Known(["(" + strings.join(xs, ", ") + ")"]),
+    _ => g,
+  }
+}
+
+fn values_of(data: map<string, typed.Data>, ts: seq<typed.Ty>, terms: seq<string>, known: map<string, string>, fuel: nat, k: nat) -> Got
+  decreases fuel, 0, len(terms) - k
+{
+  if k >= len(terms) { Known([]) }
+  else if fuel == 0 || k >= len(ts) { Bad }
+  else { combined(value(data, ts[k], terms[k], known, fuel - 1), values_of(data, ts, terms, known, fuel, k + 1)) }
+}
+
+fn seq_value(data: map<string, typed.Data>, t: typed.Ty, term: string, known: map<string, string>, fuel: nat) -> Got
+  decreases fuel, 1, 1
+{
+  if !(("(" + seq_op("len", t) + " " + term + ")") in known) { Need(["(" + seq_op("len", t) + " " + term + ")"]) }
+  else {
+    match int_value(known["(" + seq_op("len", t) + " " + term + ")"]) {
+      Some(n) => if 0 <= n && n <= 50 { elements(data, t, term, n, known, fuel) } else { Bad },
+      None => Bad,
+    }
+  }
+}
+
+fn elements(data: map<string, typed.Data>, t: typed.Ty, term: string, n: nat, known: map<string, string>, fuel: nat) -> Got
+  decreases fuel, 1, 0
+{
+  match t {
+    TSeq(e) => seq_text(e, values_of(data, repeated(e, n), nth_terms(t, term, n, 0), known, fuel, 0)),
+    _ => Bad,
+  }
+}
+
+fn repeated(t: typed.Ty, n: nat) -> seq<typed.Ty>
+  decreases n
+{
+  if n == 0 { [] } else { [t] + repeated(t, n - 1) }
+}
+
+fn nth_terms(t: typed.Ty, term: string, n: nat, k: nat) -> seq<string>
+  decreases n - k
+{
+  if k >= n { [] } else { ["(" + seq_op("nth", t) + " " + term + " " + strings.int_to_string(k) + ")"] + nth_terms(t, term, n, k + 1) }
+}
+
+// A sequence of characters shows as a string.
+fn seq_text(e: typed.Ty, g: Got) -> Got {
+  match g {
+    Known(xs) =>
+      match e {
+        TChar => if len(xs) > 0 { Known([[char_of(34)] + strings.join(unquoted(xs, 0), "") + [char_of(34)]]) } else { Known(["[]"]) },
+        _ => Known(["[" + strings.join(xs, ", ") + "]"]),
+      },
+    _ => g,
+  }
+}
+
+fn unquoted(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else { [if len(xs[k]) >= 2 { xs[k][1..len(xs[k]) - 1] } else { xs[k] }] + unquoted(xs, k + 1) }
+}
+
+fn data_value(data: map<string, typed.Data>, n: string, term: string, known: map<string, string>, fuel: nat) -> Got
+  decreases fuel, 1, 1
+{
+  if !(n in data) { Bad }
+  else if len(unknown(case_terms(data[n], term, 0), known, 0)) > 0 { Need(unknown(case_terms(data[n], term, 0), known, 0)) }
+  else { data_case(data, data[n], first_case(data[n], term, known, 0), term, known, fuel) }
+}
+
+fn data_case(data: map<string, typed.Data>, d: typed.Data, k: nat, term: string, known: map<string, string>, fuel: nat) -> Got
+  decreases fuel, 1, 0
+{
+  if k >= len(d.cases) { Bad }
+  else { data_text(d.cases[k].name, values_of(data, field_tys(d.cases[k].fields, 0), field_terms(d, k, term, 0), known, fuel, 0)) }
+}
+
+fn case_terms(d: typed.Data, term: string, k: nat) -> seq<string>
+  decreases len(d.cases) - k
+{
+  if k >= len(d.cases) { [] } else { [is_case(d, k, term)] + case_terms(d, term, k + 1) }
+}
+
+fn unknown(terms: seq<string>, known: map<string, string>, k: nat) -> seq<string>
+  decreases len(terms) - k
+{
+  if k >= len(terms) { [] } else { (if terms[k] in known { [] } else { [terms[k]] }) + unknown(terms, known, k + 1) }
+}
+
+// The first case the model says the value is in (len(d.cases) if none).
+fn first_case(d: typed.Data, term: string, known: map<string, string>, k: nat) -> nat
+  decreases len(d.cases) - k
+{
+  if k >= len(d.cases) { len(d.cases) }
+  else if is_case(d, k, term) in known && strings.trim(known[is_case(d, k, term)]) == "true" { k }
+  else { first_case(d, term, known, k + 1) }
+}
+
+fn field_tys(fs: seq<typed.DField>, k: nat) -> seq<typed.Ty>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k].ty] + field_tys(fs, k + 1) }
+}
+
+fn field_terms(d: typed.Data, c: nat, term: string, k: nat) -> seq<string>
+  decreases (if c < len(d.cases) { len(d.cases[c].fields) } else { 0 }) - k
+{
+  if c >= len(d.cases) || k >= len(d.cases[c].fields) { [] }
+  else { ["(" + sel_name(d, c, k) + " " + term + ")"] + field_terms(d, c, term, k + 1) }
+}
+
+// The capabilities show their fields by name.
+fn capability_fields(name: string) -> seq<string> {
+  if name == "console.Console" { ["written", "pending"] }
+  else if name == "files.Files" { ["files"] }
+  else if name == "clock.Clock" { ["last"] }
+  else if name == "rand.Rand" { ["state"] }
+  else if name == "net.Net" { ["sent", "replies"] }
+  else { [] }
+}
+
+fn data_text(name: string, g: Got) -> Got {
+  match g {
+    Known(xs) =>
+      if len(xs) == 0 { Known([name]) }
+      else if len(capability_fields(name)) == len(xs) { Known([name + "(" + strings.join(named_fields(capability_fields(name), xs, 0), ", ") + ")"]) }
+      else { Known([name + "(" + strings.join(xs, ", ") + ")"]) },
+    _ => g,
+  }
+}
+
+fn named_fields(names: seq<string>, xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) || k >= len(names) { [] } else { [names[k] + "=" + xs[k]] + named_fields(names, xs, k + 1) }
+}
+
+// A parameter and its value in a counterexample.
+struct Pair {
+  name: string,
+  value: string,
+}
+
+// A round of the reading of a counterexample: the terms to ask next, or, when done, the values
+// of the parameters (none when the model does not give them all).
+struct Round {
+  asks: seq<string>,
+  pairs: seq<Pair>,
+  done: bool,
+}
+
+fn counterexample(data: map<string, typed.Data>, ps: seq<Sym>, known: map<string, string>) -> Round {
+  match values_of(data, sym_tys(ps, 0), sym_names(ps, 0), known, 200, 0) {
+    Known(xs) => Round([], pairs_of(ps, xs, 0), true),
+    Need(asks) => Round(asks, [], false),
+    Bad => Round([], [], true),
+  }
+}
+
+fn sym_tys(ps: seq<Sym>, k: nat) -> seq<typed.Ty>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k].ty] + sym_tys(ps, k + 1) }
+}
+
+fn sym_names(ps: seq<Sym>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k].name] + sym_names(ps, k + 1) }
+}
+
+// "x@3" is the parameter x.
+fn before_at(s: string) -> string {
+  if strings.find(s, "@") >= 0 { s[..strings.find(s, "@")] } else { s }
+}
+
+fn pairs_of(ps: seq<Sym>, xs: seq<string>, k: nat) -> seq<Pair>
+  decreases len(xs) - k
+{
+  if k >= len(xs) || k >= len(ps) { [] } else { [Pair(before_at(ps[k].name), xs[k])] + pairs_of(ps, xs, k + 1) }
+}
+
+// The answer to "(get-value (t1 t2 ...))", "((t1 v1) (t2 v2) ...)", added to what is known
+// (None when it does not answer the terms asked).
+fn learned(known: map<string, string>, asks: seq<string>, answer: string) -> option.Option<map<string, string>> {
+  if len(list_items(answer)) != len(asks) { option.None } else { learned_from(known, asks, list_items(answer), 0) }
+}
+
+fn learned_from(known: map<string, string>, asks: seq<string>, items: seq<string>, k: nat) -> option.Option<map<string, string>>
+  decreases len(asks) - k
+{
+  if k >= len(asks) || k >= len(items) { option.Some(known) }
+  else if len(list_items(items[k])) != 2 { option.None }
+  else { learned_from(put(known, asks[k], list_items(items[k])[1]), asks, items, k + 1) }
+}
+
+// --- verdicts ----------------------------------------------------------------------------------
+
+// What a failed check reports, as the verifier of src/Quod does: where, which property, how sure.
+struct Diag {
+  start: nat,
+  stop: nat,
+  fn_name: string,
+  label: string,
+  // "refuted", "inconclusive" or "error"
+  status: string,
+  message: string,
+  cex: seq<Pair>,
+  // why the solver gave up ("" when it did not)
+  reason: string,
+  // where the counterexample comes from: "solver", "unconfirmed" ("" without one)
+  evidence: string,
+}
+
+fn exists_hint() -> string {
+  ". The property is an 'exists': give the solver its witness. Keep the index in a local "
+  + "(e.g. 'let mut w = 0;', set where the value is found), state it in the loop invariant "
+  + "('xs[w] == m'), and the ensures follows"
+}
+
+fn time_limit(timeout: nat) -> string {
+  " within the time limit of " + strings.int_to_string(timeout / 1000) + " s (--timeout N gives each obligation N seconds)"
+}
+
+fn last_quote(s: string, i: nat) -> int
+  requires i <= len(s)
+  property -1 <= result && result < i
+  decreases i
+{
+  if i == 0 { -1 } else if s[i - 1] == '"' { i - 1 } else { last_quote(s, i - 1) }
+}
+
+fn quoted(s: string) -> string {
+  if strings.find(s, [char_of(34)]) >= 0 && last_quote(s, len(s)) > strings.find(s, [char_of(34)]) {
+    strings.trim(s[strings.find(s, [char_of(34)]) + 1..last_quote(s, len(s))])
+  } else { "" }
+}
+
+// z3's answer to (get-info :reason-unknown), `(:reason-unknown "(incomplete quantifiers)")`, as
+// its text: `incomplete quantifiers`.
+fn reason_text(answer: string) -> string {
+  reason_of(if strings.starts_with(quoted(answer), "(") && strings.ends_with(quoted(answer), ")") && len(quoted(answer)) >= 2 {
+              strings.trim(quoted(answer)[1..len(quoted(answer)) - 1])
+            } else { quoted(answer) })
+}
+
+fn reason_of(text: string) -> string {
+  if strings.find(text, "Overflow encountered") >= 0 {
+    "the solver reached an internal limit on the size of this obligation (" + text + "): not a verdict about the program"
+  } else if text == "" { "unknown" } else { text }
+}
+
+fn diag(q: Query, status: string, message: string, cex: seq<Pair>, reason: string, evidence: string) -> Diag {
+  Diag(q.start, q.stop, q.fn_name, q.label, status,
+       message + (if status == "inconclusive" && q.hint { exists_hint() } else { "" }),
+       cex, reason, if len(cex) == 0 { "" } else { evidence })
+}
+
+// What to report of a check, from the solver's answer and the counterexample read after it
+// (None: nothing to report). Without running the function on the counterexample (not yet in
+// Quod), a model is reported as the solver's.
+fn verdict(q: Query, answer: string, cex: seq<Pair>, timeout: nat) -> option.Option<Diag> {
+  if q.kind == "requires" {
+    if answer == "unsat" {
+      option.Some(Diag(q.start, q.stop, q.fn_name, q.label, "error",
+                       "the 'requires' clauses can never all hold, so this function could never be called and every proof about it would be empty",
+                       [], "", ""))
+    } else { option.None }
+  }
+  else if answer == "unsat" { option.None }
+  else if answer == "sat" { option.Some(diag(q, "refuted", "cannot prove: " + q.label, cex, "", "solver")) }
+  else if answer == "unknown timeout" { option.Some(diag(q, "inconclusive", "could not prove " + q.label + time_limit(timeout), [], "timeout", "")) }
+  else if len(cex) == 0 { option.Some(diag(q, "inconclusive", "could not prove " + q.label, [], reason_text(answer), "")) }
+  else {
+    option.Some(diag(q, "inconclusive", "cannot prove: " + q.label + " (possible counterexample, not confirmed by the solver)", cex,
+                     reason_text(answer), "unconfirmed"))
+  }
 }
