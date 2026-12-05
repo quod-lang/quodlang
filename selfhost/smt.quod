@@ -1522,3 +1522,375 @@ fn decreasing(cx: Ctx, fuel: nat, e: typed.TExpr, callee: typed.TFn, args: seq<s
     None => Tr(term, out),
   }
 }
+
+// --- the prelude -----------------------------------------------------------------------------
+
+// What a program uses, in the order it is first met: the sorts to declare (sequences by their
+// elements, sets, maps, tuples), the data types, the tuples and data types in the order they hold
+// each other, the measured data types, the elements of sorted sets, and the long strings.
+struct Seen {
+  tuples: seq<typed.Ty>,
+  elems: seq<typed.Ty>,
+  sets: seq<typed.Ty>,
+  maps: seq<typed.Ty>,
+  sorteds: seq<typed.Ty>,
+  datas: seq<string>,
+  ordered: seq<Item>,
+  sized: seq<typed.Ty>,
+  lit_keys: seq<string>,
+  lit_chars: seq<seq<int>>,
+}
+
+// Types are told apart as the solver does, by their signature (a nat is an int).
+fn has_ty(ts: seq<typed.Ty>, t: typed.Ty, k: nat) -> bool
+  decreases len(ts) - k
+{
+  k < len(ts) && (ty_sig(ts[k]) == ty_sig(t) || has_ty(ts, t, k + 1))
+}
+
+fn with_ty(ts: seq<typed.Ty>, t: typed.Ty) -> seq<typed.Ty> {
+  if has_ty(ts, t, 0) { ts } else { ts + [t] }
+}
+
+// The types that a type holds, each after what it holds.
+fn visit(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, sn: Seen) -> Seen
+  decreases fuel, t, 1
+{
+  match t {
+    TSeq(e) => elem_seen(visit(data, fuel, e, sn), e),
+    TSet(e) => set_seen(visit(data, fuel, e, sn), e),
+    TMap(k, x) => map_seen(set_seen(visit(data, fuel, x, visit(data, fuel, k, sn)), k), t),
+    TTuple(_) => tuple_seen(visit_tuple(data, fuel, t, 0, sn), t),
+    TData(n) =>
+      if fuel == 0 || !(n in data) || contains(sn.datas, n, 0) { sn }
+      else { data_seen(visit_cases(data, fuel, t, data[n], 0, sn with { datas: sn.datas + [n] }), n) },
+    _ => sn,
+  }
+}
+
+fn data_seen(sn: Seen, n: string) -> Seen {
+  sn with { ordered: sn.ordered + [IData(n)] }
+}
+
+fn sorted_seen(sn: Seen, t: typed.Ty) -> Seen {
+  sn with { sorteds: with_ty(sn.sorteds, t) }
+}
+
+fn sized_seen(sn: Seen, t: typed.Ty) -> Seen {
+  sn with { sized: with_ty(sn.sized, t) }
+}
+
+fn elem_seen(sn: Seen, e: typed.Ty) -> Seen {
+  sn with { elems: with_ty(sn.elems, e) }
+}
+
+fn set_seen(sn: Seen, e: typed.Ty) -> Seen {
+  sn with { sets: with_ty(sn.sets, e) }
+}
+
+fn map_seen(sn: Seen, t: typed.Ty) -> Seen {
+  sn with { maps: with_ty(sn.maps, t) }
+}
+
+fn tuple_seen(sn: Seen, t: typed.Ty) -> Seen {
+  if has_ty(sn.tuples, t, 0) { sn } else { sn with { tuples: sn.tuples + [t], ordered: sn.ordered + [ITuple(t)] } }
+}
+
+fn visit_tuple(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, k: nat, sn: Seen) -> Seen
+  decreases fuel, t, 0, tuple_len(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { sn } else { visit_tuple(data, fuel, t, k + 1, visit(data, fuel, ts[k], sn)) },
+    _ => sn,
+  }
+}
+
+fn visit_cases(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, d: typed.Data, k: nat, sn: Seen) -> Seen
+  requires fuel > 0
+  decreases fuel, t, 0, len(d.cases) - k
+{
+  if k >= len(d.cases) { sn } else { visit_cases(data, fuel, t, d, k + 1, visit_fields(data, fuel, t, d, k, 0, sn)) }
+}
+
+fn visit_fields(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, d: typed.Data, k: nat, i: nat, sn: Seen) -> Seen
+  requires fuel > 0 && k < len(d.cases)
+  decreases fuel, t, 0, len(d.cases) - k, len(d.cases[k].fields) - i
+{
+  if i >= len(d.cases[k].fields) { sn }
+  else { visit_fields(data, fuel, t, d, k, i + 1, visit(data, fuel - 1, d.cases[k].fields[i].ty, sn)) }
+}
+
+fn int_codes(xs: seq<typed.TExpr>, k: nat) -> seq<int>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [int_of(xs[k])] + int_codes(xs, k + 1) }
+}
+
+// A long string, numbered in the order it is first met.
+fn literal_seen(sn: Seen, ty: typed.Ty, xs: seq<typed.TExpr>) -> Seen {
+  if literal_key(ty, xs) == "" || contains(sn.lit_keys, literal_key(ty, xs), 0) { sn }
+  else { sn with { lit_keys: sn.lit_keys + [literal_key(ty, xs)], lit_chars: sn.lit_chars + [int_codes(xs, 0)] } }
+}
+
+// The types and the strings of an expression.
+fn visit_e(data: map<string, typed.Data>, e: typed.TExpr, sn: Seen) -> Seen
+  decreases e, 1
+{
+  match e.kind {
+    KCol(op, xs) =>
+      if op == "Sorted" && len(xs) == 1 {
+        match xs[0].ty {
+          TSet(el) => sorted_seen(visit_parts(data, e, 0, visit(data, 10000, e.ty, sn)), el),
+          _ => visit_parts(data, e, 0, visit(data, 10000, e.ty, sn)),
+        }
+      }
+      else if op == "Size" && len(xs) == 1 {
+        sized_seen(visit_parts(data, e, 0, visit(data, 10000, e.ty, sn)), xs[0].ty)
+      }
+      else { visit_parts(data, e, 0, visit(data, 10000, e.ty, sn)) },
+    KConcat(_, _) =>
+      match literal_chars(e) {
+        Some(xs) => literal_seen(visit(data, 10000, e.ty, sn), e.ty, xs),
+        None => visit_parts(data, e, 0, visit(data, 10000, e.ty, sn)),
+      },
+    KSeq(xs) =>
+      if literal_key(e.ty, xs) != "" { literal_seen(visit(data, 10000, e.ty, sn), e.ty, xs) }
+      else { visit_parts(data, e, 0, visit(data, 10000, e.ty, sn)) },
+    _ => visit_parts(data, e, 0, visit(data, 10000, e.ty, sn)),
+  }
+}
+
+fn visit_parts(data: map<string, typed.Data>, e: typed.TExpr, k: nat, sn: Seen) -> Seen
+  decreases e, 0, parts(e) - k
+{
+  if k >= parts(e) { sn } else { visit_parts(data, e, k + 1, visit_e(data, part(e, k), sn)) }
+}
+
+fn visit_es(data: map<string, typed.Data>, xs: seq<typed.TExpr>, k: nat, sn: Seen) -> Seen
+  decreases len(xs) - k
+{
+  if k >= len(xs) { sn } else { visit_es(data, xs, k + 1, visit_e(data, xs[k], sn)) }
+}
+
+// The blocks of a statement: 0 the block of an if or of a while, 1 the else block.
+fn block_of(s: typed.TStmt, which: nat) -> seq<typed.TStmt> {
+  match s.kind {
+    TIf(_, a, b) => if which == 0 { a } else { b },
+    TWhile(_, _, _, b) => if which == 0 { b } else { [] },
+    _ => [],
+  }
+}
+
+fn block_len(s: typed.TStmt, which: nat) -> nat {
+  len(block_of(s, which))
+}
+
+fn block_at(s: typed.TStmt, which: nat, k: nat) -> typed.TStmt
+  requires k < block_len(s, which)
+{
+  match s.kind {
+    TIf(_, a, b) => if which == 0 { a[k] } else { b[k] },
+    TWhile(_, _, _, b) => if which == 0 { b[k] } else { s },
+    _ => s,
+  }
+}
+
+fn visit_s(data: map<string, typed.Data>, s: typed.TStmt, sn: Seen) -> Seen
+  decreases s, 1
+{
+  match s.kind {
+    TLet(_, _, t, e) => visit_e(data, e, visit(data, 10000, t, sn)),
+    TAssign(_, e) => visit_e(data, e, sn),
+    TAssert(e) => visit_e(data, e, sn),
+    TReturn(e) => visit_e(data, e, sn),
+    TIf(c, _, _) => visit_block(data, s, 1, 0, visit_block(data, s, 0, 0, visit_e(data, c, sn))),
+    TWhile(c, invs, d, _) => visit_block(data, s, 0, 0, visit_e(data, d, visit_es(data, invs, 0, visit_e(data, c, sn)))),
+  }
+}
+
+fn visit_block(data: map<string, typed.Data>, s: typed.TStmt, which: nat, k: nat, sn: Seen) -> Seen
+  decreases s, 0, block_len(s, which) - k
+{
+  if k >= block_len(s, which) { sn } else { visit_block(data, s, which, k + 1, visit_s(data, block_at(s, which, k), sn)) }
+}
+
+fn visit_ss(data: map<string, typed.Data>, ss: seq<typed.TStmt>, k: nat, sn: Seen) -> Seen
+  decreases len(ss) - k
+{
+  if k >= len(ss) { sn } else { visit_ss(data, ss, k + 1, visit_s(data, ss[k], sn)) }
+}
+
+fn visit_params(data: map<string, typed.Data>, ps: seq<typed.TParam>, k: nat, sn: Seen) -> Seen
+  decreases len(ps) - k
+{
+  if k >= len(ps) { sn } else { visit_params(data, ps, k + 1, visit(data, 10000, ps[k].ty, sn)) }
+}
+
+fn visit_fn(data: map<string, typed.Data>, f: typed.TFn, sn: Seen) -> Seen {
+  match f.body {
+    TExprBody(e) => visit_e(data, e, visit_es(data, f.pre + f.post + f.props + measure_list(f), 0, visit_params(data, f.params, 0, visit(data, 10000, f.ret, sn)))),
+    TStmtBody(ss) => visit_ss(data, ss, 0, visit_es(data, f.pre + f.post + f.props + measure_list(f), 0, visit_params(data, f.params, 0, visit(data, 10000, f.ret, sn)))),
+  }
+}
+
+fn measure_list(f: typed.TFn) -> seq<typed.TExpr> {
+  match f.measure { Some(d) => [d], None => [] }
+}
+
+fn visit_fns(data: map<string, typed.Data>, fs: seq<typed.TFn>, k: nat, sn: Seen) -> Seen
+  decreases len(fs) - k
+{
+  if k >= len(fs) { sn } else { visit_fns(data, fs, k + 1, visit_fn(data, fs[k], sn)) }
+}
+
+// The commands that declare what a program uses, and the names of its long strings.
+struct Prelude {
+  lines: seq<string>,
+  literals: map<string, string>,
+}
+
+fn prelude(data: map<string, typed.Data>, fns: seq<typed.TFn>) -> Prelude {
+  prelude_of(data, fns, visit_fns(data, fns, 0, Seen([], [], [], [], [], [], [], [], [], [])))
+}
+
+fn prelude_of(data: map<string, typed.Data>, fns: seq<typed.TFn>, sn: Seen) -> Prelude {
+  Prelude(sort_decls("Seq", sn.elems, 0) + sort_decls("Set", sn.sets, 0) + sort_decls("Map", sn.maps, 0)
+            + group_decls(data, datatype_groups(data, sn.ordered), 0)
+            + each_seq_axioms(sn.elems, 0) + literal_decls(sn.lit_chars, 0)
+            + each_set_axioms(sn.sets, 0) + each_map_axioms(sn.maps, 0) + each_sorted_axioms(sn.sorteds, 0)
+            + size_axioms(data, sn.sized) + fn_decls(fns, 0),
+          literal_names(sn.lit_keys, 0, map_of([])))
+}
+
+fn sort_decls(kind: string, ts: seq<typed.Ty>, k: nat) -> seq<string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] }
+  else {
+    ["(declare-sort " + sort_of(if kind == "Seq" { typed.TSeq(ts[k]) } else if kind == "Set" { typed.TSet(ts[k]) } else { ts[k] }) + " 0)"]
+      + sort_decls(kind, ts, k + 1)
+  }
+}
+
+// A group of datatypes that hold each other is declared at once.
+fn group_decls(data: map<string, typed.Data>, gs: seq<seq<Item>>, k: nat) -> seq<string>
+  decreases len(gs) - k
+{
+  if k >= len(gs) { [] }
+  else {
+    ["(declare-datatypes (" + strings.join(group_names(gs[k], 0), " ") + ") (" + strings.join(group_constructors(data, gs[k], 0), " ") + "))"]
+      + group_decls(data, gs, k + 1)
+  }
+}
+
+fn group_names(g: seq<Item>, k: nat) -> seq<string>
+  decreases len(g) - k
+{
+  if k >= len(g) { [] } else { ["(" + item_key(g[k]) + " 0)"] + group_names(g, k + 1) }
+}
+
+fn group_constructors(data: map<string, typed.Data>, g: seq<Item>, k: nat) -> seq<string>
+  decreases len(g) - k
+{
+  if k >= len(g) { [] } else { [constructors(data, g[k])] + group_constructors(data, g, k + 1) }
+}
+
+fn constructors(data: map<string, typed.Data>, it: Item) -> string {
+  match it {
+    ITuple(t) => "((mk_" + sort_of(t) + " " + strings.join(tuple_selectors(t, 0), " ") + "))",
+    IData(n) => if n in data { "(" + strings.join(case_decls(data[n], 0), " ") + ")" } else { "()" },
+  }
+}
+
+fn tuple_selectors(t: typed.Ty, k: nat) -> seq<string>
+  decreases tuple_len(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { [] } else { ["(" + sort_of(t) + "_" + strings.int_to_string(k) + " " + sort_of(ts[k]) + ")"] + tuple_selectors(t, k + 1) },
+    _ => [],
+  }
+}
+
+fn case_decls(d: typed.Data, k: nat) -> seq<string>
+  decreases len(d.cases) - k
+{
+  if k >= len(d.cases) { [] }
+  else {
+    ["(" + cons_name(d, k) + (if len(d.cases[k].fields) == 0 { "" } else { " " + strings.join(field_decls(d, k, 0), " ") }) + ")"] + case_decls(d, k + 1)
+  }
+}
+
+fn field_decls(d: typed.Data, k: nat, i: nat) -> seq<string>
+  requires k < len(d.cases)
+  decreases len(d.cases[k].fields) - i
+{
+  if i >= len(d.cases[k].fields) { [] }
+  else { ["(" + sel_name(d, k, i) + " " + sort_of(d.cases[k].fields[i].ty) + ")"] + field_decls(d, k, i + 1) }
+}
+
+fn each_seq_axioms(ts: seq<typed.Ty>, k: nat) -> seq<string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] } else { seq_axioms(ts[k]) + each_seq_axioms(ts, k + 1) }
+}
+
+fn each_set_axioms(ts: seq<typed.Ty>, k: nat) -> seq<string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] } else { set_axioms(ts[k]) + each_set_axioms(ts, k + 1) }
+}
+
+fn each_map_axioms(ts: seq<typed.Ty>, k: nat) -> seq<string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] }
+  else { (match ts[k] { TMap(a, b) => map_axioms(a, b), _ => [] }) + each_map_axioms(ts, k + 1) }
+}
+
+fn each_sorted_axioms(ts: seq<typed.Ty>, k: nat) -> seq<string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] } else { sorted_axioms(ts[k]) + each_sorted_axioms(ts, k + 1) }
+}
+
+// A long string is a constant with its length and its characters.
+fn literal_decls(cs: seq<seq<int>>, k: nat) -> seq<string>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] }
+  else {
+    ["(declare-const lit." + strings.int_to_string(k) + " " + sort_of(typed.TSeq(typed.TChar)) + ")",
+     "(assert (= (" + seq_op("len", typed.TSeq(typed.TChar)) + " lit." + strings.int_to_string(k) + ") " + strings.int_to_string(len(cs[k])) + "))"]
+      + char_facts("lit." + strings.int_to_string(k), cs[k], 0) + literal_decls(cs, k + 1)
+  }
+}
+
+fn char_facts(name: string, cs: seq<int>, i: nat) -> seq<string>
+  decreases len(cs) - i
+{
+  if i >= len(cs) { [] }
+  else {
+    ["(assert (= (" + seq_op("nth", typed.TSeq(typed.TChar)) + " " + name + " " + strings.int_to_string(i) + ") " + int_lit(cs[i]) + "))"]
+      + char_facts(name, cs, i + 1)
+  }
+}
+
+fn literal_names(keys: seq<string>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(keys) - k
+{
+  if k >= len(keys) { acc } else { literal_names(keys, k + 1, put(acc, keys[k], "lit." + strings.int_to_string(k))) }
+}
+
+// Every function is an SMT function symbol.
+fn fn_decls(fs: seq<typed.TFn>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else { ["(declare-fun " + fn_sym(fs[k].name) + " (" + strings.join(param_sorts(fs[k].params, 0), " ") + ") " + sort_of(fs[k].ret) + ")"] + fn_decls(fs, k + 1) }
+}
+
+fn param_sorts(ps: seq<typed.TParam>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [sort_of(ps[k].ty)] + param_sorts(ps, k + 1) }
+}
