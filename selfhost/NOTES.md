@@ -354,3 +354,49 @@ not Quod. Sealed contracts, proposals, `quod run`, the C# generator and the MCP 
 
 - The C# generator in Quod, with the choice of the version of C#.
 - The time budget and the pinned inputs in the host, compared with the compiler.
+
+## The C# generator: plan (December 2026, after 1.0.0)
+
+Not started; this is the plan, from a reading of `CodegenCSharp.fs`.
+
+**Size.** `CodegenCSharp.fs` is 1,311 lines, more than twice `CodegenPython.fs` (584). The
+Python generator in Quod took 2,330 lines for 584 + the parts of `Codegen.fs` it uses; the C#
+one should take 4,000 to 5,000, in a module of its own, `csharp.quod`, that imports
+`codegen.quod` for what both share: `module_view`, `without_contract_only_helpers`,
+`imported_modules` and the work on names.
+
+**What is new compared with Python.**
+- **State.** The F# generator is a class with mutable state: the helpers used (`used`), the
+  equality functions to write, in the order they were needed (`eqs`, `eqOrder`), and the names in
+  scope, each declaration getting a name of its own because C# refuses a name declared again in an
+  inner block (`names`, `types`, `taken`). In Quod this is a state record threaded through the
+  generation, as `Out { text, n }` is in the Python generator, with `with` to update it.
+- **Types.** `csType` and the conversions at the public boundary: `fromCaller`, `toCaller`,
+  `frozen`, `exposed`, `hashOf`, `widen` / `narrowType` (lists of `int` exposed as `long` or
+  `BigInteger`). Each is a recursion on the type with a depth for the lambda names.
+- **The runtime text.** About 200 lines of C# helpers (`helpers`), written only when used. Long
+  string literals are constants for the solver, so they cost nothing to prove.
+- **The C# version.** `modernize` rewrites the text for C# 8 (`#nullable enable`) and C# 10 (file
+  namespace, one level less indentation); `parseLangVersion` reads `7.3`, `12`, `latest`.
+- **The class.** `generateInner` (about 270 lines): name clashes between a function and a type
+  (`Level` / `LevelOf`), the namespace check, records and sums as classes, public wrappers that
+  check `requires` at the boundary, the root class shared with the imported modules.
+- **Not in Quod.** The C# runtimes of the console, files, clock, random numbers and network
+  (`Capabilities.fs`) are C# text; as for Python, a program that uses them is refused.
+
+**Steps, each with its comparison against the F# generator** (same harness as for Python: the
+text of each module of each program, in the modes `proved`, `checked` and `allrequires`):
+1. names, `csType`, `literal`, `xml`, `modernize`, `parseLangVersion`: compared on lists of names,
+   types and versions;
+2. the state record and the expressions (`Expr`, `Call`, `Collection`, `Eq`, `NatTest`):
+   compared through small programs whose bodies are single expressions;
+3. statements and loops (`Stmt`, `Block`, `Check`, in-place updates);
+4. the boundary conversions and the class (`generateInner`): the whole text, on the 103 files of
+   the repository and the mutants of the comparison of the Python generator, for C# 7.3, 9, 10
+   and 14;
+5. `dotnet build` of a sample of the generated files, as the tests of the compiler do, and
+   `selfquod.py build --target csharp`.
+
+**Cost.** By the Python generator: about a week of sessions. Each step should be checked with
+`--function` while it is written, then with one check of the module at its end, one module at a
+time, with a progress file.
