@@ -202,7 +202,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
    **Quod 0.15** (fait) : `match` en instruction, dont les cas sont des blocs : une preuve par induction sur un arbre s'appelle sur les parties que chaque cas nomme.
    **Quod 0.15.1** : le lexer de Quod, écrit en Quod et vérifié ([selfhost/lexer.quod](selfhost/lexer.quod)), donne les mêmes tokens que celui du compilateur sur tous les fichiers `.quod` du dépôt ; `property` énonce un fait sur la définition d'une fonction-expression.
    **Quod 0.15.3** : un module importé qui n'a pas changé n'est pas reprouvé, et `quod check --function NOM` prouve une seule fonction. **Quod 0.15.2** : le parser et le vérificateur de types de Quod, écrits en Quod et vérifiés ([selfhost/](selfhost/)), donnent les mêmes arbres, erreurs et arbres typés que ceux du compilateur ; les écrire a révélé quatre défauts du compilateur, corrigés. Depuis, le générateur de Python en Quod ([selfhost/codegen.quod](selfhost/codegen.quod), vérifié) donne le même Python que le compilateur, et le compilateur de Quod en Quod se compile lui-même : le Python qu'il écrit pour lui-même réécrit le même Python.
-10. **Plus tard** : une génération C, vers le code natif et WASM. **Quod 2.0 sera écrit en
+10. **Quod 1.0** (fait) : le compilateur de Quod est écrit en Quod et vérifié, du texte d'un programme à son verdict : lexer, parser, modules, vérificateur de types, vérificateur et générateur de Python ([selfhost/](selfhost/), [notes](selfhost/NOTES.md)). Le vérificateur en Quod écrit ce que lit z3 et transforme les réponses de z3 en rapports ; un petit hôte en Python lance z3 et affiche. Sur 41 programmes, il donne les mêmes rapports que `quod check`.
+11. **Plus tard** : le générateur C# en Quod, puis une génération C, vers le code natif et WASM. **Quod 2.0 sera écrit en
    Quod.**
 
 Le développement se fait en public. Si vous écrivez du Dafny, ou laissez des agents écrire du code

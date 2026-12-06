@@ -283,7 +283,74 @@ same errors and the same typed trees on a set of programs that use it, and the f
    (629, 1,428, 1,873, 1,478), and the fixpoint holds. Two `nat` fields side by side
    (`key_start`, `key_stop`) can no longer be swapped by mistake in these places.
 
+## The verifier (December 2026, Quod 1.0.0)
+
+The verifier is the last part of the compiler written in Quod. With it, Quod goes from the text
+of a program to its verdict with its own compiler: `selfhost/quod.quod` imports every part, and
+`selfhost/host/selfquod.py check FILE` prints the reports of `quod check`.
+
+It is four modules:
+- **`smt.quod`** (3,755 lines) writes what z3 reads, as `Vcgen.fs` and `Smt.fs` do: sorts and
+  axioms, datatypes and their sizes, the prelude of each program, expressions, statements, loops,
+  definitions, termination, the checks of each function, completeness and `loose`, and the
+  inputs a `requires` pins (`--require-contracts`). It also reads z3's answers: the values of a
+  model become counterexamples, and each answer becomes a verdict and its message.
+- **`eval.quod`** (1,448 lines) runs a program on given inputs, as `Eval.fs` does.
+- **`concrete.quod`** (2,326 lines) runs each function on many inputs before the proof, as the
+  compiler does, to find a counterexample the solver did not give, or to confirm one it gave.
+  Its random inputs are those of .NET's `Random(7)`, drawn in the same order, so both sides try
+  the same inputs. When few inputs satisfy a `requires`, it asks z3 for some.
+- **`style.quod`** (778 lines) classifies each contract (properties, model, restated body,
+  missing) and lists what a reviewer must read, as `ContractStyle.fs` does.
+
+**The host runs z3; Quod decides.** A program in Quod cannot start a process, and the verifier
+did not get a capability for it. `smt.quod` gives the commands in stages; the host
+(`selfhost/host/selfquod.py`, about 500 lines of Python) sends them to z3, and gives each answer
+back to a function of `smt.quod` or `concrete.quod`. The host holds no rule of the language: it
+reads the files, keeps z3's frames to retry a check on a fresh solver, as `Smt.fs` does, and
+prints. All the parts together hold 9,054 proof obligations, with the modules of the standard
+library they import; checked one module at a time, through the cache, they take 56 minutes. Its
+Python modules are built by `quod build selfhost/quod.quod --target python --timeout 60
+--budget 30000 -o selfhost/host/py`, which proves every part of the compiler in Quod first.
+
+**It matches the compiler.** It was compared in three stages:
+- **the text sent to z3**: the same commands as `quod check --smt-log` on the files of the
+  repository, piece by piece (axioms, expressions on 103 files, 25,815 lines; the prelude on 104
+  files, 21,055 lines; definitions and the checks of each function on the files that verify);
+- **the runs**: 26,851 random runs of the evaluator give the same results as `Eval.fs`, and the
+  runs before the proofs the same inputs and the same outcomes as the compiler's;
+- **the reports**: on 41 files (programs that verify, the buggy examples, and programs with
+  timeouts, `loose`, underspecified contracts), the host gives the same reports as `quod check
+  --json`: the same obligations failed, the same messages, counterexamples, witnesses, reasons
+  and sources of evidence. The run took 84 minutes. The styles of contracts are the same on the
+  103 files of the repository.
+
+**Not covered.** The time budget of a whole check (`--budget`) is not in the host. The inputs a
+`requires` pins (`--require-contracts`) are written in Quod but were not compared with the
+compiler. `selfquod.py build` writes Python only, and refuses a program that uses the console,
+files, clock, random numbers or the network: their runtimes are Python text inside the compiler,
+not Quod. Sealed contracts, proposals, `quod run`, the C# generator and the MCP server stay in F#.
+
+### What it showed
+
+1. **A dialogue does not need a capability.** The verifier talks to z3: it asks for the values
+   of a model, then reads them. Writing it as functions that take the last answer and return the
+   next commands kept the language as it is.
+2. **Mutually recursive functions on fuel need measures in tiers.** The functions that read a
+   value of a model call each other on the elements, the lists and the fields. The measure
+   `(fuel, 0)` for an element, `(fuel, 1, len - k)` for a list and `(fuel, 2, ...)` above made
+   every call decrease; two functions at the same tier needed one more part.
+3. **Large functions time out; splitting them works.** The evaluator's `ev_binary` and the
+   verifier's `expr` were split into helpers, each with its own contract, until every obligation
+   passed at the default time limit.
+4. **The verifier is heavy on large programs.** The type checker in Quod sends z3 a stream of
+   1.4 GB, most of it facts about the types of the parameters of the parse tree. The compiler
+   does the same; it is a place to make both faster.
+5. **A defect of the compiler.** In a long session z3 counts its resource limit from the start,
+   so the limit can run out on a command that is not a check; `quod check` then reports an
+   internal error instead of a timeout. Seen with `--timeout 5` on `smt.quod`. To fix.
+
 ### Next
 
-- The C# generator, with the choice of the version of C#.
-- A Quod-in-Quod compiler that covers the whole command line would be the mark of 1.0.0.
+- The C# generator in Quod, with the choice of the version of C#.
+- The time budget and the pinned inputs in the host, compared with the compiler.

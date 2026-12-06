@@ -195,7 +195,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
    **Quod 0.15** (done): `match` as a statement, whose cases are blocks: a proof by induction on a tree calls itself on the parts each case names.
    **Quod 0.15.1**: the lexer of Quod, written in Quod and verified ([selfhost/lexer.quod](selfhost/lexer.quod)), gives the same tokens as the compiler's on every `.quod` file of the repository; `property` states a fact about the definition of an expression function.
    **Quod 0.15.3**: an imported module that has not changed is not proved again, and `quod check --function NAME` proves one function. **Quod 0.15.2**: the parser and the type checker of Quod, written in Quod and verified ([selfhost/](selfhost/)), give the same trees, errors and typed trees as the compiler's; writing them found four defects of the compiler, fixed. Since then, the generator of Python in Quod ([selfhost/codegen.quod](selfhost/codegen.quod), verified) gives the same Python as the compiler, and the compiler of Quod in Quod compiles itself: the Python it writes for itself writes the same Python again.
-10. **Later**: a C backend, towards native code and WASM. **Quod 2.0 will be written in Quod.**
+10. **Quod 1.0** (done): the compiler of Quod is written in Quod and verified, from the text of a program to its verdict: lexer, parser, modules, type checker, verifier and Python generator ([selfhost/](selfhost/), [notes](selfhost/NOTES.md)). The verifier in Quod writes what z3 reads and turns z3's answers into the reports; a small Python host runs z3 and prints. On 41 programs it gives the same reports as `quod check`.
+11. **Later**: the C# generator in Quod, then a C backend, towards native code and WASM. **Quod 2.0 will be written in Quod.**
 
 Development happens in the open. If you write Dafny, or let agents write code you need to trust,
 issues and discussions are very welcome.

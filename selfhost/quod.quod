@@ -1,0 +1,17 @@
+// The Quod compiler written in Quod: the root that imports all its parts, so that one
+// `quod build selfhost/quod.quod --target python` proves them together and writes their Python.
+// The host in selfhost/host drives that Python: it reads files, runs z3 and prints the reports.
+import lexer
+import parser
+import modules
+import typecheck
+import codegen
+import smt
+import concrete
+import style
+
+fn version() -> string
+  ensures result == "1.0.0"
+{
+  "1.0.0"
+}
