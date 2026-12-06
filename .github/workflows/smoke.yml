@@ -1,10 +1,17 @@
 # First contact, on clean machines: downloads the published release and plays the README's quick start.
-# Run by hand (Actions > Smoke test of a release), with the tag to try, or by a change of this file (v0.4.1 then); nothing is built from the sources.
+# Runs by itself when the release workflow of a tag has published it, by hand (Actions > Smoke test of
+# a release) with the tag to try, or on a change of this file on main (v0.4.1 then); nothing is built
+# from the sources.
 name: Smoke test of a release
 
 on:
+  # a push of a tag ignores `paths`: without `branches`, every tag ran this on v0.4.1, before its release existed
   push:
+    branches: [main]
     paths: [".github/workflows/smoke.yml"]
+  workflow_run:
+    workflows: [release]
+    types: [completed]
   workflow_dispatch:
     inputs:
       tag:
@@ -12,8 +19,14 @@ on:
         required: false
         default: v0.4.1
 
+env:
+  # the tag of the release workflow that just finished (its head_branch), or the one given by hand
+  TAG: ${{ inputs.tag || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch) || 'v0.4.1' }}
+
 jobs:
   smoke:
+    # after the release workflow: only when it published a tag (not its runs on main), and succeeded
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v'))
     strategy:
       fail-fast: false
       matrix:
@@ -32,13 +45,13 @@ jobs:
         shell: bash
     steps:
       - name: Clone the repository, as a newcomer would
-        run: git clone --depth 1 --branch "${{ inputs.tag || 'v0.4.1' }}" https://github.com/quod-lang/quodlang.git repo
+        run: git clone --depth 1 --branch "$TAG" https://github.com/quod-lang/quodlang.git repo
 
       - name: Download and unpack the release
         run: |
-          version="${{ inputs.tag || 'v0.4.1' }}"; version="${version#v}"
+          version="${TAG#v}"
           file="quod-$version-${{ matrix.asset }}"
-          curl -fsSL -o "$file" "https://github.com/quod-lang/quodlang/releases/download/${{ inputs.tag || 'v0.4.1' }}/$file"
+          curl -fsSL -o "$file" "https://github.com/quod-lang/quodlang/releases/download/$TAG/$file"
           mkdir pkg
           case "$file" in
             *.zip) unzip -q "$file" -d pkg ;;
