@@ -247,7 +247,7 @@ fn block_ifs(s: typed.TStmt, which: nat, k: nat, acc: seq<typed.TExpr>) -> seq<t
 // The simplest value of a type, built without going through the data types `seen` (a type that
 // holds itself has a case that does not). None when every way goes through them.
 fn simplest(data: map<string, typed.Data>, seen: set<string>, t: typed.Ty, fuel: nat) -> option.Option<eval.Value>
-  decreases fuel, 1
+  decreases fuel, 0
 {
   if fuel == 0 { option.None }
   else {
@@ -274,7 +274,7 @@ fn tuple_of(xs: option.Option<seq<eval.Value>>) -> option.Option<eval.Value> {
 }
 
 fn simplest_all(data: map<string, typed.Data>, seen: set<string>, ts: seq<typed.Ty>, fuel: nat, k: nat, acc: seq<eval.Value>) -> option.Option<seq<eval.Value>>
-  decreases fuel, 0, len(ts) - k
+  decreases fuel, 1, len(ts) - k
 {
   if k >= len(ts) { option.Some(acc) }
   else {
@@ -286,7 +286,7 @@ fn simplest_all(data: map<string, typed.Data>, seen: set<string>, ts: seq<typed.
 }
 
 fn simplest_case(data: map<string, typed.Data>, seen: set<string>, d: typed.Data, fuel: nat, k: nat) -> option.Option<eval.Value>
-  decreases fuel, 0, len(d.cases) - k
+  decreases fuel, 2, len(d.cases) - k
 {
   if k >= len(d.cases) { option.None }
   else {
@@ -330,7 +330,7 @@ fn char_choice(k: int) -> int {
 // A random small value of a type (ints in -6..6, sequences of length 0..5); deeper than 3, a value
 // of a data type is its simplest one.
 fn random_value(data: map<string, typed.Data>, r: Rnd, t: typed.Ty, depth: nat, fuel: nat) -> RV
-  decreases fuel, 1
+  decreases fuel, 0
 {
   if fuel == 0 { RV(zero_value(data, t), r) }
   else {
@@ -353,7 +353,7 @@ fn random_value(data: map<string, typed.Data>, r: Rnd, t: typed.Ty, depth: nat, 
 }
 
 fn randoms(data: map<string, typed.Data>, r: Rnd, ts: seq<typed.Ty>, depth: nat, fuel: nat, k: nat, acc: seq<eval.Value>) -> RVs
-  decreases fuel, 0, len(ts) - k
+  decreases fuel, 1, len(ts) - k, 1
 {
   if k >= len(ts) { RVs(acc, r) }
   else { randoms_next(data, ts, depth, fuel, k, acc, random_value(data, r, ts[k], depth, fuel)) }
@@ -361,7 +361,7 @@ fn randoms(data: map<string, typed.Data>, r: Rnd, ts: seq<typed.Ty>, depth: nat,
 
 fn randoms_next(data: map<string, typed.Data>, ts: seq<typed.Ty>, depth: nat, fuel: nat, k: nat, acc: seq<eval.Value>, d: RV) -> RVs
   requires k < len(ts)
-  decreases fuel, 0, len(ts) - k
+  decreases fuel, 1, len(ts) - k, 0
 {
   randoms(data, d.rnd, ts, depth, fuel, k + 1, acc + [d.value])
 }
@@ -419,7 +419,7 @@ fn entries(kvs: seq<eval.Value>, k: nat, m: eval.Value) -> eval.Value
 // A random input: like random_value, but an int is one of the program's constants one time in
 // three (when there are any), and the length of a sequence one time in three.
 fn input_value(data: map<string, typed.Data>, r: Rnd, pool: seq<int>, t: typed.Ty, depth: nat, fuel: nat) -> RV
-  decreases fuel, 1
+  decreases fuel, 0
 {
   if fuel == 0 { RV(zero_value(data, t), r) }
   else {
@@ -440,7 +440,7 @@ fn input_value(data: map<string, typed.Data>, r: Rnd, pool: seq<int>, t: typed.T
 }
 
 fn inputs(data: map<string, typed.Data>, r: Rnd, pool: seq<int>, ts: seq<typed.Ty>, depth: nat, fuel: nat, k: nat, acc: seq<eval.Value>) -> RVs
-  decreases fuel, 0, len(ts) - k
+  decreases fuel, 1, len(ts) - k, 1
 {
   if k >= len(ts) { RVs(acc, r) }
   else { inputs_next(data, pool, ts, depth, fuel, k, acc, input_value(data, r, pool, ts[k], depth, fuel)) }
@@ -448,7 +448,7 @@ fn inputs(data: map<string, typed.Data>, r: Rnd, pool: seq<int>, ts: seq<typed.T
 
 fn inputs_next(data: map<string, typed.Data>, pool: seq<int>, ts: seq<typed.Ty>, depth: nat, fuel: nat, k: nat, acc: seq<eval.Value>, d: RV) -> RVs
   requires k < len(ts)
-  decreases fuel, 0, len(ts) - k
+  decreases fuel, 1, len(ts) - k, 0
 {
   inputs(data, d.rnd, pool, ts, depth, fuel, k + 1, acc + [d.value])
 }
@@ -1025,7 +1025,7 @@ fn disj_b(parts: seq<BVal>) -> BR {
 
 // a == b, element by element for sequences and tuples.
 fn equal_b(a: BVal, b: BVal, fuel: nat) -> BR
-  decreases fuel, 1
+  decreases fuel, 0
 {
   if fuel == 0 { Unbounded }
   else {
@@ -1044,7 +1044,7 @@ fn term_eq(a: BVal, b: BVal) -> BR {
 }
 
 fn equal_parts(l1: seq<BVal>, l2: seq<BVal>, k: nat, acc: seq<BVal>, fuel: nat) -> BR
-  decreases fuel, 0, len(l1) - k
+  decreases fuel, 1, len(l1) - k
 {
   if k >= len(l1) || k >= len(l2) { conj_b(acc) }
   else {
@@ -1134,7 +1134,13 @@ fn b_list(env: map<string, BVal>, e: typed.TExpr, fuel: nat, is_seq: bool) -> BR
   }
 }
 
+// The k-th of the values, a dead term if there is none (b_parts gives one per part).
+fn at_b(vs: seq<BVal>, k: int) -> BVal {
+  if 0 <= k && k < len(vs) { vs[k] } else { BTerm("") }
+}
+
 fn b_index(env: map<string, BVal>, e: typed.TExpr, fuel: nat) -> BR
+  requires eval.parts(e) == 2
   decreases fuel, e, 0, eval.parts(e) + 3
 {
   match b_items(bexpr(env, eval.part(e, 0), fuel)) {
@@ -1169,10 +1175,10 @@ fn b_slice(env: map<string, BVal>, e: typed.TExpr, fuel: nat) -> BR
     KSlice(_, lo, hi) =>
       match b_parts(env, e, fuel, 0, []) {
         Some(vs) =>
-          match vs[0] {
+          match at_b(vs, 0) {
             BSeq(l) =>
-              slice_b(l, if option.is_some(lo) { known_of(vs[1]) } else { option.Some(0) },
-                      if option.is_some(hi) { known_of(vs[len(vs) - 1]) } else { option.Some(len(l)) }),
+              slice_b(l, if option.is_some(lo) { known_of(at_b(vs, 1)) } else { option.Some(0) },
+                      if option.is_some(hi) { known_of(at_b(vs, len(vs) - 1)) } else { option.Some(len(l)) }),
             _ => Unbounded,
           },
         None => Unbounded,
@@ -1205,15 +1211,15 @@ fn b_binary(env: map<string, BVal>, e: typed.TExpr, fuel: nat) -> BR
   match b_parts(env, e, fuel, 0, []) {
     Some(vs) =>
       match e.kind {
-        KArith(op, _, _) => arith_b(op, vs[0], vs[1]),
+        KArith(op, _, _) => arith_b(op, at_b(vs, 0), at_b(vs, 1)),
         KCmp(op, _, _) =>
-          match vs[0] {
-            BInt(x) => match vs[1] { BInt(y) => B(BBool(if op == "<" { x < y } else if op == "<=" { x <= y } else if op == ">" { x > y } else { x >= y })), _ => op_term(op, vs[0], vs[1]) },
-            _ => op_term(op, vs[0], vs[1]),
+          match at_b(vs, 0) {
+            BInt(x) => match at_b(vs, 1) { BInt(y) => B(BBool(if op == "<" { x < y } else if op == "<=" { x <= y } else if op == ">" { x > y } else { x >= y })), _ => op_term(op, at_b(vs, 0), at_b(vs, 1)) },
+            _ => op_term(op, at_b(vs, 0), at_b(vs, 1)),
           },
-        KEq(_, _) => equal_b(vs[0], vs[1], 100),
+        KEq(_, _) => equal_b(at_b(vs, 0), at_b(vs, 1), 100),
         KConcat(_, _) =>
-          match vs[0] { BSeq(a) => match vs[1] { BSeq(b) => B(BSeq(a + b)), _ => Unbounded }, _ => Unbounded },
+          match at_b(vs, 0) { BSeq(a) => match at_b(vs, 1) { BSeq(b) => B(BSeq(a + b)), _ => Unbounded }, _ => Unbounded },
         _ => Unbounded,
       },
     None => Unbounded,
@@ -1261,7 +1267,7 @@ fn b_logic(env: map<string, BVal>, e: typed.TExpr, fuel: nat) -> BR
       }
       else {
         match b_parts(env, e, fuel, 0, []) {
-          Some(vs) => if op == "&&" { conj_b(vs) } else if op == "||" { disj_b(vs) } else { equal_b(vs[0], vs[1], 100) },
+          Some(vs) => if op == "&&" { conj_b(vs) } else if op == "||" { disj_b(vs) } else { equal_b(at_b(vs, 0), at_b(vs, 1), 100) },
           None => Unbounded,
         }
       },
@@ -1270,6 +1276,7 @@ fn b_logic(env: map<string, BVal>, e: typed.TExpr, fuel: nat) -> BR
 }
 
 fn b_if(env: map<string, BVal>, e: typed.TExpr, fuel: nat) -> BR
+  requires eval.parts(e) == 3
   decreases fuel, e, 0, eval.parts(e) + 3
 {
   match bexpr(env, eval.part(e, 0), fuel) {
@@ -1309,7 +1316,7 @@ fn b_quant(env: map<string, BVal>, e: typed.TExpr, fuel: nat) -> BR
 
 fn b_unfold(env: map<string, BVal>, e: typed.TExpr, fuel: nat, is_all: bool, name: string, i: int, hi: int, acc: seq<BVal>) -> BR
   requires eval.parts(e) == 3
-  decreases fuel, e, 0, if i < hi { hi - i } else { 0 }
+  decreases fuel, e, 0, 0, if i < hi { hi - i } else { 0 }
 {
   if i >= hi { if is_all { conj_b(acc) } else { disj_b(acc) } }
   else {
@@ -1531,7 +1538,7 @@ struct Drawn2 {
 
 // A random bound on an unknown: one of the bounds, or a number in -100..100.
 fn bound_on(c: string, bounds: seq<int>, r: Rnd) -> Drawn2 {
-  if below(r, 2).value == 0 { bound_line(c, bounds[pool_index(below(below(r, 2).rnd, len(bounds)).value, len(bounds))], below(below(r, 2).rnd, len(bounds)).rnd) }
+  if below(r, 2).value == 0 && len(bounds) > 0 { bound_line(c, bounds[pool_index(below(below(r, 2).rnd, len(bounds)).value, len(bounds))], below(below(r, 2).rnd, len(bounds)).rnd) }
   else { bound_line(c, between(below(r, 2).rnd, -100, 101).value, between(below(r, 2).rnd, -100, 101).rnd) }
 }
 
@@ -1571,7 +1578,8 @@ fn vary_one(c: string, els: seq<string>, bounds: seq<int>, d: Drawn2) -> Drawn2 
 }
 
 fn threshold(c: string, els: seq<string>, d: Drawn2) -> Drawn2 {
-  if below(d.rnd, 3).value == 0 {
+  if len(els) == 0 { d }
+  else if below(d.rnd, 3).value == 0 {
     Drawn2(d.lines + ["(assert (= " + c + " " + els[pool_index(below(below(d.rnd, 3).rnd, len(els)).value, len(els))] + "))"], below(below(d.rnd, 3).rnd, len(els)).rnd)
   }
   else if below(d.rnd, 3).value == 1 { Drawn2(d.lines + against(c, ">", els, 0), below(d.rnd, 3).rnd) }
@@ -1596,7 +1604,7 @@ fn try_of(s: Search, lines: seq<string>, fr: Fresh) -> Step {
 }
 
 fn last_bound(ints: seq<string>, bounds: seq<int>, d: Drawn2) -> Drawn2 {
-  appended(d.lines, bound_on(ints[pool_index(below(d.rnd, len(ints)).value, len(ints))], bounds, below(d.rnd, len(ints)).rnd))
+  if len(ints) == 0 { d } else { appended(d.lines, bound_on(ints[pool_index(below(d.rnd, len(ints)).value, len(ints))], bounds, below(d.rnd, len(ints)).rnd)) }
 }
 
 fn try_with(s: Search, lines: seq<string>, is_stated: bool, d: Drawn2) -> Step {
@@ -1671,7 +1679,7 @@ fn input_of(ps: seq<typed.TParam>, env: map<string, BVal>, m: map<string, eval.V
 }
 
 fn value_of(b: BVal, m: map<string, eval.Value>, fuel: nat) -> option.Option<eval.Value>
-  decreases fuel, 1
+  decreases fuel, 0
 {
   if fuel == 0 { option.None }
   else {
@@ -1686,7 +1694,7 @@ fn value_of(b: BVal, m: map<string, eval.Value>, fuel: nat) -> option.Option<eva
 }
 
 fn values_of(l: seq<BVal>, m: map<string, eval.Value>, fuel: nat, k: nat, acc: seq<eval.Value>) -> option.Option<seq<eval.Value>>
-  decreases fuel, 0, len(l) - k
+  decreases fuel, 1, len(l) - k
 {
   if k >= len(l) { option.Some(acc) }
   else {
@@ -1813,7 +1821,7 @@ fn read_entries(data: map<string, typed.Data>, fuel: nat, kt: typed.Ty, vt: type
 
 // A struct or an enum value: its case, and its fields in parentheses (named for a capability).
 fn read_data(data: map<string, typed.Data>, fuel: nat, d: typed.Data, s: string) -> option.Option<eval.Value>
-  decreases fuel, 1, 0
+  decreases fuel, 3
 {
   if strings.find(s, "(") < 0 {
     if eval.case_index(d, s, 0) < len(d.cases) && len(d.cases[eval.case_index(d, s, 0)].fields) == 0 { option.Some(eval.VData(s, [])) } else { option.None }
@@ -1826,7 +1834,7 @@ fn read_data(data: map<string, typed.Data>, fuel: nat, d: typed.Data, s: string)
 }
 
 fn read_case(data: map<string, typed.Data>, fuel: nat, d: typed.Data, name: string, items: seq<string>) -> option.Option<seq<eval.Value>>
-  decreases fuel, 1, 0
+  decreases fuel, 2
 {
   if eval.case_index(d, name, 0) < len(d.cases) {
     read_each(data, fuel, eval.field_tys(d.cases[eval.case_index(d, name, 0)].fields, 0), items, 0, [])
@@ -2192,7 +2200,7 @@ fn value_listed(xs: seq<eval.Value>, x: eval.Value, k: nat) -> bool
 
 // A few small values of a type: each case of a data with small fields, short sequences.
 fn small_values(data: map<string, typed.Data>, fuel: nat, depth: nat, t: typed.Ty) -> seq<eval.Value>
-  decreases fuel, 2
+  decreases fuel, 0
 {
   if fuel == 0 { [] }
   else {
@@ -2227,7 +2235,7 @@ fn small_values(data: map<string, typed.Data>, fuel: nat, depth: nat, t: typed.T
 }
 
 fn small_cases(data: map<string, typed.Data>, fuel: nat, depth: nat, cs: seq<typed.DCase>, k: nat) -> seq<eval.Value>
-  decreases fuel, 1, len(cs) - k
+  decreases fuel, 2, len(cs) - k
 {
   if k >= len(cs) { [] }
   else { datas_of(cs[k].name, take_seqs(products(data, fuel, depth, eval.field_tys(cs[k].fields, 0), 0, 3, [[]]), 6, 0), 0) + small_cases(data, fuel, depth, cs, k + 1) }
@@ -2236,7 +2244,7 @@ fn small_cases(data: map<string, typed.Data>, fuel: nat, depth: nat, cs: seq<typ
 // The fold of F#'s smallValues over the types: each prefix, with each of the first `most` small
 // values of the next type.
 fn products(data: map<string, typed.Data>, fuel: nat, depth: nat, ts: seq<typed.Ty>, k: nat, most: nat, acc: seq<seq<eval.Value>>) -> seq<seq<eval.Value>>
-  decreases fuel, 0, len(ts) - k
+  decreases fuel, 1, len(ts) - k
 {
   if k >= len(ts) { acc }
   else { products(data, fuel, depth, ts, k + 1, most, extended(acc, take_values(small_values(data, fuel, depth + 1, ts[k]), most, 0), 0)) }
