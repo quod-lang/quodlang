@@ -686,6 +686,8 @@ struct Cx {
   checking: bool,
   // the lists, maps and sets of the function changed in place (Codegen.appendable)
   in_place: set<string>,
+  // the types of the module being generated, for the names of its methods
+  types0: seq<typed.Data>,
 }
 
 // What the compiler's generator changes as it writes: the helpers used, the types that need an
@@ -1870,4 +1872,964 @@ fn body(cx: Cx, g: G, f: typed.TFn, indent: string) -> R {
 fn body_end(indent: string, h: typed.TStmt, r: R) -> R {
   if returns(h, 0, 0) { r }
   else { R(r.text + line(indent, "throw new InvalidOperationException(\"unreachable: the function was proved to return\");"), r.g) }
+}
+
+// --- the file: the public methods, the implementations, the classes of the types -----------------
+
+// What the build asks for: the namespace, whether the quantified `requires` are checked at the
+// public boundary too (--check-requires all), the C# version (100 * major + minor).
+struct Options {
+  namespace: string,
+  all_requires: bool,
+  lang: nat,
+}
+
+fn default_options() -> Options {
+  Options("Quod.Generated", false, latest_lang_version())
+}
+
+fn indent0() -> string {
+  "        "
+}
+
+fn indent1() -> string {
+  "            "
+}
+
+// The method of a function in a class that also holds the types: `level` and `Level` cannot both be.
+fn method_of(types: seq<typed.Data>, name: string) -> string {
+  if type_named(types, pascal(name), 0) { pascal(name) + "Of" } else { pascal(name) }
+}
+
+fn type_named(types: seq<typed.Data>, n: string, k: nat) -> bool
+  decreases len(types) - k
+{
+  k < len(types) && (data_short(types[k].name) == n || type_named(types, n, k + 1))
+}
+
+fn is_valid_namespace(s: string) -> bool {
+  len(s) > 0 && namespace_from(s, 0, true)
+}
+
+// From k: identifiers separated by single dots, each starting with a letter or `_`.
+fn namespace_from(s: string, k: nat, start: bool) -> bool
+  decreases len(s) - k
+{
+  if k >= len(s) { !start }
+  else if start { (is_letter(s[k]) || s[k] == '_') && namespace_from(s, k + 1, false) }
+  else if s[k] == '.' { namespace_from(s, k + 1, true) }
+  else { (is_letter(s[k]) || s[k] == '_' || (s[k] >= '0' && s[k] <= '9')) && namespace_from(s, k + 1, false) }
+}
+
+fn is_letter(c: char) -> bool {
+  (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// The first method name that two functions share, and their names, or "" for none.
+fn clash(types: seq<typed.Data>, fs: seq<typed.TFn>, k: nat) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { "" }
+  else if same_method_after(types, fs, method_of(types, fs[k].name), k + 1) {
+    "not built: " + clashing(types, fs, method_of(types, fs[k].name), 0, "") + " would both be the C# method '" + method_of(types, fs[k].name) + "': rename one"
+  }
+  else { clash(types, fs, k + 1) }
+}
+
+fn same_method_after(types: seq<typed.Data>, fs: seq<typed.TFn>, m: string, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && (method_of(types, fs[k].name) == m || same_method_after(types, fs, m, k + 1))
+}
+
+fn clashing(types: seq<typed.Data>, fs: seq<typed.TFn>, m: string, k: nat, acc: string) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else if method_of(types, fs[k].name) == m { clashing(types, fs, m, k + 1, (if acc == "" { "" } else { acc + " and " }) + "'" + fs[k].name + "'") }
+  else { clashing(types, fs, m, k + 1, acc) }
+}
+
+fn not_lemmas(fs: seq<typed.TFn>, k: nat) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else if fs[k].is_lemma { not_lemmas(fs, k + 1) } else { [fs[k]] + not_lemmas(fs, k + 1) }
+}
+
+fn lemma_names(fs: seq<typed.TFn>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else if fs[k].is_lemma { [fs[k].name] + lemma_names(fs, k + 1) } else { lemma_names(fs, k + 1) }
+}
+
+fn public_methods(types: seq<typed.Data>, fs: seq<typed.TFn>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else if fs[k].is_private { public_methods(types, fs, k + 1) } else { [method_of(types, fs[k].name)] + public_methods(types, fs, k + 1) }
+}
+
+fn type_shorts(types: seq<typed.Data>, k: nat) -> seq<string>
+  decreases len(types) - k
+{
+  if k >= len(types) { [] } else { [data_short(types[k].name)] + type_shorts(types, k + 1) }
+}
+
+fn sig_map(fs: seq<typed.TFn>, k: nat, acc: map<string, typed.TFn>) -> map<string, typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { sig_map(fs, k + 1, put(acc, fs[k].name, fs[k])) }
+}
+
+// The class of each imported module of a flattened program.
+fn module_classes(whole: typed.TProgram) -> map<string, string> {
+  module_classes_from(whole, codegen.imported_modules(whole), 0, map_of([]))
+}
+
+fn module_classes_from(whole: typed.TProgram, ms: seq<string>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(ms) - k
+{
+  if k >= len(ms) { acc }
+  else { module_classes_from(whole, ms, k + 1, put(acc, ms[k], class_name_of(ms[k], module_methods(whole.fns, ms[k], 0), module_types(whole.types, ms[k], 0)))) }
+}
+
+fn module_methods(fs: seq<typed.TFn>, m: string, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else if !fs[k].is_lemma && !fs[k].is_private && codegen.has_module(fs[k].name) && codegen.module_of(fs[k].name) == m { [pascal(codegen.short_name(fs[k].name))] + module_methods(fs, m, k + 1) }
+  else { module_methods(fs, m, k + 1) }
+}
+
+fn module_types(ts: seq<typed.Data>, m: string, k: nat) -> seq<string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] }
+  else if codegen.has_module(ts[k].name) && codegen.module_of(ts[k].name) == m { [data_short(ts[k].name)] + module_types(ts, m, k + 1) }
+  else { module_types(ts, m, k + 1) }
+}
+
+// The names of a file being generated and of its modules (the compiler's setRootClass).
+fn root_names(file: string, whole: typed.TProgram) -> Names {
+  Names(class_name_of(file, public_methods(codegen.module_view(whole, "").types, not_lemmas(codegen.module_view(whole, "").fns, 0), 0),
+                      type_shorts(codegen.module_view(whole, "").types, 0)),
+        module_classes(whole))
+}
+
+// --- the types a caller sees --------------------------------------------------------------------
+
+// A list of integers, which a caller may hold as `int`.
+fn has_integer(t: typed.Ty) -> bool
+  decreases t, 1
+{
+  match t {
+    TInt => true,
+    TNat => true,
+    TSeq(e) => has_integer(e),
+    TTuple(_) => any_integer(t, 0),
+    _ => false,
+  }
+}
+
+fn any_integer(t: typed.Ty, k: nat) -> bool
+  decreases t, 0, codegen.arity(t) - k
+{
+  match t { TTuple(ts) => k < len(ts) && (has_integer(ts[k]) || any_integer(t, k + 1)), _ => false }
+}
+
+fn has_integer_list(t: typed.Ty) -> bool
+  decreases t, 1
+{
+  match t {
+    TSeq(e) => has_integer(e),
+    TTuple(_) => any_integer_list(t, 0),
+    _ => false,
+  }
+}
+
+fn any_integer_list(t: typed.Ty, k: nat) -> bool
+  decreases t, 0, codegen.arity(t) - k
+{
+  match t { TTuple(ts) => k < len(ts) && (has_integer_list(ts[k]) || any_integer_list(t, k + 1)), _ => false }
+}
+
+fn narrow_type(cx: Names, t: typed.Ty) -> string
+  decreases t, 1
+{
+  match t {
+    TInt => "int",
+    TNat => "int",
+    TError => "int",
+    TSeq(e) => "IReadOnlyList<" + narrow_type(cx, e) + ">",
+    TTuple(_) => "(" + narrow_types(cx, t, 0) + ")",
+    _ => cs_type(cx, t),
+  }
+}
+
+fn narrow_types(cx: Names, t: typed.Ty, k: nat) -> string
+  decreases t, 0, codegen.arity(t) - k
+{
+  match t { TTuple(ts) => if k >= len(ts) { "" } else { codegen.comma(k) + narrow_type(cx, ts[k]) + narrow_types(cx, t, k + 1) }, _ => "" }
+}
+
+// A value of the narrow type as Quod's: an int as a long.
+fn widen(cx: Names, t: typed.Ty, term: string, depth: nat) -> string
+  decreases t, 1
+{
+  match t {
+    TInt => "(long)" + term,
+    TNat => "(long)" + term,
+    TError => "(long)" + term,
+    TSeq(e) => "new _QuodView<" + narrow_type(cx, e) + ", " + cs_type(cx, e) + ">(" + term + ", _quod_x" + codegen.num(depth) + " => " + widen(cx, e, "_quod_x" + codegen.num(depth), depth + 1) + ")",
+    TTuple(_) => "(" + widens(cx, t, term, depth, 0) + ")",
+    _ => term,
+  }
+}
+
+fn widens(cx: Names, t: typed.Ty, term: string, depth: nat, k: nat) -> string
+  decreases t, 0, codegen.arity(t) - k
+{
+  match t { TTuple(ts) => if k >= len(ts) { "" } else { codegen.comma(k) + widen(cx, ts[k], item(term, k), depth) + widens(cx, t, term, depth, k + 1) }, _ => "" }
+}
+
+// Does a type hold, anywhere in it, a data type that keeps a list? A data type is walked once.
+fn keeps_list(d: map<string, typed.Data>, t: typed.Ty, depth: nat, seen: set<string>) -> bool
+  decreases depth, t, 1
+{
+  match t {
+    TSeq(e) => keeps_list(d, e, depth, seen),
+    TSet(e) => keeps_list(d, e, depth, seen),
+    TMap(k, v) => keeps_list(d, k, depth, seen) || keeps_list(d, v, depth, seen),
+    TTuple(_) => keeps_parts(d, t, depth, seen, 0),
+    TData(n) => if n in seen || depth == 0 || !(n in d) { false }
+                else { fields_list(d[n].cases, 0) || keeps_fields(d, t, codegen.case_tys(d[n].cases, 0), 0, depth, add(seen, n)) },
+    _ => false,
+  }
+}
+
+fn keeps_parts(d: map<string, typed.Data>, t: typed.Ty, depth: nat, seen: set<string>, k: nat) -> bool
+  decreases depth, t, 0, codegen.arity(t) - k
+{
+  match t { TTuple(ts) => k < len(ts) && (keeps_list(d, ts[k], depth, seen) || keeps_parts(d, t, depth, seen, k + 1)), _ => false }
+}
+
+fn keeps_fields(d: map<string, typed.Data>, t: typed.Ty, fs: seq<typed.Ty>, k: nat, depth: nat, seen: set<string>) -> bool
+  requires 0 < depth
+  decreases depth, t, 0, len(fs) - k
+{
+  k < len(fs) && (keeps_list(d, fs[k], depth - 1, seen) || keeps_fields(d, t, fs, k + 1, depth, seen))
+}
+
+fn fields_list(cs: seq<typed.DCase>, k: nat) -> bool
+  decreases len(cs) - k
+{
+  k < len(cs) && (any_field_list(cs[k].fields, 0) || fields_list(cs, k + 1))
+}
+
+fn any_field_list(fs: seq<typed.DField>, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && (holds_list(fs[k].ty) || any_field_list(fs, k + 1))
+}
+
+fn data_holds_list(d: map<string, typed.Data>, t: typed.Ty) -> bool {
+  keeps_list(d, t, len(keys(d)) + 1, set_of([]))
+}
+
+// --- the methods of a function -----------------------------------------------------------------
+
+fn any_param(ps: seq<typed.TParam>, k: nat, which: nat) -> bool
+  decreases len(ps) - k
+{
+  k < len(ps) && (param_is(ps[k].ty, which) || any_param(ps, k + 1, which))
+}
+
+// 0: holds a char; 1: viewed (a char under a list); 2: holds a list; 3: a list of integers.
+fn param_is(t: typed.Ty, which: nat) -> bool {
+  if which == 0 { has_char(t) } else if which == 1 { viewed(t) } else if which == 2 { holds_list(t) } else { has_integer_list(t) }
+}
+
+fn viewed(t: typed.Ty) -> bool
+  decreases t, 1
+{
+  match t {
+    TSeq(e) => e != typed.TChar && has_char(e),
+    TTuple(_) => any_viewed(t, 0),
+    _ => false,
+  }
+}
+
+fn any_viewed(t: typed.Ty, k: nat) -> bool
+  decreases t, 0, codegen.arity(t) - k
+{
+  match t { TTuple(ts) => k < len(ts) && (viewed(ts[k]) || any_viewed(t, k + 1)), _ => false }
+}
+
+fn is_text_fn(f: typed.TFn) -> bool {
+  has_char(f.ret) || any_param(f.params, 0, 0)
+}
+
+// The parameters, each as `type name`: 0, Quod's types; 1, a caller's; 2, a caller's ints.
+fn param_list(cx: Names, ps: seq<typed.TParam>, k: nat, how: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { "" }
+  else {
+    codegen.comma(k) + (if how == 0 { cs_type(cx, ps[k].ty) } else if how == 1 { public_type(cx, ps[k].ty) } else { narrow_type(cx, ps[k].ty) })
+    + " " + cs_name(ps[k].name) + param_list(cx, ps, k + 1, how)
+  }
+}
+
+// The arguments passed on: 0, as they are; 1, from a caller; 2, frozen; 3, widened.
+fn arg_list(cx: Names, ps: seq<typed.TParam>, k: nat, how: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { "" }
+  else {
+    codegen.comma(k) + (if how == 0 { cs_name(ps[k].name) } else if how == 1 { from_caller(cx, ps[k].ty, cs_name(ps[k].name), 0) }
+                        else if how == 2 { frozen(ps[k].ty, cs_name(ps[k].name), 0) } else { widen(cx, ps[k].ty, cs_name(ps[k].name), 0) })
+    + arg_list(cx, ps, k + 1, how)
+  }
+}
+
+fn refuse_params(g: G, ps: seq<typed.TParam>, k: nat) -> G
+  decreases len(ps) - k
+{
+  if k >= len(ps) { g } else { refuse_params(refuse_type(g, ps[k].ty), ps, k + 1) }
+}
+
+fn is_boundary(r: typed.TExpr) -> bool {
+  match r.kind { KBool(b) => !b, _ => true }
+}
+
+fn enforced(o: Options, rs: seq<typed.TExpr>, k: nat, cheap: bool) -> seq<typed.TExpr>
+  decreases len(rs) - k
+{
+  if k >= len(rs) { [] }
+  else if is_boundary(rs[k]) && ((o.all_requires || codegen.cheap(rs[k])) == cheap) { [rs[k]] + enforced(o, rs, k + 1, cheap) }
+  else { enforced(o, rs, k + 1, cheap) }
+}
+
+fn note_lines(cx: Cx, o: Options, f: typed.TFn) -> seq<string> {
+  texts_of(cx, enforced(o, f.pre, 0, true), "requires ", " (checked)", 0)
+  + texts_of(cx, f.post, "ensures ", "", 0)
+  + texts_of(cx, f.props, "property ", "", 0)
+  + (match f.relax { Some(l) => ["loose (" + l.left + ", " + l.right + ") => " + codegen.etext(cx.data, l.relation)], None => [] })
+  + texts_of(cx, enforced(o, f.pre, 0, false), "NOT CHECKED, the caller's duty, unless QUOD_CHECK_REQUIRES is defined: requires ", "", 0)
+  + (if o.all_requires { [] } else { nat_notes(f.params, 0) })
+}
+
+fn texts_of(cx: Cx, es: seq<typed.TExpr>, head: string, tail: string, k: nat) -> seq<string>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] } else { [head + codegen.etext(cx.data, es[k]) + tail] + texts_of(cx, es, head, tail, k + 1) }
+}
+
+fn nat_notes(ps: seq<typed.TParam>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] }
+  else if codegen.nat_in_list(ps[k].ty) { ["NOT CHECKED, the caller's duty, unless QUOD_CHECK_REQUIRES is defined: every integer of " + ps[k].name + " is >= 0"] + nat_notes(ps, k + 1) }
+  else { nat_notes(ps, k + 1) }
+}
+
+fn doc_lines(xs: seq<string>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" } else { indent0() + "/// " + xml(xs[k], 0) + "<br/>\n" + doc_lines(xs, k + 1) }
+}
+
+fn doc(cx: Cx, o: Options, f: typed.TFn) -> string {
+  indent0() + "/// <summary>" + (if cx.checking { "NOT fully proved: contracts are checked at run time." } else { "Proved by quod." }) + "</summary>\n"
+  + (if len(note_lines(cx, o, f)) == 0 { "" } else { indent0() + "/// <remarks>\n" + doc_lines(note_lines(cx, o, f), 0) + indent0() + "/// </remarks>\n" })
+}
+
+// The method a C# caller calls when strings cross: it converts them, once.
+fn outer_method(cx: Cx, f: typed.TFn) -> string {
+  if !is_text_fn(f) { "" }
+  else {
+    indent0() + "public static " + public_type(cx.names, f.ret) + " " + method_of(cx.types0, f.name) + "(" + param_list(cx.names, f.params, 0, 1) + ")\n" + indent0() + "{\n"
+    + indent1() + "return " + to_caller(cx.names, f.ret, "_quod_pub_" + f.name + "(" + arg_list(cx.names, f.params, 0, 1) + ")", 0) + ";\n" + indent0() + "}\n\n"
+  }
+}
+
+fn null_checks(ps: seq<typed.TParam>, k: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { "" }
+  else {
+    (match ps[k].ty {
+       TSeq(_) => indent1() + "if (" + cs_name(ps[k].name) + " == null) throw new ArgumentNullException(\"" + ps[k].name + "\");\n",
+       TData(_) => indent1() + "if (" + cs_name(ps[k].name) + " == null) throw new ArgumentNullException(\"" + ps[k].name + "\");\n",
+       TMap(_, _) => indent1() + "if (" + cs_name(ps[k].name) + " == null) throw new ArgumentNullException(\"" + ps[k].name + "\");\n",
+       TSet(_) => indent1() + "if (" + cs_name(ps[k].name) + " == null) throw new ArgumentNullException(\"" + ps[k].name + "\");\n",
+       _ => "",
+     }) + null_checks(ps, k + 1)
+  }
+}
+
+// The test that the `nat`s of the parameters are `>= 0`; `lists`: only those whose `nat`s are in a list.
+fn nat_checks(cx: Cx, f: typed.TFn, deep: bool, lists: bool, k: nat) -> string
+  decreases len(f.params) - k
+{
+  if k >= len(f.params) { "" }
+  else if lists && !codegen.nat_in_list(f.params[k].ty) { nat_checks(cx, f, deep, lists, k + 1) }
+  else {
+    (if nat_test(cx, f.params[k].ty, cs_name(f.params[k].name), deep, 0) == "" { "" }
+     else { indent1() + "if (!" + nat_test(cx, f.params[k].ty, cs_name(f.params[k].name), deep, 0) + ") throw new ArgumentException(" + literal(f.name + ": argument " + f.params[k].name + " must be >= 0") + ");\n" })
+    + nat_checks(cx, f, deep, lists, k + 1)
+  }
+}
+
+fn nat_helps(cx: Cx, g: G, f: typed.TFn, deep: bool, lists: bool, k: nat) -> G
+  decreases len(f.params) - k
+{
+  if k >= len(f.params) { g }
+  else if lists && !codegen.nat_in_list(f.params[k].ty) { nat_helps(cx, g, f, deep, lists, k + 1) }
+  else { nat_helps(cx, nat_help(g, nat_test(cx, f.params[k].ty, cs_name(f.params[k].name), deep, 0)), f, deep, lists, k + 1) }
+}
+
+// The `requires` a caller cannot break unseen: `if (<it does not hold>) throw`.
+fn enforced_checks(cx: Cx, g: G, f: typed.TFn, rs: seq<typed.TExpr>, k: nat, acc: string) -> R
+  decreases len(rs) - k
+{
+  if k >= len(rs) { R(acc, g) }
+  else { enforced_next(cx, f, rs, k, acc, negated(cx, g, rs[k])) }
+}
+
+fn enforced_next(cx: Cx, f: typed.TFn, rs: seq<typed.TExpr>, k: nat, acc: string, r: R) -> R
+  requires k < len(rs)
+  decreases len(rs) - k, 0
+{
+  enforced_checks(cx, r.g, f, rs, k + 1, acc + indent1() + "if (" + r.text + ") throw new ArgumentException(" + literal(f.name + ": requires " + codegen.etext(cx.data, rs[k])) + ");\n")
+}
+
+// The others, under QUOD_CHECK_REQUIRES: `if (!<it holds>) throw`.
+fn left_checks(cx: Cx, g: G, f: typed.TFn, rs: seq<typed.TExpr>, k: nat, acc: string) -> R
+  decreases len(rs) - k
+{
+  if k >= len(rs) { R(acc, g) }
+  else { left_next(cx, f, rs, k, acc, ex(cx, g, rs[k], typed.TBool)) }
+}
+
+fn left_next(cx: Cx, f: typed.TFn, rs: seq<typed.TExpr>, k: nat, acc: string, r: R) -> R
+  requires k < len(rs)
+  decreases len(rs) - k, 0
+{
+  left_checks(cx, r.g, f, rs, k + 1, acc + indent1() + "if (!" + r.text + ") throw new ArgumentException(" + literal(f.name + ": requires " + codegen.etext(cx.data, rs[k])) + ");\n")
+}
+
+fn bind_params(g: G, ps: seq<typed.TParam>, k: nat) -> G
+  decreases len(ps) - k
+{
+  if k >= len(ps) { g } else { bind_params(bind(g, ps[k].name, ps[k].ty).g, ps, k + 1) }
+}
+
+// The helpers the public method uses, besides those of its checks.
+fn public_helps(cx: Cx, g: G, f: typed.TFn, has_types: bool) -> G {
+  help_if(help_if(help_if(help_if(help_if(help_if(help_if(help_if(help_if(g,
+    "text", is_text_fn(f)), "with", is_text_fn(f)), "view", is_text_fn(f) && (viewed(f.ret) || any_param(f.params, 0, 1))),
+    "copy", data_holds_list(cx.data, f.ret) && any_param(f.params, 0, 2)), "with", data_holds_list(cx.data, f.ret) && any_param(f.params, 0, 2)),
+    "view", guarded(cx, f, has_types)), "text", guarded(cx, f, has_types)), "with", guarded(cx, f, has_types)),
+    "view", !is_text_fn(f) && any_param(f.params, 0, 3))
+}
+
+fn help_if(g: G, name: string, c: bool) -> G {
+  if c { help(g, name) } else { g }
+}
+
+fn guarded(cx: Cx, f: typed.TFn, has_types: bool) -> bool {
+  has_types && holds_list(f.ret) && !is_text_fn(f)
+}
+
+// The public method (or, when strings cross, the internal one that takes Quod's values): it checks
+// what a caller may get wrong, then calls the implementation.
+fn public_method(cx: Cx, o: Options, g: G, f: typed.TFn, has_types: bool) -> R {
+  public_left(cx, o, f, has_types,
+              enforced_checks(cx, nat_helps(cx, nat_helps(cx, public_helps(cx, bind_params(fresh(g), f.params, 0), f, has_types), f, o.all_requires, false, 0), f, true, true, 0),
+                              f, enforced(o, f.pre, 0, true), 0, ""))
+}
+
+fn public_left(cx: Cx, o: Options, f: typed.TFn, has_types: bool, re: R) -> R {
+  public_text(cx, o, f, has_types, re.text, left_checks(cx, re.g, f, enforced(o, f.pre, 0, false), 0, ""))
+}
+
+fn public_text(cx: Cx, o: Options, f: typed.TFn, has_types: bool, enforced_text: string, rl: R) -> R {
+  R(outer_method(cx, f)
+    + indent0() + (if is_text_fn(f) { "internal static " } else { "public static " }) + cs_type(cx.names, f.ret) + " " + (if is_text_fn(f) { "_quod_pub_" + f.name } else { method_of(cx.types0, f.name) })
+    + "(" + param_list(cx.names, f.params, 0, 0) + ")\n" + indent0() + "{\n"
+    + null_checks(f.params, 0)
+    + nat_checks(cx, f, o.all_requires, false, 0)
+    + enforced_text
+    + (if len(enforced(o, f.pre, 0, false)) > 0 || (!o.all_requires && any_nat_list(f.params, 0)) {
+         "#if QUOD_CHECK_REQUIRES\n" + (if o.all_requires { "" } else { nat_checks(cx, f, true, true, 0) }) + rl.text + "#endif\n"
+       } else { "" })
+    + indent1() + "return " + (if guarded(cx, f, has_types) { exposed(cx.names, f.ret, impl_call(cx, f), 0) } else { impl_call(cx, f) }) + ";\n"
+    + indent0() + "}\n\n"
+    + narrow_method(cx, f),
+    rl.g)
+}
+
+fn any_nat_list(ps: seq<typed.TParam>, k: nat) -> bool
+  decreases len(ps) - k
+{
+  k < len(ps) && (codegen.nat_in_list(ps[k].ty) || any_nat_list(ps, k + 1))
+}
+
+fn impl_call(cx: Cx, f: typed.TFn) -> string {
+  impl_name(f.name) + "(" + arg_list(cx.names, f.params, 0, if data_holds_list(cx.data, f.ret) { 2 } else { 0 }) + ")"
+}
+
+// A real caller may have a List<int>, not an IReadOnlyList<long>: the same method for its integers.
+fn narrow_method(cx: Cx, f: typed.TFn) -> string {
+  if is_text_fn(f) || !any_param(f.params, 0, 3) { "" }
+  else {
+    indent0() + "/// <summary>The same for a list of int: the elements are widened to long when read. See the method above.</summary>\n"
+    + indent0() + "public static " + cs_type(cx.names, f.ret) + " " + method_of(cx.types0, f.name) + "(" + param_list(cx.names, f.params, 0, 2) + ")\n" + indent0() + "{\n"
+    + indent1() + "return " + method_of(cx.types0, f.name) + "(" + arg_list(cx.names, f.params, 0, 3) + ");\n" + indent0() + "}\n\n"
+  }
+}
+
+// The implementation, which Quod code calls.
+fn impl_method(cx: Cx, g: G, f: typed.TFn) -> R {
+  impl_body(cx, f, if cx.checking { checks(cx, g, f, indent1(), f.pre, "precondition", 0, "") } else { R("", g) })
+}
+
+fn impl_body(cx: Cx, f: typed.TFn, rp: R) -> R {
+  impl_text(cx, f, rp.text, body(cx, rp.g, f, indent1()))
+}
+
+fn impl_text(cx: Cx, f: typed.TFn, pre: string, rb: R) -> R {
+  R(indent0() + "private static " + cs_type(cx.names, f.ret) + " " + impl_name(f.name) + "(" + param_list(cx.names, f.params, 0, 0) + ")\n" + indent0() + "{\n"
+    + (if codegen.is_recursive(f) { indent1() + "RuntimeHelpers.EnsureSufficientExecutionStack();\n" } else { "" })
+    + pre + rb.text + indent0() + "}\n\n", rb.g)
+}
+
+fn run_by_checked(f: typed.TFn, checks: set<string>) -> bool {
+  match f.run_by { Some(r) => r in checks, None => false }
+}
+
+// One function: its public method (dropped when it is private), then its implementation.
+fn fn_text(cx: Cx, o: Options, g: G, f0: typed.TFn, checks: set<string>, has_types: bool) -> R {
+  fn_impl(cx with { checking: f0.name in checks }, o,
+          if f0.name in checks || run_by_checked(f0, checks) { f0 } else { codegen.tail_to_loop(cx.data, f0) },
+          public_method(cx with { checking: false }, o, refuse_type(refuse_params(g, f0.params, 0), f0.ret),
+                        if f0.name in checks || run_by_checked(f0, checks) { f0 } else { codegen.tail_to_loop(cx.data, f0) }, has_types))
+}
+
+fn fn_impl(cx: Cx, o: Options, f: typed.TFn, rp: R) -> R {
+  fn_join(f, doc(cx, o, f) + rp.text, impl_method(cx, rp.g, f))
+}
+
+fn fn_join(f: typed.TFn, public: string, ri: R) -> R {
+  R((if f.is_private { "" } else { public }) + ri.text, ri.g)
+}
+
+fn fns_text(cx: Cx, o: Options, g: G, fs: seq<typed.TFn>, checks: set<string>, has_types: bool, k: nat, acc: string) -> R
+  decreases len(fs) - k
+{
+  if k >= len(fs) { R(acc, g) } else { fns_next(cx, o, fs, checks, has_types, k, acc, fn_text(cx, o, g, fs[k], checks, has_types)) }
+}
+
+fn fns_next(cx: Cx, o: Options, fs: seq<typed.TFn>, checks: set<string>, has_types: bool, k: nat, acc: string, r: R) -> R
+  requires k < len(fs)
+  decreases len(fs) - k, 0
+{
+  fns_text(cx, o, r.g, fs, checks, has_types, k + 1, acc + r.text)
+}
+
+// --- the classes of the structs and enums --------------------------------------------------------
+
+fn holds_collection(t: typed.Ty) -> bool
+  decreases t, 1
+{
+  match t {
+    TMap(_, _) => true,
+    TSet(_) => true,
+    TSeq(e) => holds_collection(e),
+    TTuple(_) => any_collection(t, 0),
+    _ => false,
+  }
+}
+
+fn any_collection(t: typed.Ty, k: nat) -> bool
+  decreases t, 0, codegen.arity(t) - k
+{
+  match t { TTuple(ts) => k < len(ts) && (holds_collection(ts[k]) || any_collection(t, k + 1)), _ => false }
+}
+
+fn cases_collection(cs: seq<typed.DCase>, k: nat) -> bool
+  decreases len(cs) - k
+{
+  k < len(cs) && (fields_collection(cs[k].fields, 0) || cases_collection(cs, k + 1))
+}
+
+fn fields_collection(fs: seq<typed.DField>, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && (holds_collection(fs[k].ty) || fields_collection(fs, k + 1))
+}
+
+fn fields_any(fs: seq<typed.DField>, which: nat, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && (param_is(fs[k].ty, which) || fields_any(fs, which, k + 1))
+}
+
+fn member_name(field: string, name: string) -> string {
+  if pascal(field) == name { pascal(field) + "Value" } else { pascal(field) }
+}
+
+fn param_name(field: string) -> string {
+  if cs_name(field) == "_quod_raw" { cs_name(field) + "_" } else { cs_name(field) }
+}
+
+fn raw_fields(cx: Names, fs: seq<typed.DField>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [cs_type(cx, fs[k].ty) + " f" + codegen.num(k)] + raw_fields(cx, fs, k + 1) }
+}
+
+fn field_args(fs: seq<typed.DField>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { ["f" + codegen.num(k)] + field_args(fs, k + 1) }
+}
+
+fn field_decls(cx: Names, fs: seq<typed.DField>, i2: string, k: nat) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { "" } else { i2 + "internal readonly " + cs_type(cx, fs[k].ty) + " _f" + codegen.num(k) + ";\n" + field_decls(cx, fs, i2, k + 1) }
+}
+
+fn field_sets(fs: seq<typed.DField>, i3: string, k: nat) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { "" } else { i3 + "_f" + codegen.num(k) + " = f" + codegen.num(k) + ";\n" + field_sets(fs, i3, k + 1) }
+}
+
+fn public_params(cx: Names, fs: seq<typed.DField>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [public_type(cx, fs[k].ty) + " " + param_name(fs[k].name)] + public_params(cx, fs, k + 1) }
+}
+
+fn converted(cx: Names, fs: seq<typed.DField>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [frozen(fs[k].ty, from_caller(cx, fs[k].ty, param_name(fs[k].name), 0), 0)] + converted(cx, fs, k + 1) }
+}
+
+fn field_checks(cx: Cx, name: string, fs: seq<typed.DField>, i3: string, k: nat) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { "" }
+  else {
+    (match fs[k].ty {
+       TSeq(_) => i3 + "if (" + param_name(fs[k].name) + " == null) throw new ArgumentNullException(\"" + fs[k].name + "\");\n",
+       TData(_) => i3 + "if (" + param_name(fs[k].name) + " == null) throw new ArgumentNullException(\"" + fs[k].name + "\");\n",
+       _ => "",
+     })
+    + (if nat_test(cx, fs[k].ty, param_name(fs[k].name), true, 0) == "" { "" }
+       else { i3 + "if (!" + nat_test(cx, fs[k].ty, param_name(fs[k].name), true, 0) + ") throw new ArgumentException(" + literal(name + ": field " + fs[k].name + " must be >= 0") + ");\n" })
+    + field_checks(cx, name, fs, i3, k + 1)
+  }
+}
+
+fn field_nat_helps(cx: Cx, g: G, fs: seq<typed.DField>, k: nat) -> G
+  decreases len(fs) - k
+{
+  if k >= len(fs) { g } else { field_nat_helps(cx, nat_help(g, nat_test(cx, fs[k].ty, param_name(fs[k].name), true, 0)), fs, k + 1) }
+}
+
+fn getters(cx: Names, name: string, fs: seq<typed.DField>, i2: string, k: nat) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { "" }
+  else { i2 + "public " + public_type(cx, fs[k].ty) + " " + member_name(fs[k].name, name) + " { get { return " + exposed(cx, fs[k].ty, "_f" + codegen.num(k), 0) + "; } }\n" + getters(cx, name, fs, i2, k + 1) }
+}
+
+// ` && <field k equal>` for each field, the equality functions numbered as they are needed.
+fn field_tests(g: G, fs: seq<typed.DField>, k: nat, acc: string) -> R
+  decreases len(fs) - k
+{
+  if k >= len(fs) { R(acc, g) } else { field_tests_next(fs, k, acc, eq(g, fs[k].ty, "_f" + codegen.num(k), "x._f" + codegen.num(k))) }
+}
+
+fn field_tests_next(fs: seq<typed.DField>, k: nat, acc: string, r: R) -> R
+  requires k < len(fs)
+  decreases len(fs) - k, 0
+{
+  field_tests(r.g, fs, k + 1, acc + " && " + r.text)
+}
+
+fn hashed(fs: seq<typed.DField>, k: nat, acc: string) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { hashed(fs, k + 1, "(" + acc + " * 31 + " + hash_of(fs[k].ty, "_f" + codegen.num(k), 0) + ")") }
+}
+
+fn case_helps(g: G, fs: seq<typed.DField>) -> G {
+  help_if(help_if(help_if(help_if(help_if(help_if(help_if(help_if(g,
+    "copy", fields_any(fs, 2, 0)), "with", fields_any(fs, 2, 0)),
+    "text", fields_any(fs, 0, 0)), "with", fields_any(fs, 0, 0)), "view", fields_any(fs, 0, 0)),
+    "view", fields_any(fs, 2, 0)), "text", fields_any(fs, 2, 0)), "hash", fields_any(fs, 2, 0))
+}
+
+fn case_name(d: typed.Data, k: nat) -> string {
+  if d.is_struct { data_short(d.name) } else if k < len(d.cases) { codegen.short_name(d.cases[k].name) } else { "" }
+}
+
+fn case_fields(d: typed.Data, k: nat) -> seq<typed.DField> {
+  if k < len(d.cases) { d.cases[k].fields } else { [] }
+}
+
+// The class of a case (or of a struct): immutable, equal by its value.
+fn case_text(cx: Cx, o: Options, g: G, d: typed.Data, k: nat, inner: string) -> R {
+  case_end(cx, o, d, k, inner, field_tests(field_nat_helps(cx, case_helps(g, case_fields(d, k)), case_fields(d, k), 0), case_fields(d, k), 0, ""))
+}
+
+fn case_end(cx: Cx, o: Options, d: typed.Data, k: nat, inner: string, rt: R) -> R {
+  R(inner + "public sealed class " + case_name(d, k) + (if d.is_struct { " : IEquatable<" + case_name(d, k) + ">" } else { " : " + data_short(d.name) + ", IEquatable<" + case_name(d, k) + ">" }) + "\n" + inner + "{\n"
+    + field_decls(cx.names, case_fields(d, k), inner + "    ", 0)
+    + inner + "    private " + case_name(d, k) + "(" + strings.join(raw_fields(cx.names, case_fields(d, k), 0) + ["bool _quod_raw"], ", ") + ")\n" + inner + "    {\n"
+    + field_sets(case_fields(d, k), inner + "        ", 0)
+    + inner + "    }\n\n"
+    + inner + "    internal static " + data_short(d.name) + " _quod_make(" + strings.join(raw_fields(cx.names, case_fields(d, k), 0), ", ") + ") { return new " + case_name(d, k) + "(" + strings.join(field_args(case_fields(d, k), 0) + ["true"], ", ") + "); }\n\n"
+    + inner + "    public " + case_name(d, k) + "(" + strings.join(public_params(cx.names, case_fields(d, k), 0), ", ") + ") : this(" + strings.join(converted(cx.names, case_fields(d, k), 0) + ["true"], ", ") + ")\n" + inner + "    {\n"
+    + field_checks(cx, case_name(d, k), case_fields(d, k), inner + "        ", 0)
+    + inner + "    }\n\n"
+    + getters(cx.names, case_name(d, k), case_fields(d, k), inner + "    ", 0)
+    + (if len(case_fields(d, k)) == 0 { "" } else { "\n" })
+    + inner + "    public bool Equals(" + case_name(d, k) + " x) { return !ReferenceEquals(x, null)" + rt.text + "; }\n"
+    + inner + "    " + (if o.lang >= 800 { "public override bool Equals(object? o) { return Equals(o as " } else { "public override bool Equals(object o) { return Equals(o as " }) + case_name(d, k) + "); }\n"
+    + inner + "    private int _quod_hashed;\n"
+    + inner + "    public override int GetHashCode() { if (_quod_hashed == 0) _quod_hashed = unchecked(" + hashed(case_fields(d, k), 0, codegen.num(len(case_name(d, k)) + 17)) + ") | 1; return _quod_hashed; }\n"
+    + (if d.is_struct {
+         "\n" + inner + "    public static bool operator ==(" + case_name(d, k) + " a, " + case_name(d, k) + " b) { return ReferenceEquals(a, b) || (!ReferenceEquals(a, null) && a.Equals(b)); }\n"
+         + inner + "    public static bool operator !=(" + case_name(d, k) + " a, " + case_name(d, k) + " b) { return !(a == b); }\n"
+       } else { "" })
+    + inner + "}\n\n",
+    rt.g)
+}
+
+fn cases_text(cx: Cx, o: Options, g: G, d: typed.Data, inner: string, k: nat, acc: string) -> R
+  decreases len(d.cases) - k
+{
+  if k >= len(d.cases) { R(acc, g) } else { cases_next(cx, o, d, inner, k, acc, case_text(cx, o, g, d, k, inner)) }
+}
+
+fn cases_next(cx: Cx, o: Options, d: typed.Data, inner: string, k: nat, acc: string, r: R) -> R
+  requires k < len(d.cases)
+  decreases len(d.cases) - k, 0
+{
+  cases_text(cx, o, r.g, d, inner, k + 1, acc + r.text)
+}
+
+fn handler_types(cx: Names, fs: seq<typed.DField>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { ["R"] } else { [public_type(cx, fs[k].ty)] + handler_types(cx, fs, k + 1) }
+}
+
+fn handlers(cx: Names, cs: seq<typed.DCase>, k: nat) -> seq<string>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] }
+  else { ["Func<" + strings.join(handler_types(cx, cs[k].fields, 0), ", ") + "> on" + pascal(codegen.short_name(cs[k].name))] + handlers(cx, cs, k + 1) }
+}
+
+fn reads(fs: seq<typed.DField>, short: string, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { ["c." + member_name(fs[k].name, short)] + reads(fs, short, k + 1) }
+}
+
+fn match_cases(cs: seq<typed.DCase>, inner: string, k: nat) -> string
+  decreases len(cs) - k
+{
+  if k >= len(cs) { "" }
+  else {
+    inner + "    if (this is " + codegen.short_name(cs[k].name) + ") { var c = (" + codegen.short_name(cs[k].name) + ")this; return on" + pascal(codegen.short_name(cs[k].name)) + "("
+    + strings.join(reads(cs[k].fields, codegen.short_name(cs[k].name), 0), ", ") + "); }\n" + match_cases(cs, inner, k + 1)
+  }
+}
+
+// An enum: an abstract class, its cases nested in it, and `Match`, which makes a C# caller say what
+// to do in every case.
+fn data_text(cx: Cx, o: Options, g: G, d: typed.Data) -> R {
+  data_end(cx, o, d, cases_text(cx, o, if cases_collection(d.cases, 0) { refuse(g, "'" + data_short(d.name) + "' holds a map or a set, which is not generated for C# yet: a class would compare them by reference") } else { g },
+                                d, if d.is_struct { indent0() } else { indent0() + "    " }, 0, ""))
+}
+
+fn data_end(cx: Cx, o: Options, d: typed.Data, rc: R) -> R {
+  if d.is_struct { rc }
+  else {
+    R(indent0() + "public abstract class " + data_short(d.name) + "\n" + indent0() + "{\n" + indent0() + "    private " + data_short(d.name) + "() { }\n\n"
+      + rc.text
+      + indent0() + "    public R Match<R>(" + strings.join(handlers(cx.names, d.cases, 0), ", ") + ")\n" + indent0() + "    {\n"
+      + match_cases(d.cases, indent0() + "    ", 0)
+      + indent0() + "        throw new InvalidOperationException(\"no other case\");\n" + indent0() + "    }\n\n"
+      + indent0() + "    public static bool operator ==(" + data_short(d.name) + " a, " + data_short(d.name) + " b) { return ReferenceEquals(a, b) || (!ReferenceEquals(a, null) && a.Equals(b)); }\n"
+      + indent0() + "    public static bool operator !=(" + data_short(d.name) + " a, " + data_short(d.name) + " b) { return !(a == b); }\n"
+      + indent0() + "    " + (if o.lang >= 800 { "public override bool Equals(object? o) { return ReferenceEquals(this, o); }\n" } else { "public override bool Equals(object o) { return ReferenceEquals(this, o); }\n" })
+      + indent0() + "    public override int GetHashCode() { return 0; }\n"
+      + indent0() + "}\n\n",
+      rc.g)
+  }
+}
+
+fn datas_text(cx: Cx, o: Options, g: G, ds: seq<typed.Data>, k: nat, acc: string) -> R
+  decreases len(ds) - k
+{
+  if k >= len(ds) { R(acc, g) } else { datas_next(cx, o, ds, k, acc, data_text(cx, o, g, ds[k])) }
+}
+
+fn datas_next(cx: Cx, o: Options, ds: seq<typed.Data>, k: nat, acc: string, r: R) -> R
+  requires k < len(ds)
+  decreases len(ds) - k, 0
+{
+  datas_text(cx, o, r.g, ds, k + 1, acc + r.text)
+}
+
+// --- the whole file ------------------------------------------------------------------------------
+
+fn used_helpers(g: G, k: nat) -> seq<string>
+  decreases helper_count() - k
+{
+  if k >= helper_count() { [] }
+  else if helper_name(k) in g.used { [helper_text(k)] + used_helpers(g, k + 1) }
+  else { used_helpers(g, k + 1) }
+}
+
+fn file_name(f: string) -> string {
+  f[base_from(f, 0, 0)..]
+}
+
+fn indented(xs: seq<string>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" } else { indent0() + xs[k] + "\n\n" + indented(xs, k + 1) }
+}
+
+// The C# of a verified module (`prog`) of a flattened program (`whole`), or why it cannot be built.
+// `checks` lists the functions whose proofs did not all pass: their contracts run at run time.
+fn generate_in(file: string, prog: typed.TProgram, whole: typed.TProgram, checks: set<string>, o: Options, names: Names, version: string) -> option.Result<string, string> {
+  if clash(prog.types, not_lemmas(prog.fns, 0), 0) != "" { option.Err(clash(prog.types, not_lemmas(prog.fns, 0), 0)) }
+  else if !is_valid_namespace(o.namespace) { option.Err("not built: '" + o.namespace + "' is not a C# namespace") }
+  else {
+    file_text(file, prog, checks, o, version,
+              Cx(names, codegen.data_map(whole.types + prog.types, 0, map_of([])), sig_map(whole.fns + prog.fns, 0, map_of([])), module_classes(whole), whole.types, false, set_of([]), prog.types))
+  }
+}
+
+fn generate(file: string, prog: typed.TProgram, checks: set<string>, o: Options, version: string) -> option.Result<string, string> {
+  generate_in(file, prog, prog, checks, o, Names("", map_of([])), version)
+}
+
+fn file_text(file: string, prog: typed.TProgram, checks: set<string>, o: Options, version: string, cx: Cx) -> option.Result<string, string> {
+  file_datas(file, prog, checks, o, version, cx,
+             fns_text(cx, o, G(set_of([]), [], map_of([]), map_of([]), set_of([]), 0, ""), not_lemmas(prog.fns, 0), checks, len(prog.types) > 0, 0, ""))
+}
+
+fn file_datas(file: string, prog: typed.TProgram, checks: set<string>, o: Options, version: string, cx: Cx, rf: R) -> option.Result<string, string> {
+  file_end(file, prog, checks, o, version, cx, rf.text, datas_text(cx, o, rf.g, prog.types, 0, ""))
+}
+
+fn file_end(file: string, prog: typed.TProgram, checks: set<string>, o: Options, version: string, cx: Cx, fns: string, rd: R) -> option.Result<string, string> {
+  if rd.g.refused != "" { option.Err("not built: " + rd.g.refused) }
+  else {
+    option.Ok(modernize(o.lang, without_last(
+      "// <auto-generated>Generated by quod " + version + " from " + file_name(file) + ". Do not edit.</auto-generated>\n"
+      + (if len(checks) == 0 { "// Every contract below was proved; only cheap requires are checked, at the public boundary.\n" }
+         else { "// WARNING: not fully proved (--runtime-checks): " + strings.join(sorted(checks), ", ") + "\n" })
+      + (if len(lemma_names(prog.fns, 0)) == 0 { "" } else { "// Lemmas are proofs, not code, and are not generated: " + strings.join(lemma_names(prog.fns, 0), ", ") + "\n" })
+      + "#pragma warning disable\n"
+      + "using System;\nusing System.Collections.Generic;\nusing System.Runtime.CompilerServices;\n\n"
+      + "namespace " + o.namespace + "\n{\n"
+      + "    public static class " + class_name_of(file, public_methods(prog.types, not_lemmas(prog.fns, 0), 0), type_shorts(prog.types, 0)) + "\n    {\n"
+      + (if len(checks) == 0 { "" } else { "        public sealed class QuodContractException : Exception\n        {\n            public QuodContractException(string message) : base(message) { }\n        }\n\n" })
+      + rd.text + fns + indented(used_helpers(rd.g, 0) + eq_functions(cx, rd.g, 0), 0))
+      + "    }\n}\n"))
+  }
+}
+
+fn without_last(s: string) -> string {
+  if len(s) == 0 { s } else { s[..len(s) - 1] }
+}
+
+// --- the helpers: the C# the generated code calls, each written once if used (generated from
+// the compiler's table, in its order) --------------------------------------------------------
+
+fn helper_count() -> nat {
+  31
+}
+
+fn helper_name(k: nat) -> string {
+  if k == 0 { "text" }
+  else if k == 1 { "fit" }
+  else if k == 2 { "with" }
+  else if k == 3 { "hash" }
+  else if k == 4 { "copy" }
+  else if k == 5 { "seq" }
+  else if k == 6 { "concat" }
+  else if k == 7 { "slice" }
+  else if k == 8 { "mod" }
+  else if k == 9 { "div" }
+  else if k == 10 { "mod32" }
+  else if k == 11 { "div32" }
+  else if k == 12 { "mod64" }
+  else if k == 13 { "div64" }
+  else if k == 14 { "all" }
+  else if k == 15 { "any" }
+  else if k == 16 { "put" }
+  else if k == 17 { "mremove" }
+  else if k == 18 { "mapof" }
+  else if k == 19 { "sorted" }
+  else if k == 20 { "sortedstr" }
+  else if k == 21 { "mcopy" }
+  else if k == 22 { "sadd" }
+  else if k == 23 { "sremove" }
+  else if k == 24 { "sunion" }
+  else if k == 25 { "sinter" }
+  else if k == 26 { "sdiff" }
+  else if k == 27 { "some" }
+  else if k == 28 { "every" }
+  else if k == 29 { "view" }
+  else if k == 30 { "show" }
+  else { "" }
+}
+
+fn helper_text(k: nat) -> string {
+  if k == 0 { "private static IReadOnlyList<int> _quod_str(string s)\n        {\n            if (s == null) throw new ArgumentNullException(\"s\");\n            var r = new List<int>(s.Length);\n            for (int i = 0; i < s.Length; i++)\n            {\n                if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) { r.Add(char.ConvertToUtf32(s[i], s[i + 1])); i++; }\n                else if (char.IsSurrogate(s[i])) throw new ArgumentException(\"a lone surrogate is not a character\");\n                else r.Add(s[i]);\n            }\n            return r;\n        }\n\n        private static int _quod_char(int c)\n        {\n            if (c < 0 || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) throw new ArgumentException(\"not a Unicode scalar value: \" + c);\n            return c;\n        }\n\n        private static string _quod_text(IReadOnlyList<int> xs)\n        {\n            var b = new System.Text.StringBuilder(xs.Count);\n            for (int i = 0; i < xs.Count; i++) b.Append(char.ConvertFromUtf32(xs[i]));\n            return b.ToString();\n        }\n" }
+  else if k == 1 { "private static int _quod_fit32(long v)\n        {\n            if (v < int.MinValue || v > int.MaxValue) throw new QuodContractException(\"the value \" + v + \" does not fit in i32 (not proved by quod: checked at run time)\");\n            return (int)v;\n        }\n\n        private static long _quod_fit64(long v)\n        {\n            return v;\n        }\n\n        private static long _quod_fit_nat(long v)\n        {\n            if (v < 0) throw new QuodContractException(\"the value \" + v + \" is not a nat (not proved by quod: checked at run time)\");\n            return v;\n        }\n\n        private static int _quod_fit_char(long v)\n        {\n            if (v < 0 || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) throw new QuodContractException(\"the value \" + v + \" is not a Unicode scalar value (not proved by quod: checked at run time)\");\n            return (int)v;\n        }" }
+  else if k == 2 { "private static R _quod_with<T, R>(T x, Func<T, R> f) { return f(x); }" }
+  else if k == 3 { "private static int _quod_hash<T>(IReadOnlyList<T> xs, Func<T, int> f)\n        {\n            int h = xs.Count;\n            for (int i = 0; i < xs.Count; i++) h = unchecked(h * 31 + f(xs[i]));\n            return h;\n        }" }
+  else if k == 4 { "private static IReadOnlyList<T> _quod_copy<T>(IReadOnlyList<T> xs)\n        {\n            if (xs == null) throw new ArgumentNullException(\"xs\");\n            var r = new T[xs.Count];\n            for (int i = 0; i < r.Length; i++) r[i] = xs[i];\n            return r;\n        }\n\n        private static IReadOnlyList<T> _quod_copy_of<T>(IReadOnlyList<T> xs, Func<T, T> f)\n        {\n            if (xs == null) throw new ArgumentNullException(\"xs\");\n            var r = new T[xs.Count];\n            for (int i = 0; i < r.Length; i++) r[i] = f(xs[i]);\n            return r;\n        }" }
+  else if k == 5 { "private static IReadOnlyList<T> _quod_seq<T>(params T[] xs) { return xs; }" }
+  else if k == 6 { "private static IReadOnlyList<T> _quod_concat<T>(IReadOnlyList<T> a, IReadOnlyList<T> b)\n        {\n            var r = new List<T>(a.Count + b.Count);\n            r.AddRange(a);\n            r.AddRange(b);\n            return r;\n        }" }
+  else if k == 7 { "private static IReadOnlyList<T> _quod_slice<T>(IReadOnlyList<T> xs, long lo, long hi)\n        {\n            if (lo < 0 || lo > hi || hi > xs.Count) throw new IndexOutOfRangeException(\"slice \" + lo + \"..\" + hi + \" out of bounds\");\n            var r = new T[(int)(hi - lo)];\n            for (int i = 0; i < r.Length; i++) r[i] = xs[(int)lo + i];\n            return r;\n        }" }
+  else if k == 8 { "// Euclidean division, as in Quod and SMT-LIB: the remainder is always >= 0.\n        private static long _quod_mod(long a, long b)\n        {\n            if (b == -1) return 0;\n            long r = a % b;\n            return r >= 0 ? r : (b < 0 ? r - b : r + b);\n        }" }
+  else if k == 9 { "private static long _quod_div(long a, long b) { if (b == -1) return checked(-a); long q = a / b; return a % b >= 0 ? q : (b < 0 ? q + 1 : q - 1); }" }
+  else if k == 10 { "private static int _quod_mod32(int a, int b) { if (b == -1) return 0; int r = a % b; return r >= 0 ? r : (b < 0 ? r - b : r + b); }" }
+  else if k == 11 { "private static int _quod_div32(int a, int b) { if (b == -1) return checked(-a); int q = a / b; return a % b >= 0 ? q : (b < 0 ? q + 1 : q - 1); }" }
+  else if k == 12 { "private static long _quod_mod64(long a, long b) { if (b == -1) return 0; long r = a % b; return r >= 0 ? r : (b < 0 ? r - b : r + b); }" }
+  else if k == 13 { "private static long _quod_div64(long a, long b) { if (b == -1) return checked(-a); long q = a / b; return a % b >= 0 ? q : (b < 0 ? q + 1 : q - 1); }" }
+  else if k == 14 { "private static bool _quod_all(long lo, long hi, Func<long, bool> f)\n        {\n            for (long i = lo; i < hi; i = i + 1) if (!f(i)) return false;\n            return true;\n        }" }
+  else if k == 15 { "private static bool _quod_any(long lo, long hi, Func<long, bool> f)\n        {\n            for (long i = lo; i < hi; i = i + 1) if (f(i)) return true;\n            return false;\n        }" }
+  else if k == 16 { "private static IReadOnlyDictionary<K, V> _quod_put<K, V>(IReadOnlyDictionary<K, V> m, K k, V v)\n        {\n            var r = new Dictionary<K, V>();\n            foreach (var p in m) r[p.Key] = p.Value;\n            r[k] = v;\n            return r;\n        }" }
+  else if k == 17 { "private static IReadOnlyDictionary<K, V> _quod_mremove<K, V>(IReadOnlyDictionary<K, V> m, K k)\n        {\n            var r = new Dictionary<K, V>();\n            foreach (var p in m) if (!EqualityComparer<K>.Default.Equals(p.Key, k)) r[p.Key] = p.Value;\n            return r;\n        }" }
+  else if k == 18 { "private static IReadOnlyDictionary<K, V> _quod_mapof<K, V>(params KeyValuePair<K, V>[] items)\n        {\n            var r = new Dictionary<K, V>();\n            foreach (var p in items) r[p.Key] = p.Value;\n            return r;\n        }" }
+  else if k == 19 { "private static IReadOnlyList<T> _quod_sorted<T>(HashSet<T> s) { var r = new List<T>(s); r.Sort(); return r; }" }
+  else if k == 20 { "private static IReadOnlyList<IReadOnlyList<int>> _quod_sortedstr(HashSet<string> s)\n        {\n            var r = new List<IReadOnlyList<int>>();\n            foreach (var x in s) r.Add(_quod_str(x));\n            r.Sort((a, b) =>\n            {\n                for (int i = 0; i < a.Count && i < b.Count; i++) if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;\n                return a.Count.CompareTo(b.Count);\n            });\n            return r;\n        }" }
+  else if k == 21 { "private static Dictionary<K, V> _quod_mcopy<K, V>(IReadOnlyDictionary<K, V> m) { var r = new Dictionary<K, V>(); foreach (var p in m) r[p.Key] = p.Value; return r; }" }
+  else if k == 22 { "private static HashSet<T> _quod_sadd<T>(HashSet<T> s, T x) { var r = new HashSet<T>(s); r.Add(x); return r; }" }
+  else if k == 23 { "private static HashSet<T> _quod_sremove<T>(HashSet<T> s, T x) { var r = new HashSet<T>(s); r.Remove(x); return r; }" }
+  else if k == 24 { "private static HashSet<T> _quod_sunion<T>(HashSet<T> a, HashSet<T> b) { var r = new HashSet<T>(a); r.UnionWith(b); return r; }" }
+  else if k == 25 { "private static HashSet<T> _quod_sinter<T>(HashSet<T> a, HashSet<T> b) { var r = new HashSet<T>(a); r.IntersectWith(b); return r; }" }
+  else if k == 26 { "private static HashSet<T> _quod_sdiff<T>(HashSet<T> a, HashSet<T> b) { var r = new HashSet<T>(a); r.ExceptWith(b); return r; }" }
+  else if k == 27 { "private static bool _quod_some<T>(IEnumerable<T> xs, Func<T, bool> f)\n        {\n            foreach (var x in xs) if (f(x)) return true;\n            return false;\n        }" }
+  else if k == 28 { "private static bool _quod_every<T>(IEnumerable<T> xs, Func<T, bool> f)\n        {\n            foreach (var x in xs) if (!f(x)) return false;\n            return true;\n        }" }
+  else if k == 29 { "// A list of the caller's integers, seen as Quod's: nothing is copied, each element is converted when read.\n        private sealed class _QuodView<TFrom, T> : IReadOnlyList<T>\n        {\n            private readonly IReadOnlyList<TFrom> xs;\n            private readonly Func<TFrom, T> convert;\n            public _QuodView(IReadOnlyList<TFrom> xs, Func<TFrom, T> convert)\n            {\n                if (xs == null) throw new ArgumentNullException(\"xs\");\n                this.xs = xs;\n                this.convert = convert;\n            }\n            public int Count { get { return xs.Count; } }\n            public T this[int i] { get { return convert(xs[i]); } }\n            public IEnumerator<T> GetEnumerator() { foreach (var x in xs) yield return convert(x); }\n            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() { return GetEnumerator(); }\n        }" }
+  else if k == 30 { "private static string _quod_show(object v)\n        {\n            if (v is bool) return (bool)v ? \"true\" : \"false\";\n            var items = v as System.Collections.IEnumerable;\n            if (items == null) return Convert.ToString(v);\n            var parts = new List<string>();\n            foreach (var x in items) parts.Add(_quod_show(x));\n            return \"[\" + string.Join(\", \", parts) + \"]\";\n        }" }
+  else { "" }
 }
