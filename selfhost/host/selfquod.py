@@ -26,7 +26,7 @@ if not os.path.exists(os.path.join(PY, 'smt.py')):
 sys.path.insert(0, PY)
 import parser as quod_parser, typecheck, modules, tree, smt, concrete, codegen, style, csharp
 
-VERSION = '1.0.0'
+VERSION = '1.0.1'
 CAPABILITIES = ('console', 'files', 'clock', 'rand', 'net')
 Z3 = None
 LOG = None

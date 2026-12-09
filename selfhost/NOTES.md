@@ -329,7 +329,7 @@ Python modules are built by `quod build selfhost/quod.quod --target python --tim
 `requires` pins (`--require-contracts`) are written in Quod but were not compared with the
 compiler. `selfquod.py build` writes Python only, and refuses a program that uses the console,
 files, clock, random numbers or the network: their runtimes are Python text inside the compiler,
-not Quod. Sealed contracts, proposals, `quod run`, the C# generator and the MCP server stay in F#.
+not Quod. Sealed contracts, proposals, `quod run` and the MCP server stay in F# (the C# generator followed in 1.0.1).
 
 ### What it showed
 
