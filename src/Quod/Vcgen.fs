@@ -1050,7 +1050,7 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
                         |> List.filter (fun (sym, _) -> scalarSorts.ContainsKey sym && (o.Goal :: kept |> List.exists (fun f -> (symbols f) |> Array.contains sym)))
                     let values = a.Values(ps |> List.map fst)
                     let cex =
-                        List.zip ps (if values.Length = ps.Length then values else [])
+                        (if values.Length = ps.Length then List.zip ps values else [])
                         |> List.choose (fun ((sym, ty), x) ->
                             valueOf ty x |> Option.map (fun value -> sym.Substring(0, sym.IndexOf '@'), value))
                     let declared = (o.Goal :: kept) |> Seq.collect symbols |> set
@@ -1383,10 +1383,12 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
                         // the evaluator checks the requires on the input anyway
                         let answer = if stated then z3.Check() else Unsat
                         if attempt = 0 && answer = Unsat then feasible <- false
-                        if answer <> Unsat then
-                            let names = unknowns |> Seq.map fst |> List.ofSeq
+                        let names = unknowns |> Seq.map fst |> List.ofSeq
+                        // no model (z3 out of time, or its answer cut short): no input from this try
+                        let values = if answer = Unsat then [] else z3.Values names
+                        if answer <> Unsat && values.Length = names.Length then
                             let model =
-                                List.zip (List.ofSeq unknowns) (z3.Values names)
+                                List.zip (List.ofSeq unknowns) values
                                 |> List.choose (fun ((c, t), x) -> valueOf t x |> Option.map (fun value -> c, value))
                                 |> Map.ofList
                             let rec value (b: BVal) : Eval.Value option =
