@@ -9,6 +9,7 @@ import codegen
 import smt
 import concrete
 import style
+import csharp
 
 fn version() -> string
   ensures result == "1.0.0"

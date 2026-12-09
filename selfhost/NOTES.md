@@ -355,9 +355,10 @@ not Quod. Sealed contracts, proposals, `quod run`, the C# generator and the MCP 
 - The C# generator in Quod, with the choice of the version of C#.
 - The time budget and the pinned inputs in the host, compared with the compiler.
 
-## The C# generator: plan (December 2026, after 1.0.0)
+## The C# generator (December 2026, after 1.0.0)
 
-Not started; this is the plan, from a reading of `CodegenCSharp.fs`.
+Written in one day, 9 December 2026, by the plan below; what was done is at the end of the
+section. The plan, from a reading of `CodegenCSharp.fs`:
 
 **Size.** `CodegenCSharp.fs` is 1,311 lines, more than twice `CodegenPython.fs` (584). The
 Python generator in Quod took 2,330 lines for 584 + the parts of `Codegen.fs` it uses; the C#
@@ -400,3 +401,49 @@ text of each module of each program, in the modes `proved`, `checked` and `allre
 **Cost.** By the Python generator: about a week of sessions. Each step should be checked with
 `--function` while it is written, then with one check of the module at its end, one module at a
 time, with a progress file.
+
+### What was done
+
+`csharp.quod`, about 2,900 lines (less than planned: the conversions at the boundary are short
+recursions on the type, and the helpers are one table). It is verified on its own with
+`--timeout 60 --budget 30000`, like the rest of selfhost (2,670 obligations, 1,476 of them in the
+modules it imports).
+
+- **State.** `G { used, eqs, names, types, taken, ntaken, refused }` is threaded through the
+  generation; every function returns `R(text, g)`. The order of `eqs` is the numbering of the
+  equality functions, so the walk keeps the compiler's order of evaluation exactly: a value is
+  written before the name it is bound to, except for a map or a set changed in place.
+- **Refusals.** The compiler raises `Refused` and stops; here the first refusal is kept in
+  `g.refused` and the generation goes on, its text thrown away. The first one is the compiler's,
+  because the refusals are recorded in its order (the parameter types of a signature before the
+  body).
+- **The helpers.** Their table (31 helpers, 8,600 characters of C#) is generated from the
+  compiler's, read from `Quod.dll`, so the text cannot drift by a copy.
+- **The entry points.** `generate`, `generate_in` (one module of a flattened program),
+  `collision` (two files that would be one class or one file) and `module_csharp`;
+  `selfquod.py build --target csharp`, with `--namespace`, `--csharp-version` and
+  `--check-requires all`.
+
+**Comparison with the F# generator.** At each step, on the 516 distinct programs of the
+repository without imports and the 240 programs written in the tests of the compiler:
+1. names, types and versions: the same results on 1,818 inputs;
+2. expressions: the same text for 3,545 expression bodies and 1,946 contracts checked at run time;
+3. statements: the same body for 5,346 functions, proved and checked at run time;
+4. the whole file: identical for 3,642 files (proved and checked, C# 7.3 and 14, and with
+   `--check-requires all`), and the same 42 refusals;
+5. `selfquod.py build --target csharp` against `quod build --target csharp` on 9 programs with
+   modules (the standard library and modules of their own): every file identical, 11 builds,
+   and the same refusal for two files that would be one class. The C# written by the Quod
+   version compiles with `dotnet build`, without a warning.
+
+Not compared: the capabilities (console, files, clock, rand, net), whose C# runtimes are not
+written in Quod, so `selfquod.py` refuses a program that uses them, as it does for Python.
+
+### What it showed
+
+- The comparison found two real errors, both in the Quod version: two arguments swapped in an
+  in-place assignment of a list, and the rule for when a class needs the `with` helper (`if c then
+  a; b` on one line, in F#, keeps `b` inside the `if`). Neither was found by the proofs: the
+  contracts of a code generator say little about its text.
+- The measures were the work of the proofs: of the 295 new functions, 5 needed a precondition
+  (`k < parts(e)`) or a depth spent in the right place, and 1 a time limit of 60 s; nothing else.

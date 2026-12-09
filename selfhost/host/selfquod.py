@@ -2,8 +2,9 @@
 
     python selfhost/host/selfquod.py check FILE [--json] [--timeout S] [--z3 PATH] [--require-contracts]
     python selfhost/host/selfquod.py build FILE [-o DIR] [--timeout S] [--z3 PATH]
+        [--target python|csharp] [--namespace NAME] [--csharp-version V] [--check-requires all]
 
-The parser, the module loader, the type checker, the verifier and the Python generator are the
+The parser, the module loader, the type checker, the verifier and the Python and C# generators are the
 Quod modules of selfhost/, built to Python in selfhost/host/py by
 
     quod build selfhost/quod.quod --target python --timeout 60 --budget 30000 -o selfhost/host/py
@@ -23,7 +24,7 @@ if not os.path.exists(os.path.join(PY, 'smt.py')):
                      '    quod build selfhost/quod.quod --target python --timeout 60 --budget 30000 -o selfhost/host/py\n')
     sys.exit(2)
 sys.path.insert(0, PY)
-import parser as quod_parser, typecheck, modules, tree, smt, concrete, codegen, style
+import parser as quod_parser, typecheck, modules, tree, smt, concrete, codegen, style, csharp
 
 VERSION = '1.0.0'
 CAPABILITIES = ('console', 'files', 'clock', 'rand', 'net')
@@ -515,6 +516,18 @@ def main(argv):
     opts = argv[2:]
     def opt(name, default=None):
         return opts[opts.index(name) + 1] if name in opts and opts.index(name) + 1 < len(opts) else default
+    target = opt('--target', 'python')
+    if target not in ('python', 'csharp'):
+        sys.stderr.write("error: unknown target '" + target + "' (python or csharp)\n"); return 2
+    cs_options = None
+    if target == 'csharp':
+        lang = csharp.latest_lang_version()
+        if opt('--csharp-version') is not None:
+            parsed = csharp.parse_lang_version(opt('--csharp-version'))
+            if kind(parsed).endswith('_Err'):
+                sys.stderr.write('error: ' + fields(parsed)[0] + '\n'); return 2
+            lang = fields(parsed)[0]
+        cs_options = csharp.Options(opt('--namespace', 'Quod.Generated'), opt('--check-requires') == 'all', lang)
     timeout = int(opt('--timeout', '10')) * 1000
     global Z3, LOG
     Z3 = find_z3(opt('--z3'))
@@ -553,6 +566,20 @@ def main(argv):
     out_dir = opt('-o', os.path.dirname(os.path.abspath(path)))
     os.makedirs(out_dir, exist_ok=True)
     name = os.path.splitext(os.path.basename(path))[0]
+    if target == 'csharp':
+        why = csharp.collision(path, prog)
+        if why != '':
+            sys.stderr.write(why + '\n'); return 1
+        codes = []
+        for m, source in [('', path)] + [(m, m + '.quod') for m in imported]:
+            built = csharp.module_csharp(prog, path, m, source, cs_options, VERSION)
+            if kind(built).endswith('_Err'):
+                sys.stderr.write(fields(built)[0] + '\n'); return 1
+            codes.append((csharp.output_file(source), fields(built)[0]))
+        for file, code in codes:
+            open(os.path.join(out_dir, file), 'w', encoding='utf-8', newline='\n').write(code)
+        print('built ' + os.path.join(out_dir, codes[0][0]) + ' (' + summary(r, ds) + ')')
+        return 0
     for m, source in [('', os.path.basename(path))] + [(m, m + '.quod') for m in imported]:
         code = codegen.module_code(prog, m, source, VERSION, 'proved')
         open(os.path.join(out_dir, (m or name) + '.py'), 'w', encoding='utf-8', newline='\n').write(code)

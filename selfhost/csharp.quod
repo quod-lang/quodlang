@@ -2833,3 +2833,71 @@ fn helper_text(k: nat) -> string {
   else if k == 30 { "private static string _quod_show(object v)\n        {\n            if (v is bool) return (bool)v ? \"true\" : \"false\";\n            var items = v as System.Collections.IEnumerable;\n            if (items == null) return Convert.ToString(v);\n            var parts = new List<string>();\n            foreach (var x in items) parts.Add(_quod_show(x));\n            return \"[\" + string.Join(\", \", parts) + \"]\";\n        }" }
   else { "" }
 }
+
+// --- a build: the file and its modules ------------------------------------------------------------
+
+// A file of the build: its module ("" for the root, named by its file), its class, its C# file.
+struct Built {
+  mod_name: string,
+  cls: string,
+  cs_file: string,
+}
+
+fn root_built(file: string, whole: typed.TProgram) -> Built {
+  Built(stem(file), root_names(file, whole).root, output_file(file))
+}
+
+fn module_builts(whole: typed.TProgram, ms: seq<string>, k: nat) -> seq<Built>
+  decreases len(ms) - k
+{
+  if k >= len(ms) { [] }
+  else {
+    [Built(ms[k], class_name_of(ms[k], module_methods(whole.fns, ms[k], 0), module_types(whole.types, ms[k], 0)), output_file(ms[k] + ".quod"))]
+    + module_builts(whole, ms, k + 1)
+  }
+}
+
+// What two files are compared by, case ignored: 0, the class; 1, the C# file.
+fn built_key(b: Built, by: nat) -> string {
+  lower_text(if by == 0 { b.cls } else { b.cs_file }, 0)
+}
+
+fn same_key_after(bs: seq<Built>, key: string, by: nat, k: nat) -> bool
+  decreases len(bs) - k
+{
+  k < len(bs) && (built_key(bs[k], by) == key || same_key_after(bs, key, by, k + 1))
+}
+
+fn same_key_names(bs: seq<Built>, key: string, by: nat, k: nat, acc: string) -> string
+  decreases len(bs) - k
+{
+  if k >= len(bs) { acc }
+  else if built_key(bs[k], by) == key { same_key_names(bs, key, by, k + 1, (if acc == "" { "" } else { acc + " and " }) + "'" + bs[k].mod_name + "'") }
+  else { same_key_names(bs, key, by, k + 1, acc) }
+}
+
+// The first two files that would be one class (or one file): `a_b` and `aB` are both `AB`, and a file
+// system that ignores case holds `ab` and `AB` as one file.
+fn clash_of(bs: seq<Built>, by: nat, k: nat) -> string
+  decreases len(bs) - k
+{
+  if k >= len(bs) { "" }
+  else if same_key_after(bs, built_key(bs[k], by), by, k + 1) {
+    "not built: " + same_key_names(bs, built_key(bs[k], by), by, 0, "") + " would both be the C# " + (if by == 0 { "class" } else { "file" })
+    + " '" + (if by == 0 { bs[k].cls } else { bs[k].cs_file }) + "': rename one"
+  }
+  else { clash_of(bs, by, k + 1) }
+}
+
+// Why two files of a program cannot both be generated, or "".
+fn collision(file: string, whole: typed.TProgram) -> string {
+  if clash_of([root_built(file, whole)] + module_builts(whole, codegen.imported_modules(whole), 0), 0, 0) != "" {
+    clash_of([root_built(file, whole)] + module_builts(whole, codegen.imported_modules(whole), 0), 0, 0)
+  }
+  else { clash_of([root_built(file, whole)] + module_builts(whole, codegen.imported_modules(whole), 0), 1, 0) }
+}
+
+// The C# of one module of a proved program (m: "" for the file itself, read from `source`).
+fn module_csharp(whole: typed.TProgram, file: string, m: string, source: string, o: Options, version: string) -> option.Result<string, string> {
+  generate_in(source, codegen.without_contract_only_helpers(codegen.module_view(whole, m)), whole, set_of([]), o, root_names(file, whole), version)
+}
