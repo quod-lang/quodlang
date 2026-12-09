@@ -671,3 +671,815 @@ fn nullable(lang: nat, text: string) -> string {
 fn modernize(lang: nat, text: string) -> string {
   if lang < 1000 { nullable(lang, text) } else { scoped(nullable(lang, text), strings.split(nullable(lang, text), '\n')) }
 }
+
+// --- the state of the generator ----------------------------------------------------------------
+
+// What does not change while a function is written: the classes, the data types, the signatures,
+// the classes of the imported modules, the types of the whole program (for the methods of another
+// module), and whether the function is checked at run time (--runtime-checks).
+struct Cx {
+  names: Names,
+  data: map<string, typed.Data>,
+  sigs: map<string, typed.TFn>,
+  mod_classes: map<string, string>,
+  types: seq<typed.Data>,
+  checking: bool,
+}
+
+// What the compiler's generator changes as it writes: the helpers used, the types that need an
+// equality function (in the order they were needed: the k-th is `_quod_eq_k`), the C# name and the
+// type of each Quod name in scope, the C# names already taken in the function (C# refuses
+// `if c { let x = 1; } let x = 1;`, which Quod accepts), and the first refusal, if any (the
+// compiler raises it; here the text goes on and the refusal is reported at the end).
+struct G {
+  used: set<string>,
+  eqs: seq<typed.Ty>,
+  names: map<string, string>,
+  types: map<string, typed.Ty>,
+  taken: set<string>,
+  ntaken: nat,
+  refused: string,
+}
+
+struct R {
+  text: string,
+  g: G,
+}
+
+// The texts of the parts of an expression, and the state after them.
+struct Rs {
+  texts: seq<string>,
+  g: G,
+}
+
+fn fresh(g: G) -> G {
+  g with { names: map_of([]), types: map_of([]), taken: set_of([]), ntaken: 0 }
+}
+
+fn refuse(g: G, why: string) -> G {
+  if g.refused == "" { g with { refused: why } } else { g }
+}
+
+fn refuse_type(g: G, t: typed.Ty) -> G {
+  if refusal(t) == "" { g } else { refuse(g, refusal(t)) }
+}
+
+fn help(g: G, name: string) -> G {
+  if name == "div" { g with { used: add(add(g.used, name), "mod") } } else { g with { used: add(g.used, name) } }
+}
+
+// The first free C# name: the name itself, then name_2, name_3...
+fn free_name(taken: set<string>, base: string, k: nat, fuel: nat) -> string
+  decreases fuel
+{
+  if fuel == 0 || !(candidate(base, k) in taken) { candidate(base, k) }
+  else { free_name(taken, base, k + 1, fuel - 1) }
+}
+
+fn candidate(base: string, k: nat) -> string {
+  if k <= 1 { base } else { base + "_" + codegen.num(k) }
+}
+
+// A new name in scope, with a C# name of its own.
+fn bind(g: G, name: string, t: typed.Ty) -> R {
+  bound(g, name, t, free_name(g.taken, cs_name(name), 1, g.ntaken + 1))
+}
+
+fn bound(g: G, name: string, t: typed.Ty, c: string) -> R {
+  R(c, g with { taken: add(g.taken, c), ntaken: g.ntaken + 1, names: put(g.names, name, c), types: put(g.types, name, t) })
+}
+
+// The names in scope as they were before: the C# names taken stay taken.
+fn restore(g: G, before: G) -> G {
+  g with { names: before.names, types: before.types }
+}
+
+fn name_of(g: G, n: string) -> string {
+  if n in g.names { g.names[n] } else { cs_name(n) }
+}
+
+fn seq_index(ts: seq<typed.Ty>, t: typed.Ty, k: nat) -> nat
+  decreases len(ts) - k
+{
+  if k >= len(ts) || ts[k] == t { k } else { seq_index(ts, t, k + 1) }
+}
+
+// The function that compares two values of a type, field by field (`==` compares references); the
+// types it needs in turn are numbered after it.
+fn eq_name(g: G, t: typed.Ty) -> R
+  decreases t, 1, 0
+{
+  if seq_index(g.eqs, shape(t), 0) < len(g.eqs) { R("_quod_eq_" + codegen.num(seq_index(g.eqs, shape(t), 0) + 1), g) }
+  else { R("_quod_eq_" + codegen.num(len(g.eqs) + 1), eq_subs(g with { eqs: g.eqs + [shape(t)] }, t)) }
+}
+
+fn plain_scalar(t: typed.Ty) -> bool {
+  shape(t) == typed.TInt || t == typed.TBool
+}
+
+fn eq_subs(g: G, t: typed.Ty) -> G
+  decreases t, 0, codegen.arity(t) + 1
+{
+  match t {
+    TSeq(e) => if plain_scalar(e) { g } else { eq_name(g, e).g },
+    TMap(_, v) => if shape(v) == typed.TInt || shape(v) == typed.TBool || shape(v) == typed.TI32 || shape(v) == typed.TI64 { g } else { eq_name(g, v).g },
+    TTuple(_) => eq_items(g, t, 0),
+    _ => g,
+  }
+}
+
+fn eq_items(g: G, t: typed.Ty, k: nat) -> G
+  decreases t, 0, codegen.arity(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { g } else if plain_scalar(ts[k]) { eq_items(g, t, k + 1) } else { eq_items(eq_name(g, ts[k]).g, t, k + 1) },
+    _ => g,
+  }
+}
+
+fn eq(g: G, t: typed.Ty, a: string, b: string) -> R {
+  match shape(t) {
+    TInt => R("(" + a + " == " + b + ")", g),
+    TBool => R("(" + a + " == " + b + ")", g),
+    TI32 => R("(" + a + " == " + b + ")", g),
+    TI64 => R("(" + a + " == " + b + ")", g),
+    TChar => R("(" + a + " == " + b + ")", g),
+    TData(_) => R(a + ".Equals(" + b + ")", g),
+    _ => eq_call(eq_name(g, shape(t)), a, b),
+  }
+}
+
+fn eq_call(r: R, a: string, b: string) -> R {
+  R(r.text + "(" + a + ", " + b + ")", r.g)
+}
+
+// The text of the comparison of two values of a type, the functions being numbered already.
+fn eq_text(g: G, t: typed.Ty, a: string, b: string) -> string {
+  eq(g, t, a, b).text
+}
+
+fn key_cs(cx: Cx, t: typed.Ty) -> string {
+  if is_string(t) { "string" } else { cs_type(cx.names, t) }
+}
+
+fn eq_tuple(g: G, t: typed.Ty, k: nat) -> string
+  decreases codegen.arity(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { "" }
+                  else { (if k == 0 { "" } else { " && " }) + eq_text(g, ts[k], item("a", k), item("b", k)) + eq_tuple(g, t, k + 1) },
+    _ => "",
+  }
+}
+
+fn eq_body(cx: Cx, g: G, t: typed.Ty) -> string {
+  match t {
+    TSeq(e) => "if (a.Count != b.Count) return false;\n            for (int i = 0; i < a.Count; i++) if (!"
+               + eq_text(g, e, "a[i]", "b[i]") + ") return false;\n            return true;",
+    TSet(_) => "return a.SetEquals(b);",
+    TMap(_, v) => "if (a.Count != b.Count) return false;\n            foreach (var p in a)\n            {\n                " + key_cs(cx, v)
+                  + " o;\n                if (!b.TryGetValue(p.Key, out o) || !" + (if is_string(v) { "(p.Value == o)" } else { eq_text(g, v, "p.Value", "o") })
+                  + ") return false;\n            }\n            return true;",
+    TTuple(_) => "return " + eq_tuple(g, t, 0) + ";",
+    TData(_) => "return a.Equals(b);",
+    _ => "return a == b;",
+  }
+}
+
+// The equality functions the code needs, in the order they were needed.
+fn eq_functions(cx: Cx, g: G, k: nat) -> seq<string>
+  decreases len(g.eqs) - k
+{
+  if k >= len(g.eqs) { [] }
+  else {
+    ["private static bool _quod_eq_" + codegen.num(k + 1) + "(" + cs_type(cx.names, g.eqs[k]) + " a, " + cs_type(cx.names, g.eqs[k]) + " b)\n        {\n            "
+     + eq_body(cx, g, g.eqs[k]) + "\n        }"] + eq_functions(cx, g, k + 1)
+  }
+}
+
+// --- expressions -------------------------------------------------------------------------------
+
+fn at(xs: seq<string>, k: nat) -> string {
+  if k < len(xs) { xs[k] } else { "" }
+}
+
+fn elem_ty(t: typed.Ty) -> typed.Ty {
+  match t { TSeq(e) => e, _ => typed.TInt }
+}
+
+fn key_ty(t: typed.Ty) -> typed.Ty {
+  match t { TMap(k, _) => k, TSet(k) => k, _ => typed.TInt }
+}
+
+fn value_ty(t: typed.Ty) -> typed.Ty {
+  match t { TMap(_, v) => v, _ => typed.TInt }
+}
+
+fn bounded(t: typed.Ty) -> bool {
+  codegen.is_bounded(t)
+}
+
+fn elem_fold(xs: seq<typed.TExpr>, k: nat, acc: typed.Ty) -> typed.Ty
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { elem_fold(xs, k + 1, merge(acc, shape(xs[k].ty))) }
+}
+
+fn field_ty(cx: Cx, t: typed.Ty, c: nat, k: nat) -> typed.Ty {
+  match t {
+    TData(n) => if n in cx.data && c < len(cx.data[n].cases) && k < len(cx.data[n].cases[c].fields) { cx.data[n].cases[c].fields[k].ty } else { typed.TInt },
+    _ => typed.TInt,
+  }
+}
+
+fn param_ty(cx: Cx, f: string, k: nat) -> typed.Ty {
+  if f in cx.sigs && k < len(cx.sigs[f].params) { cx.sigs[f].params[k].ty } else { typed.TInt }
+}
+
+fn tuple_want(xs: seq<typed.TExpr>, ty: typed.Ty, k: nat) -> typed.Ty {
+  match ty {
+    TTuple(ts) => if len(ts) == len(xs) && k < len(ts) { ts[k] } else if k < len(xs) { xs[k].ty } else { typed.TInt },
+    _ => if k < len(xs) { xs[k].ty } else { typed.TInt },
+  }
+}
+
+fn col_want(op: string, xs: seq<typed.TExpr>, k: nat) -> typed.Ty {
+  if len(xs) == 0 { typed.TInt }
+  else if k == 0 { xs[0].ty }
+  else if op == "Put" { if k == 1 { key_ty(xs[0].ty) } else { value_ty(xs[0].ty) } }
+  else if op == "Union" || op == "Inter" || op == "Diff" || op == "Subset" { xs[0].ty }
+  else { key_ty(xs[0].ty) }
+}
+
+fn arith_want(o: typed.TExpr, ety: typed.Ty) -> typed.Ty {
+  if bounded(o.ty) && !bounded(ety) { o.ty } else { typed.TInt }
+}
+
+// The type a part of an expression is written for: what the compiler passes as `want`.
+fn want_of(cx: Cx, e: typed.TExpr, ety: typed.Ty, k: nat, ty: typed.Ty) -> typed.Ty {
+  match e.kind {
+    KSeq(xs) => elem_fold(xs, 0, elem_ty(ty)),
+    KTuple(xs) => tuple_want(xs, ty, k),
+    KIndex(_, _) => if k == 0 { typed.TSeq(ty) } else { typed.TInt },
+    KSlice(_, _, _) => if k == 0 { ty } else { typed.TInt },
+    KProj(t, _) => t.ty,
+    KCons(c, _) => field_ty(cx, e.ty, c, k),
+    KField(a, _, _) => a.ty,
+    KLen(s) => s.ty,
+    KCol(op, xs) => col_want(op, xs, k),
+    KCall(f, _) => param_ty(cx, f, k),
+    KNeg(x) => arith_want(x, ety),
+    KNot(_) => typed.TBool,
+    KArith(_, a, b) => if k == 0 { arith_want(a, ety) } else { arith_want(b, ety) },
+    KConcat(a, b) => merge(merge(ty, shape(a.ty)), shape(b.ty)),
+    KCmp(_, _, _) => typed.TInt,
+    KEq(a, b) => if bounded(a.ty) || bounded(b.ty) { if k == 0 { a.ty } else { b.ty } } else { merge(shape(a.ty), shape(b.ty)) },
+    KLogic(_, _, _) => typed.TBool,
+    KIf(_, a, b) => if k == 0 { typed.TBool } else { merge(merge(ty, shape(a.ty)), shape(b.ty)) },
+    KQuant(_, _, _, _, _) => if k < 2 { typed.TInt } else { typed.TBool },
+    KToNat(_) => typed.TInt,
+    KConvert(_) => if (cx.checking && ety != typed.TNat) || ety == typed.TChar || ety == typed.TI32 || ety == typed.TI64 { typed.TInt } else { typed.TChar },
+    _ => ty,
+  }
+}
+
+// An expression, whose type is `want` where the expression itself does not know it.
+fn ex(cx: Cx, g: G, e: typed.TExpr, want: typed.Ty) -> R
+  decreases e
+{
+  ex_ty(cx, g, e, merge(shape(e.ty), shape(want)))
+}
+
+// The parts of e from k, in order, each for its type.
+fn ex_range(cx: Cx, g: G, e: typed.TExpr, ety: typed.Ty, ty: typed.Ty, k: nat, texts: seq<string>) -> Rs
+  decreases e, 0, codegen.parts(e) - k, 1
+{
+  if k >= codegen.parts(e) { Rs(texts, g) }
+  else { ex_next(cx, e, ety, ty, k, texts, ex(cx, g, codegen.part(e, k), want_of(cx, e, ety, k, ty))) }
+}
+
+fn ex_next(cx: Cx, e: typed.TExpr, ety: typed.Ty, ty: typed.Ty, k: nat, texts: seq<string>, r: R) -> Rs
+  requires k < codegen.parts(e)
+  decreases e, 0, codegen.parts(e) - k, 0
+{
+  ex_range(cx, r.g, e, ety, ty, k + 1, texts + [r.text])
+}
+
+fn is_string_literal(e: typed.TExpr) -> bool {
+  match e.kind {
+    KSeq(xs) => is_string(e.ty) && len(xs) > 0 && printable(xs, 0),
+    _ => false,
+  }
+}
+
+fn printable(xs: seq<typed.TExpr>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k >= len(xs) || (match xs[k].kind { KInt(n) => n >= 32 && n != 127 && n <= 1114111 && !(n >= 55296 && n <= 57343), _ => false } && printable(xs, k + 1))
+}
+
+fn literal_text(xs: seq<typed.TExpr>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" }
+  else { (match xs[k].kind { KInt(n) => if n >= 0 && n <= 1114111 && !(n >= 55296 && n <= 57343) { [char_of(n)] } else { "" }, _ => "" }) + literal_text(xs, k + 1) }
+}
+
+// An integer literal: a long. One beyond it is refused with a message of Quod, not of the C# compiler.
+fn constant(g: G, n: int) -> R {
+  if n > 9223372036854775807 || n < -9223372036854775808 {
+    R(codegen.num(n) + "L", refuse(g, "the literal " + codegen.num(n) + " does not fit a long, which is what Quod's int is in C#: use a smaller one, or build for Python"))
+  }
+  else if n == -9223372036854775808 { R("long.MinValue", g) }
+  else if n < 0 { R("(" + codegen.num(n) + "L)", g) }
+  else { R(codegen.num(n) + "L", g) }
+}
+
+fn not_eq_plain(x: typed.TExpr) -> bool {
+  match x.kind {
+    KEq(a, b) => shape(merge(shape(a.ty), shape(b.ty))) == typed.TInt || shape(merge(shape(a.ty), shape(b.ty))) == typed.TBool,
+    _ => false,
+  }
+}
+
+fn ex_ty(cx: Cx, g: G, e: typed.TExpr, ty: typed.Ty) -> R
+  decreases e, 3
+{
+  match e.kind {
+    KInt(n) => if e.ty == typed.TChar || e.ty == typed.TI32 { R(codegen.num(n), g) }
+               else if e.ty == typed.TI64 { R(codegen.num(n) + "L", g) }
+               else { constant(g, n) },
+    KBool(b) => R(if b { "true" } else { "false" }, g),
+    KVar(n) => R(name_of(g, n), g),
+    KResult => R("_quod_result", g),
+    KSeq(xs) => if is_string_literal(e) { R("_quod_str(" + literal(literal_text(xs, 0)) + ")", help(g, "text")) }
+                else { assemble(cx, e, e.ty, ty, ex_range(cx, g, e, e.ty, ty, 0, [])) },
+    KMatch(_, _) => match_ex(cx, g, e, ty),
+    KQuantIn(_, _, _, _) => quant_in(cx, g, e),
+    KQuant(_, _, _, _, _) => quant(cx, g, e),
+    KNot(x) => if not_eq_plain(x) { not_eq(cx, g, x) } else { assemble(cx, e, e.ty, ty, ex_range(cx, g, e, e.ty, ty, 0, [])) },
+    KNeg(_) => if cx.checking && bounded(e.ty) { fit(e.ty, assemble(cx, e, typed.TInt, typed.TInt, ex_range(cx, help(g, "fit"), e, typed.TInt, typed.TInt, 0, []))) }
+               else { assemble(cx, e, e.ty, ty, ex_range(cx, g, e, e.ty, ty, 0, [])) },
+    KArith(_, _, _) => if cx.checking && bounded(e.ty) { fit(e.ty, assemble(cx, e, typed.TInt, typed.TInt, ex_range(cx, help(g, "fit"), e, typed.TInt, typed.TInt, 0, []))) }
+                       else { assemble(cx, e, e.ty, ty, ex_range(cx, g, e, e.ty, ty, 0, [])) },
+    KCol(op, _) => if op == "MapOf" || op == "SetOf" { col_of(cx, g, e) } else { assemble(cx, e, e.ty, ty, ex_range(cx, g, e, e.ty, ty, 0, [])) },
+    _ => assemble(cx, e, e.ty, ty, ex_range(cx, g, e, e.ty, ty, 0, [])),
+  }
+}
+
+fn fit(t: typed.Ty, r: R) -> R {
+  R((if t == typed.TI32 { "_quod_fit32(" } else { "_quod_fit64(" }) + r.text + ")", r.g)
+}
+
+// `a != b` for numbers and booleans: `(a != b)`, not `!(a == b)`.
+fn not_eq(cx: Cx, g: G, x: typed.TExpr) -> R
+  decreases x, 1
+{
+  match x.kind {
+    KEq(a, b) => not_eq_b(cx, x, ex(cx, g, a, a.ty)),
+    _ => R("", g),
+  }
+}
+
+fn not_eq_b(cx: Cx, x: typed.TExpr, ra: R) -> R
+  decreases x, 0
+{
+  match x.kind {
+    KEq(_, b) => not_eq_text(ra, ex(cx, ra.g, b, b.ty)),
+    _ => ra,
+  }
+}
+
+fn not_eq_text(ra: R, rb: R) -> R {
+  R("(" + ra.text + " != " + rb.text + ")", rb.g)
+}
+
+fn joined_range(xs: seq<string>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" } else { codegen.comma(k) + xs[k] + joined_range(xs, k + 1) }
+}
+
+fn wide(o: typed.TExpr, ety: typed.Ty, text: string) -> string {
+  if bounded(o.ty) && !bounded(ety) { "(long)" + text } else { text }
+}
+
+fn checked_unless(ety: typed.Ty, text: string) -> string {
+  if bounded(ety) { text } else { "checked" + text }
+}
+
+fn euclid(name: string, ety: typed.Ty) -> string {
+  if ety == typed.TI32 { name + "32" } else if ety == typed.TI64 { name + "64" } else { name }
+}
+
+fn logic_text(op: string, x: string, y: string) -> string {
+  if op == "&&" { "(" + x + " && " + y + ")" }
+  else if op == "||" { "(" + x + " || " + y + ")" }
+  else if op == "==>" { "(!" + x + " || " + y + ")" }
+  else { "(" + x + " == " + y + ")" }
+}
+
+fn method_in(types: seq<typed.Data>, m: string, name: string, k: nat) -> string
+  decreases len(types) - k
+{
+  if k >= len(types) { pascal(name) }
+  else if codegen.has_module(types[k].name) && codegen.module_of(types[k].name) == m && data_short(types[k].name) == pascal(name) { pascal(name) + "Of" }
+  else { method_in(types, m, name, k + 1) }
+}
+
+fn any_char_param(ps: seq<typed.TParam>, k: nat) -> bool
+  decreases len(ps) - k
+{
+  k < len(ps) && (has_char(ps[k].ty) || any_char_param(ps, k + 1))
+}
+
+// What a call calls: the implementation in this module; in another module, its public method (or,
+// when strings cross, the method that takes Quod's values: a string is converted once, at the outer
+// boundary).
+fn callee(cx: Cx, f: string) -> string {
+  if !codegen.has_module(f) { impl_name(f) }
+  else if f in cx.sigs && (has_char(cx.sigs[f].ret) || any_char_param(cx.sigs[f].params, 0)) {
+    (if codegen.module_of(f) in cx.mod_classes { cx.mod_classes[codegen.module_of(f)] } else { "" }) + "._quod_pub_" + codegen.short_name(f)
+  }
+  else { (if codegen.module_of(f) in cx.mod_classes { cx.mod_classes[codegen.module_of(f)] } else { "" }) + "." + method_in(cx.types, codegen.module_of(f), codegen.short_name(f), 0) }
+}
+
+fn data_of(cx: Cx, t: typed.Ty) -> option.Option<typed.Data> {
+  match t {
+    TData(n) => if n in cx.data { option.Some(cx.data[n]) } else { option.None },
+    _ => option.None,
+  }
+}
+
+fn cons_class(cx: Cx, t: typed.Ty, c: nat) -> string {
+  match data_of(cx, t) {
+    Some(d) => if c < len(d.cases) { case_class(cx.names, d, c) } else { "" },
+    None => "",
+  }
+}
+
+fn is_enum(cx: Cx, t: typed.Ty) -> bool {
+  match data_of(cx, t) { Some(d) => !d.is_struct, None => false }
+}
+
+// A key or a value as a collection holds it: a string is a C# string.
+fn held(t: typed.Ty, text: string) -> string {
+  if is_string(t) { "_quod_text(" + text + ")" } else { text }
+}
+
+fn held_help(g: G, t: typed.Ty) -> G {
+  if is_string(t) { help(g, "text") } else { g }
+}
+
+fn sorted_refusal(t: typed.Ty) -> string {
+  match t {
+    TData(_) => "sorted() of structs is not generated for C# yet",
+    TTuple(ts) => if all_numbers_or_bools(ts, 0) { "" } else { "sorted() of tuples is generated for C# only when they hold numbers and booleans" },
+    _ => "",
+  }
+}
+
+// An operation on a map or a set, its parts written: new values, never changed in place.
+fn col_text(cx: Cx, g: G, op: string, xs: seq<typed.TExpr>, t: seq<string>) -> R {
+  if len(xs) == 0 { R("", g) }
+  else if op == "Put" && len(xs) == 3 {
+    R("_quod_put<" + key_cs(cx, key_ty(xs[0].ty)) + ", " + key_cs(cx, value_ty(xs[0].ty)) + ">(" + at(t, 0) + ", " + held(key_ty(xs[0].ty), at(t, 1)) + ", " + held(value_ty(xs[0].ty), at(t, 2)) + ")", held_help(held_help(help(refuse_type(g, xs[0].ty), "put"), key_ty(xs[0].ty)), value_ty(xs[0].ty)))
+  }
+  else if op == "MapRemove" && len(xs) == 2 {
+    R("_quod_mremove<" + key_cs(cx, key_ty(xs[0].ty)) + ", " + key_cs(cx, value_ty(xs[0].ty)) + ">(" + at(t, 0) + ", " + held(key_ty(xs[0].ty), at(t, 1)) + ")", held_help(help(refuse_type(g, xs[0].ty), "mremove"), key_ty(xs[0].ty)))
+  }
+  else if (op == "SetAdd" || op == "SetRemove") && len(xs) == 2 {
+    R((if op == "SetAdd" { "_quod_sadd<" } else { "_quod_sremove<" }) + key_cs(cx, key_ty(xs[0].ty)) + ">(" + at(t, 0) + ", " + held(key_ty(xs[0].ty), at(t, 1)) + ")", held_help(help(refuse_type(g, xs[0].ty), if op == "SetAdd" { "sadd" } else { "sremove" }), key_ty(xs[0].ty)))
+  }
+  else if op == "Keys" && len(xs) == 1 { R("new HashSet<" + key_cs(cx, key_ty(xs[0].ty)) + ">(" + at(t, 0) + ".Keys)", refuse_type(g, key_ty(xs[0].ty))) }
+  else if op == "Sorted" && len(xs) == 1 {
+    if sorted_refusal(key_ty(xs[0].ty)) != "" { R("", refuse(g, sorted_refusal(key_ty(xs[0].ty)))) }
+    else if is_string(key_ty(xs[0].ty)) { R("_quod_sortedstr(" + at(t, 0) + ")", help(help(g, "text"), "sortedstr")) }
+    else { R("_quod_sorted<" + cs_type(cx.names, key_ty(xs[0].ty)) + ">(" + at(t, 0) + ")", help(refuse_type(g, key_ty(xs[0].ty)), "sorted")) }
+  }
+  else if op == "Has" && len(xs) == 2 {
+    R(at(t, 0) + (match xs[0].ty { TMap(_, _) => ".ContainsKey(", _ => ".Contains(" }) + held(key_ty(xs[0].ty), at(t, 1)) + ")", held_help(g, key_ty(xs[0].ty)))
+  }
+  else if op == "Get" && len(xs) == 2 {
+    if is_string(value_ty(xs[0].ty)) && is_map(xs[0].ty) {
+      R("_quod_str(" + at(t, 0) + "[" + held(key_ty(xs[0].ty), at(t, 1)) + "])", help(held_help(g, key_ty(xs[0].ty)), "text"))
+    }
+    else { R(at(t, 0) + "[" + held(key_ty(xs[0].ty), at(t, 1)) + "]", held_help(g, key_ty(xs[0].ty))) }
+  }
+  else if (op == "Union" || op == "Inter" || op == "Diff") && len(xs) == 2 {
+    R("_quod_" + set_helper(op) + "<" + key_cs(cx, key_ty(xs[0].ty)) + ">(" + at(t, 0) + ", " + at(t, 1) + ")", help(refuse_type(g, key_ty(xs[0].ty)), set_helper(op)))
+  }
+  else if op == "Subset" && len(xs) == 2 { R(at(t, 0) + ".IsSubsetOf(" + at(t, 1) + ")", g) }
+  else { R("", g) }
+}
+
+fn is_map(t: typed.Ty) -> bool {
+  match t { TMap(_, _) => true, _ => false }
+}
+
+fn set_helper(op: string) -> string {
+  if op == "Union" { "sunion" } else if op == "Inter" { "sinter" } else { "sdiff" }
+}
+
+// The text of an expression from the texts of its parts.
+fn assemble(cx: Cx, e: typed.TExpr, ety: typed.Ty, ty: typed.Ty, rs: Rs) -> R {
+  match e.kind {
+    KSeq(xs) => R("_quod_seq<" + cs_type(cx.names, elem_fold(xs, 0, elem_ty(ty))) + ">(" + joined_range(rs.texts, 0) + ")", help(refuse_type(rs.g, elem_fold(xs, 0, elem_ty(ty))), "seq")),
+    KTuple(_) => R("(" + joined_range(rs.texts, 0) + ")", rs.g),
+    KIndex(_, _) => R(at(rs.texts, 0) + "[checked((int)" + at(rs.texts, 1) + ")]", rs.g),
+    KSlice(_, lo, hi) => R("_quod_slice<" + cs_type(cx.names, elem_ty(ty)) + ">(" + at(rs.texts, 0) + ", "
+                                 + (if option.is_some(lo) { at(rs.texts, 1) } else { "0L" }) + ", "
+                                 + (if option.is_some(hi) { at(rs.texts, if option.is_some(lo) { 2 } else { 1 }) } else { "(long)" + at(rs.texts, 0) + ".Count" }) + ")", help(refuse_type(rs.g, elem_ty(ty)), "slice")),
+    KProj(_, k) => R(at(rs.texts, 0) + ".Item" + codegen.num(k + 1), rs.g),
+    KCons(c, _) => R(cons_class(cx, e.ty, c) + "._quod_make(" + joined_range(rs.texts, 0) + ")", rs.g),
+    KField(a, c, i) => if is_enum(cx, a.ty) { R("((" + cons_class(cx, a.ty, c) + ")" + at(rs.texts, 0) + ")._f" + codegen.num(i), rs.g) }
+                       else { R(at(rs.texts, 0) + "._f" + codegen.num(i), rs.g) },
+    KLen(_) => R("(long)" + at(rs.texts, 0) + ".Count", rs.g),
+    KCol(op, xs) => col_text(cx, rs.g, op, xs, rs.texts),
+    KCall(f, _) => R(callee(cx, f) + "(" + joined_range(rs.texts, 0) + ")", rs.g),
+    KNeg(x) => if bounded(x.ty) && !bounded(ety) { R("checked(-(long)" + at(rs.texts, 0) + ")", rs.g) }
+               else if bounded(ety) { R("(-" + at(rs.texts, 0) + ")", rs.g) }
+               else { R("checked(-" + at(rs.texts, 0) + ")", rs.g) },
+    KNot(_) => R("(!" + at(rs.texts, 0) + ")", rs.g),
+    KArith(op, a, b) => if op == "/" || op == "%" {
+                          R("_quod_" + euclid(if op == "/" { "div" } else { "mod" }, ety) + "(" + wide(a, ety, at(rs.texts, 0)) + ", " + wide(b, ety, at(rs.texts, 1)) + ")", help(rs.g, euclid(if op == "/" { "div" } else { "mod" }, ety)))
+                        }
+                        else { R(checked_unless(ety, "(" + wide(a, ety, at(rs.texts, 0)) + " " + op + " " + wide(b, ety, at(rs.texts, 1)) + ")"), rs.g) },
+    KConcat(a, b) => R("_quod_concat<" + cs_type(cx.names, elem_ty(merge(merge(ty, shape(a.ty)), shape(b.ty)))) + ">(" + at(rs.texts, 0) + ", " + at(rs.texts, 1) + ")", help(refuse_type(rs.g, elem_ty(merge(merge(ty, shape(a.ty)), shape(b.ty)))), "concat")),
+    KCmp(op, _, _) => R("(" + at(rs.texts, 0) + " " + op + " " + at(rs.texts, 1) + ")", rs.g),
+    KEq(a, b) => if bounded(a.ty) || bounded(b.ty) { R("(" + at(rs.texts, 0) + " == " + at(rs.texts, 1) + ")", rs.g) }
+                 else { eq(rs.g, merge(shape(a.ty), shape(b.ty)), at(rs.texts, 0), at(rs.texts, 1)) },
+    KLogic(op, _, _) => R(logic_text(op, at(rs.texts, 0), at(rs.texts, 1)), rs.g),
+    KIf(_, _, _) => R("(" + at(rs.texts, 0) + " ? " + at(rs.texts, 1) + " : " + at(rs.texts, 2) + ")", rs.g),
+    KToNat(_) => if cx.checking { R("_quod_fit_nat(" + at(rs.texts, 0) + ")", help(rs.g, "fit")) } else { R(at(rs.texts, 0), rs.g) },
+    KConvert(_) => if cx.checking && ety != typed.TNat {
+                     R("_quod_fit" + (if ety == typed.TChar { "_char(" } else if ety == typed.TI32 { "32(" } else { "64(" }) + at(rs.texts, 0) + ")", help(rs.g, "fit"))
+                   }
+                   else if ety == typed.TChar || ety == typed.TI32 { R("checked((int)" + at(rs.texts, 0) + ")", rs.g) }
+                   else { R("((long)" + at(rs.texts, 0) + ")", rs.g) },
+    _ => R(at(rs.texts, 0), rs.g),
+  }
+}
+
+// map_of and set_of: their entries or elements, written in place.
+fn col_of(cx: Cx, g: G, e: typed.TExpr) -> R
+  decreases e, 2
+{
+  match e.kind {
+    KCol(op, xs) => if len(xs) != 1 { R("", g) }
+                    else if op == "MapOf" { map_of_text(cx, e, map_entries(cx, refuse_type(g, e.ty), xs[0], key_ty(e.ty), value_ty(e.ty), 0, [])) }
+                    else { set_of_text(cx, e, set_items(cx, refuse_type(g, e.ty), xs[0], key_ty(e.ty), 0, [])) },
+    _ => R("", g),
+  }
+}
+
+fn map_of_text(cx: Cx, e: typed.TExpr, rs: Rs) -> R {
+  if len(rs.texts) == 0 {
+    R("(IReadOnlyDictionary<" + key_cs(cx, key_ty(e.ty)) + ", " + key_cs(cx, value_ty(e.ty)) + ">)new Dictionary<" + key_cs(cx, key_ty(e.ty)) + ", " + key_cs(cx, value_ty(e.ty)) + ">()", rs.g)
+  }
+  else { R("_quod_mapof<" + key_cs(cx, key_ty(e.ty)) + ", " + key_cs(cx, value_ty(e.ty)) + ">(" + joined_range(rs.texts, 0) + ")", help(rs.g, "mapof")) }
+}
+
+fn set_of_text(cx: Cx, e: typed.TExpr, rs: Rs) -> R {
+  R("new HashSet<" + key_cs(cx, key_ty(e.ty)) + ">(" + (if len(rs.texts) == 0 { "" } else { "new " + key_cs(cx, key_ty(e.ty)) + "[] { " + strings.join(rs.texts, ", ") + " }" }) + ")", rs.g)
+}
+
+// The elements of a set_of, each as the set holds it.
+fn set_items(cx: Cx, g: G, s: typed.TExpr, t: typed.Ty, k: nat, texts: seq<string>) -> Rs
+  decreases s, 1, codegen.parts(s) - k
+{
+  match s.kind {
+    KSeq(xs) => if k >= len(xs) { Rs(texts, g) } else { set_next(cx, s, t, k, texts, ex(cx, g, xs[k], t)) },
+    _ => Rs(texts, g),
+  }
+}
+
+fn set_next(cx: Cx, s: typed.TExpr, t: typed.Ty, k: nat, texts: seq<string>, r: R) -> Rs
+  requires k < codegen.parts(s)
+  decreases s, 1, codegen.parts(s) - k, 0
+{
+  set_items(cx, held_help(r.g, t), s, t, k + 1, texts + [held(t, r.text)])
+}
+
+// The entries of a map_of: `new KeyValuePair<K, V>(key, value)` for each pair.
+fn map_entries(cx: Cx, g: G, s: typed.TExpr, kt: typed.Ty, vt: typed.Ty, k: nat, texts: seq<string>) -> Rs
+  decreases s, 1, codegen.parts(s) - k, 1
+{
+  match s.kind {
+    KSeq(xs) => if k >= len(xs) { Rs(texts, g) } else { map_next(cx, s, kt, vt, k, texts, entry(cx, g, xs[k], kt, vt)) },
+    _ => Rs(texts, g),
+  }
+}
+
+fn map_next(cx: Cx, s: typed.TExpr, kt: typed.Ty, vt: typed.Ty, k: nat, texts: seq<string>, r: R) -> Rs
+  requires k < codegen.parts(s)
+  decreases s, 1, codegen.parts(s) - k, 0
+{
+  map_entries(cx, r.g, s, kt, vt, k + 1, texts + [r.text])
+}
+
+fn entry(cx: Cx, g: G, p: typed.TExpr, kt: typed.Ty, vt: typed.Ty) -> R
+  decreases p, 1
+{
+  match p.kind {
+    KTuple(xs) => if len(xs) == 2 { entry_value(cx, p, kt, vt, ex(cx, held_help(g, kt), xs[0], kt)) } else { R("", g) },
+    _ => R("", g),
+  }
+}
+
+fn entry_value(cx: Cx, p: typed.TExpr, kt: typed.Ty, vt: typed.Ty, rk: R) -> R
+  decreases p, 0
+{
+  match p.kind {
+    KTuple(xs) => if len(xs) == 2 { entry_text(cx, kt, vt, rk, ex(cx, held_help(rk.g, vt), xs[1], vt)) } else { rk },
+    _ => rk,
+  }
+}
+
+fn entry_text(cx: Cx, kt: typed.Ty, vt: typed.Ty, rk: R, rv: R) -> R {
+  R("new KeyValuePair<" + key_cs(cx, kt) + ", " + key_cs(cx, vt) + ">(" + held(kt, rk.text) + ", " + held(vt, rv.text) + ")", rv.g)
+}
+
+// --- the forms that bind names ------------------------------------------------------------------
+
+fn quant_name(q: bool, finite: bool) -> string {
+  if finite { if q { "every" } else { "some" } } else { if q { "all" } else { "any" } }
+}
+
+// `forall x in s: p`: the set written outside the scope of x, p inside.
+fn quant_in(cx: Cx, g: G, e: typed.TExpr) -> R
+  decreases e, 2
+{
+  match e.kind {
+    KQuantIn(q, _, c, _) => quant_in_bind(cx, e, ex(cx, help(g, quant_name(q, true)), c, c.ty)),
+    _ => R("", g),
+  }
+}
+
+fn quant_in_bind(cx: Cx, e: typed.TExpr, rc: R) -> R
+  decreases e, 1
+{
+  match e.kind {
+    KQuantIn(_, v, c, _) => quant_in_body(cx, e, rc, bind(rc.g, v, key_of_set(c.ty))),
+    _ => rc,
+  }
+}
+
+fn key_of_set(t: typed.Ty) -> typed.Ty {
+  match t { TSet(k) => k, _ => typed.TInt }
+}
+
+fn quant_in_body(cx: Cx, e: typed.TExpr, rc: R, rn: R) -> R
+  decreases e, 0
+{
+  match e.kind {
+    KQuantIn(q, _, c, b) => if is_string(key_of_set(c.ty)) {
+                              quant_in_text(rc, "_quod_" + quant_name(q, true) + "<string>(" + rc.text + ", _quod_s => _quod_with(_quod_str(_quod_s), " + rn.text + " => ",
+                                            "))", ex(cx, help(help(rn.g, "text"), "with"), b, typed.TBool))
+                            }
+                            else {
+                              quant_in_text(rc, "_quod_" + quant_name(q, true) + "<" + cs_type(cx.names, key_of_set(c.ty)) + ">(" + rc.text + ", " + rn.text + " => ",
+                                            ")", ex(cx, refuse_type(rn.g, key_of_set(c.ty)), b, typed.TBool))
+                            },
+    _ => rc,
+  }
+}
+
+fn quant_in_text(rc: R, head: string, tail: string, rb: R) -> R {
+  R(head + rb.text + tail, restore(rb.g, rc.g))
+}
+
+// `forall x in lo..hi: p`: the bounds outside the scope of x, p inside.
+fn quant(cx: Cx, g: G, e: typed.TExpr) -> R
+  decreases e, 2
+{
+  match e.kind {
+    KQuant(q, _, lo, _, _) => quant_hi(cx, e, ex(cx, help(g, quant_name(q, false)), lo, typed.TInt)),
+    _ => R("", g),
+  }
+}
+
+fn quant_hi(cx: Cx, e: typed.TExpr, rl: R) -> R
+  decreases e, 1
+{
+  match e.kind {
+    KQuant(_, v, _, hi, _) => quant_body(cx, e, rl, quant_bound(ex(cx, rl.g, hi, typed.TInt), v)),
+    _ => rl,
+  }
+}
+
+// The upper bound written, then the variable bound: its C# name, with the state after both.
+fn quant_bound(rh: R, v: string) -> Rs {
+  Rs([rh.text, bind(rh.g, v, typed.TInt).text], bind(rh.g, v, typed.TInt).g)
+}
+
+fn quant_body(cx: Cx, e: typed.TExpr, rl: R, hb: Rs) -> R
+  decreases e, 0
+{
+  match e.kind {
+    KQuant(q, _, _, _, b) => quant_text(rl, hb, "_quod_" + quant_name(q, false), ex(cx, hb.g, b, typed.TBool)),
+    _ => rl,
+  }
+}
+
+fn quant_text(rl: R, hb: Rs, f: string, rb: R) -> R {
+  R(f + "(" + rl.text + ", " + at(hb.texts, 0) + ", " + at(hb.texts, 1) + " => " + rb.text + ")", restore(rb.g, rl.g))
+}
+
+// `match s { ... }`: `_quod_with(s, m => (m is A ? ... : ...))`, the fields of each case bound in turn.
+fn match_ex(cx: Cx, g: G, e: typed.TExpr, ty: typed.Ty) -> R
+  decreases e, 2
+{
+  match_scrutinee(cx, e, ty, g, bind(help(g, "with"), "_quod_m", match_ty(e)))
+}
+
+fn match_ty(e: typed.TExpr) -> typed.Ty {
+  match e.kind { KMatch(s, _) => s.ty, _ => typed.TInt }
+}
+
+fn match_scrutinee(cx: Cx, e: typed.TExpr, ty: typed.Ty, g0: G, rm: R) -> R
+  decreases e, 1, 1
+{
+  match e.kind {
+    KMatch(s, _) => match_arms(cx, e, ty, g0, rm.text, ex(cx, rm.g, s, s.ty)),
+    _ => rm,
+  }
+}
+
+fn match_arms(cx: Cx, e: typed.TExpr, ty: typed.Ty, g0: G, m: string, rs: R) -> R
+  decreases e, 1, 0
+{
+  match_text(g0, m, rs, arms_chain(cx, rs.g, e, ty, m, 0))
+}
+
+fn match_text(g0: G, m: string, rs: R, rc: R) -> R {
+  R("_quod_with(" + rs.text + ", " + m + " => " + rc.text + ")", restore(rc.g, g0))
+}
+
+fn arm_count(e: typed.TExpr) -> nat {
+  match e.kind { KMatch(_, arms) => len(arms), _ => 0 }
+}
+
+fn arm_case(e: typed.TExpr, k: nat) -> nat {
+  match e.kind { KMatch(_, arms) => if k < len(arms) { arms[k].case } else { 0 }, _ => 0 }
+}
+
+fn arms_chain(cx: Cx, g: G, e: typed.TExpr, ty: typed.Ty, m: string, k: nat) -> R
+  decreases e, 0, codegen.parts(e) - k, 2
+{
+  if k + 1 >= arm_count(e) { arm(cx, g, e, ty, m, k) }
+  else { chain_rest(cx, e, ty, m, k, arm(cx, g, e, ty, m, k)) }
+}
+
+fn chain_rest(cx: Cx, e: typed.TExpr, ty: typed.Ty, m: string, k: nat, ra: R) -> R
+  requires k + 1 < codegen.parts(e)
+  decreases e, 0, codegen.parts(e) - k, 0
+{
+  chain_text(cx, e, m, k, ra, arms_chain(cx, ra.g, e, ty, m, k + 1))
+}
+
+fn chain_text(cx: Cx, e: typed.TExpr, m: string, k: nat, ra: R, rest: R) -> R {
+  match e.kind {
+    KMatch(s, _) => R("(" + m + " is " + cons_class(cx, s.ty, arm_case(e, k)) + " ? " + ra.text + " : " + rest.text + ")", rest.g),
+    _ => rest,
+  }
+}
+
+fn arm_names(e: typed.TExpr, k: nat) -> seq<string> {
+  match e.kind { KMatch(_, arms) => if k < len(arms) { arms[k].names } else { [] }, _ => [] }
+}
+
+// One case: its fields bound one by one (each a `_quod_with(field, name => ...)`), then its value.
+fn arm(cx: Cx, g: G, e: typed.TExpr, ty: typed.Ty, m: string, k: nat) -> R
+  decreases e, 0, codegen.parts(e) - k, 1
+{
+  if k >= arm_count(e) { R("", g) }
+  else { arm_body(cx, e, ty, k, g, arm_binds(cx, g, match_ty(e), arm_case(e, k), arm_names(e, k), m, 0, [])) }
+}
+
+fn arm_binds(cx: Cx, g: G, t: typed.Ty, c: nat, ns: seq<string>, m: string, i: nat, heads: seq<string>) -> Rs
+  decreases len(ns) - i
+{
+  if i >= len(ns) { Rs(heads, g) }
+  else if ns[i] == "_" { arm_binds(cx, g, t, c, ns, m, i + 1, heads) }
+  else {
+    arm_binds(cx, help(bind(g, ns[i], field_ty(cx, t, c, i)).g, "with"), t, c, ns, m, i + 1,
+              heads + ["_quod_with(((" + cons_class(cx, t, c) + ")" + m + ")._f" + codegen.num(i) + ", " + bind(g, ns[i], field_ty(cx, t, c, i)).text + " => "])
+  }
+}
+
+fn arm_body(cx: Cx, e: typed.TExpr, ty: typed.Ty, k: nat, g0: G, hs: Rs) -> R
+  decreases e, 0, codegen.parts(e) - k, 0
+{
+  if k + 1 < codegen.parts(e) { arm_text(g0, hs, ex(cx, hs.g, codegen.part(e, k + 1), ty)) } else { R("", g0) }
+}
+
+fn closing(n: nat) -> string
+  decreases n
+{
+  if n == 0 { "" } else { ")" + closing(n - 1) }
+}
+
+fn arm_text(g0: G, hs: Rs, rb: R) -> R {
+  R(strings.join(hs.texts, "") + rb.text + closing(len(hs.texts)), restore(rb.g, g0))
+}
