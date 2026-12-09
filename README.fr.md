@@ -7,10 +7,10 @@ Pour le trouver, cherchez **quodlang** : *quod* seul est un mot courant. Site : 
 *Quod erat demonstrandum* : un langage de programmation conçu pour être **écrit par des agents IA**
 et **vérifié par la machine**. Le programme arrive avec sa démonstration.
 
-> **État : Quod 0.7, un langage jeune, qui avance.** Le compilateur vérifie les
+> **État : Quod 1.0.1, un langage jeune, qui avance.** Le compilateur vérifie les
 > types, prouve les contrats avec Z3, contrôle que chaque contrat détermine son résultat, et compile
 > vers Python et vers C#. Ses fonctions sont pures, sauf celles qui reçoivent une capacité : la console (elle écrit et lit des lignes), les fichiers, l'horloge, le hasard ou le réseau. Il a des
-> dictionnaires et des ensembles. Des agents y ont écrit des programmes de 300 lignes à partir de la
+> dictionnaires et des ensembles, des types récursifs et `match`. Son compilateur est aussi écrit en Quod et vérifié, et donne les mêmes résultats que celui qui est livré ([selfhost/](selfhost/)). Des agents y ont écrit des programmes de 300 lignes à partir de la
 > seule référence. Ce qui a été mesuré est
 > [plus bas](#ce-quon-a-appris-jusquici). Il a peu servi hors de son auteur : **les retours et les
 > rapports de bogues sont ce dont il a le plus besoin.** [Le télécharger](https://github.com/quod-lang/quodlang/releases/latest) : z3 est inclus.
