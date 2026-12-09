@@ -684,6 +684,8 @@ struct Cx {
   mod_classes: map<string, string>,
   types: seq<typed.Data>,
   checking: bool,
+  // the lists, maps and sets of the function changed in place (Codegen.appendable)
+  in_place: set<string>,
 }
 
 // What the compiler's generator changes as it writes: the helpers used, the types that need an
@@ -1482,4 +1484,390 @@ fn closing(n: nat) -> string
 
 fn arm_text(g0: G, hs: Rs, rb: R) -> R {
   R(strings.join(hs.texts, "") + rb.text + closing(len(hs.texts)), restore(rb.g, g0))
+}
+
+// --- statements --------------------------------------------------------------------------------
+
+fn line(indent: string, text: string) -> string {
+  indent + text + "\n"
+}
+
+// A condition that holds when e does not: `b == 0`, not `!(b != 0)`.
+fn negated(cx: Cx, g: G, e: typed.TExpr) -> R {
+  match e.kind {
+    KNot(x) => if not_eq_plain(x) { eq_negated(cx, g, x) } else { ex(cx, g, x, typed.TBool) },
+    _ => bang(ex(cx, g, e, typed.TBool)),
+  }
+}
+
+fn bang(r: R) -> R {
+  R("!" + r.text, r.g)
+}
+
+fn eq_negated(cx: Cx, g: G, x: typed.TExpr) -> R {
+  match x.kind {
+    KEq(a, b) => eq_negated_b(cx, b, ex(cx, g, a, a.ty)),
+    _ => R("", g),
+  }
+}
+
+fn eq_negated_b(cx: Cx, b: typed.TExpr, ra: R) -> R {
+  eq_negated_text(ra, ex(cx, ra.g, b, b.ty))
+}
+
+fn eq_negated_text(ra: R, rb: R) -> R {
+  R("(" + ra.text + " == " + rb.text + ")", rb.g)
+}
+
+// The test that a value's `nat`s are `>= 0`, "" if it has none to test. Under a sequence, a set or
+// a map, only when `deep`: it costs a pass over it, like a quantified requires.
+fn nat_test(cx: Cx, t: typed.Ty, term: string, deep: bool, depth: nat) -> string
+  decreases t, 1, 0
+{
+  match t {
+    TNat => "(" + term + " >= 0)",
+    TSeq(e) => if deep { every_of(cx, e, cs_type(cx.names, e), term, depth, nat_test(cx, e, "_quod_n" + codegen.num(depth), deep, depth + 1)) } else { "" },
+    TSet(e) => if deep { every_of(cx, e, cs_type(cx.names, e), term, depth, nat_test(cx, e, "_quod_n" + codegen.num(depth), deep, depth + 1)) } else { "" },
+    TMap(k, v) => if deep {
+                    every_of(cx, t, "KeyValuePair<" + key_cs(cx, k) + ", " + key_cs(cx, v) + ">", term, depth,
+                             both(nat_test(cx, k, "_quod_n" + codegen.num(depth) + ".Key", deep, depth + 1), nat_test(cx, v, "_quod_n" + codegen.num(depth) + ".Value", deep, depth + 1)))
+                  } else { "" },
+    TTuple(_) => grouped(nat_items(cx, t, term, deep, depth, 0)),
+    _ => "",
+  }
+}
+
+fn every_of(cx: Cx, t: typed.Ty, ct: string, term: string, depth: nat, inner: string) -> string {
+  if inner == "" { "" } else { "_quod_every<" + ct + ">(" + term + ", _quod_n" + codegen.num(depth) + " => " + inner + ")" }
+}
+
+fn both(a: string, b: string) -> string {
+  if a == "" { b } else if b == "" { a } else { a + " && " + b }
+}
+
+fn grouped(s: string) -> string {
+  if s == "" { "" } else { "(" + s + ")" }
+}
+
+fn nat_items(cx: Cx, t: typed.Ty, term: string, deep: bool, depth: nat, k: nat) -> string
+  decreases t, 0, codegen.arity(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { "" } else { both(nat_test(cx, ts[k], item(term, k), deep, depth), nat_items(cx, t, term, deep, depth, k + 1)) },
+    _ => "",
+  }
+}
+
+// The helpers a test needs.
+fn nat_help(g: G, test: string) -> G {
+  if contains(test, "_quod_every<") { help(g, "every") } else { g }
+}
+
+// The values of the parameters (and of the result, after it), shown in the message of a check.
+fn shown_values(g: G, f: typed.TFn, with_result: bool, k: nat) -> seq<string>
+  decreases len(f.params) + 1 - k
+{
+  if k < len(f.params) { [literal((if k == 0 { "; " } else { ", " }) + f.params[k].name + " = ") + " + _quod_show(" + name_of(g, f.params[k].name) + ")"] + shown_values(g, f, with_result, k + 1) }
+  else if k == len(f.params) && with_result { [literal((if k == 0 { "; " } else { ", " }) + "result = ") + " + _quod_show(_quod_result)"] }
+  else { [] }
+}
+
+// A run-time check: the message names the function, the property and the values.
+fn check(cx: Cx, g: G, f: typed.TFn, indent: string, e: typed.TExpr, what: string) -> R {
+  check_text(indent, strings.join([literal(f.name + ": " + what + " `" + codegen.etext(cx.data, e) + "` does not hold (not proved by quod: checked at run time)")]
+                                  + shown_values(g, f, what == "postcondition", 0), " + "),
+             ex(cx, if len(f.params) > 0 || what == "postcondition" { help(g, "show") } else { g }, e, typed.TBool))
+}
+
+fn check_text(indent: string, message: string, r: R) -> R {
+  R(line(indent, "if (!" + r.text + ") throw new QuodContractException(" + message + ");"), r.g)
+}
+
+fn checks(cx: Cx, g: G, f: typed.TFn, indent: string, es: seq<typed.TExpr>, what: string, k: nat, acc: string) -> R
+  decreases len(es) - k
+{
+  if k >= len(es) { R(acc, g) } else { checks_next(cx, f, indent, es, what, k, acc, check(cx, g, f, indent, es[k], what)) }
+}
+
+fn checks_next(cx: Cx, f: typed.TFn, indent: string, es: seq<typed.TExpr>, what: string, k: nat, acc: string, r: R) -> R
+  requires k < len(es)
+  decreases len(es) - k, 0
+{
+  checks(cx, r.g, f, indent, es, what, k + 1, acc + r.text)
+}
+
+fn is_collection(t: typed.Ty) -> bool {
+  match t { TMap(_, _) => true, TSet(_) => true, _ => false }
+}
+
+fn type_of(g: G, n: string) -> typed.Ty {
+  if n in g.types { g.types[n] } else { typed.TInt }
+}
+
+// A new, changeable map or set holding what `term` holds.
+fn copy_of(cx: Cx, g: G, t: typed.Ty, term: string) -> R {
+  match t {
+    TMap(k, v) => R("_quod_mcopy<" + key_cs(cx, k) + ", " + key_cs(cx, v) + ">(" + term + ")", help(g, "mcopy")),
+    TSet(e) => R("new HashSet<" + key_cs(cx, e) + ">(" + term + ")", g),
+    _ => R(term, g),
+  }
+}
+
+fn copy_r(cx: Cx, t: typed.Ty, r: R) -> R {
+  copy_of(cx, r.g, t, r.text)
+}
+
+// A key or a value as a collection holds it: a string is a C# string.
+fn held_ex(cx: Cx, g: G, t: typed.Ty, x: typed.TExpr) -> R {
+  held_r(t, ex(cx, g, x, t))
+}
+
+fn held_r(t: typed.Ty, r: R) -> R {
+  R(held(t, r.text), held_help(r.g, t))
+}
+
+fn local_type(cx: Cx, t: typed.Ty) -> string {
+  match t {
+    TMap(k, v) => "Dictionary<" + key_cs(cx, k) + ", " + key_cs(cx, v) + ">",
+    _ => cs_type(cx.names, t),
+  }
+}
+
+// `let`: its value written before its name is bound (a map or a set of its own, changed in place:
+// bound first, then copied into a local of the concrete type).
+fn let_stmt(cx: Cx, g: G, indent: string, n: string, t: typed.Ty, v: typed.TExpr) -> R {
+  if codegen.is_lemma_binding(n) { R("", g) }
+  else if n in cx.in_place && is_collection(t) { let_copy(cx, indent, t, v, bind(refuse_type(g, t), n, t)) }
+  else if n in cx.in_place { let_list(cx, indent, n, t, ex(cx, refuse_type(g, elem_ty(t)), v, t)) }
+  else { let_plain(cx, indent, n, t, ex(cx, refuse_type(g, t), v, t)) }
+}
+
+fn let_copy(cx: Cx, indent: string, t: typed.Ty, v: typed.TExpr, rn: R) -> R {
+  let_copy_text(indent, local_type(cx, t), rn.text, copy_r(cx, t, ex(cx, rn.g, v, t)))
+}
+
+fn let_copy_text(indent: string, ct: string, name: string, rv: R) -> R {
+  R(line(indent, ct + " " + name + " = " + rv.text + ";"), rv.g)
+}
+
+fn let_list(cx: Cx, indent: string, n: string, t: typed.Ty, rv: R) -> R {
+  let_list_text(indent, cs_type(cx.names, elem_ty(t)), rv.text, bind(rv.g, n, t))
+}
+
+fn let_list_text(indent: string, et: string, value: string, rn: R) -> R {
+  R(line(indent, "List<" + et + "> " + rn.text + " = new List<" + et + ">(" + value + ");"), rn.g)
+}
+
+fn let_plain(cx: Cx, indent: string, n: string, t: typed.Ty, rv: R) -> R {
+  let_plain_text(indent, cs_type(cx.names, t), rv.text, bind(rv.g, n, t))
+}
+
+fn let_plain_text(indent: string, ct: string, value: string, rn: R) -> R {
+  R(line(indent, ct + " " + rn.text + " = " + value + ";"), rn.g)
+}
+
+// The operation `x = op(x, ...)` on a map or a set changed in place, if it is one: its name, else "".
+fn in_place_op(n: string, v: typed.TExpr) -> string {
+  match v.kind {
+    KCol(op, xs) => if len(xs) > 0 && codegen.var_is(xs[0], n)
+                      && ((op == "Put" && len(xs) == 3) || ((op == "MapRemove" || op == "SetAdd" || op == "SetRemove") && len(xs) == 2)) { op } else { "" },
+    _ => "",
+  }
+}
+
+fn col_arg(v: typed.TExpr, k: nat) -> typed.TExpr {
+  match v.kind { KCol(_, xs) => if k < len(xs) { xs[k] } else { v }, _ => v }
+}
+
+fn appended(n: string, v: typed.TExpr) -> bool {
+  match v.kind { KConcat(a, _) => codegen.var_is(a, n), _ => false }
+}
+
+fn tail_of(v: typed.TExpr) -> typed.TExpr {
+  match v.kind { KConcat(_, b) => b, _ => v }
+}
+
+fn single(v: typed.TExpr) -> option.Option<typed.TExpr> {
+  match v.kind { KSeq(xs) => if len(xs) == 1 { option.Some(xs[0]) } else { option.None }, _ => option.None }
+}
+
+fn assign_stmt(cx: Cx, g: G, indent: string, n: string, v: typed.TExpr) -> R {
+  if n in cx.in_place && in_place_op(n, v) == "Put" {
+    put_text(indent, name_of(g, n), held_ex(cx, held_ex(cx, g, key_ty(type_of(g, n)), col_arg(v, 1)).g, value_ty(type_of(g, n)), col_arg(v, 2)),
+             held_ex(cx, g, key_ty(type_of(g, n)), col_arg(v, 1)).text)
+  }
+  else if n in cx.in_place && in_place_op(n, v) != "" {
+    call_text(indent, name_of(g, n) + (if in_place_op(n, v) == "SetAdd" { ".Add(" } else { ".Remove(" }), held_ex(cx, g, key_ty(type_of(g, n)), col_arg(v, 1)))
+  }
+  else if n in cx.in_place && is_collection(type_of(g, n)) { set_text(indent, name_of(g, n), copy_r(cx, type_of(g, n), ex(cx, g, v, type_of(g, n)))) }
+  else if n in cx.in_place && appended(n, v) {
+    match single(tail_of(v)) {
+      Some(x) => call_text(indent, name_of(g, n) + ".Add(", ex(cx, g, x, elem_ty(type_of(g, n)))),
+      None => call_text(indent, name_of(g, n) + ".AddRange(", ex(cx, g, tail_of(v), type_of(g, n))),
+    }
+  }
+  else if n in cx.in_place { list_text(indent, name_of(g, n), cs_type(cx.names, elem_ty(type_of(g, n))), ex(cx, g, v, type_of(g, n))) }
+  else { set_text(indent, name_of(g, n), ex(cx, g, v, type_of(g, n))) }
+}
+
+fn put_text(indent: string, name: string, rv: R, key: string) -> R {
+  R(line(indent, name + "[" + key + "] = " + rv.text + ";"), rv.g)
+}
+
+fn call_text(indent: string, head: string, r: R) -> R {
+  R(line(indent, head + r.text + ");"), r.g)
+}
+
+fn set_text(indent: string, name: string, r: R) -> R {
+  R(line(indent, name + " = " + r.text + ";"), r.g)
+}
+
+fn list_text(indent: string, name: string, et: string, r: R) -> R {
+  R(line(indent, name + " = new List<" + et + ">(" + r.text + ");"), r.g)
+}
+
+fn return_stmt(cx: Cx, g: G, f: typed.TFn, indent: string, e: typed.TExpr) -> R {
+  if cx.checking && len(f.post) > 0 { return_checked(cx, f, indent, ex(cx, refuse_type(g, f.ret), e, f.ret)) }
+  else { return_text(indent, ex(cx, g, e, f.ret)) }
+}
+
+fn return_text(indent: string, r: R) -> R {
+  R(line(indent, "return " + r.text + ";"), r.g)
+}
+
+fn return_checked(cx: Cx, f: typed.TFn, indent: string, r: R) -> R {
+  return_checked_text(cx, f, indent, r.text, checks(cx, r.g, f, indent + "    ", f.post, "postcondition", 0, ""))
+}
+
+fn return_checked_text(cx: Cx, f: typed.TFn, indent: string, value: string, rc: R) -> R {
+  R(line(indent, "{") + line(indent, "    " + cs_type(cx.names, f.ret) + " _quod_result = " + value + ";") + rc.text
+    + line(indent, "    return _quod_result;") + line(indent, "}"), rc.g)
+}
+
+// A statement, then the statements of a block, in a scope of their own.
+fn stmt(cx: Cx, g: G, f: typed.TFn, indent: string, s: typed.TStmt) -> R
+  decreases s
+{
+  match s.kind {
+    TLet(_, n, t, v) => let_stmt(cx, g, indent, n, t, v),
+    TAssign(n, v) => assign_stmt(cx, g, indent, n, v),
+    TIf(c, _, _) => if_then(cx, f, indent, s, ex(cx, g, c, typed.TBool)),
+    TWhile(c, _, _, _) => while_body(cx, f, indent, s, ex(cx, g, c, typed.TBool)),
+    TAssert(e) => if cx.checking { check(cx, g, f, indent, e, "assertion") } else { R("", g) },
+    TReturn(e) => return_stmt(cx, g, f, indent, e),
+  }
+}
+
+fn if_then(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, rc: R) -> R
+  decreases s, 3, 1
+{
+  if_else(cx, f, indent, s, rc.text, block(cx, rc.g, f, indent + "    ", s, 0))
+}
+
+fn if_else(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, c: string, ra: R) -> R
+  decreases s, 3, 0
+{
+  if codegen.block_len(s, 1) == 0 { R(line(indent, "if (" + c + ")") + line(indent, "{") + ra.text + line(indent, "}"), ra.g) }
+  else { if_text(indent, c, ra.text, block(cx, ra.g, f, indent + "    ", s, 1)) }
+}
+
+fn if_text(indent: string, c: string, a: string, rb: R) -> R {
+  R(line(indent, "if (" + c + ")") + line(indent, "{") + a + line(indent, "}") + line(indent, "else") + line(indent, "{") + rb.text + line(indent, "}"), rb.g)
+}
+
+fn invariants(s: typed.TStmt) -> seq<typed.TExpr> {
+  match s.kind { TWhile(_, invs, _, _) => invs, _ => [] }
+}
+
+// `while`: the invariants hold before every iteration and after the last one.
+fn while_body(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, rc: R) -> R
+  decreases s, 3, 0
+{
+  if cx.checking { while_checked(cx, f, indent, s, rc.text, checks(cx, rc.g, f, indent + "    ", invariants(s), "invariant", 0, "")) }
+  else { while_text(cx, f, indent, rc.text, "", [], block(cx, rc.g, f, indent + "    ", s, 0)) }
+}
+
+fn while_checked(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, c: string, ri: R) -> R
+  decreases s, 3, 0, 0
+{
+  while_text(cx, f, indent, c, ri.text, invariants(s), block(cx, ri.g, f, indent + "    ", s, 0))
+}
+
+fn while_text(cx: Cx, f: typed.TFn, indent: string, c: string, inv: string, invs: seq<typed.TExpr>, rb: R) -> R {
+  while_after(indent, c, inv, rb.text, checks(cx, rb.g, f, indent, invs, "invariant", 0, ""))
+}
+
+fn while_after(indent: string, c: string, inv: string, body: string, after: R) -> R {
+  R(line(indent, "while (" + c + ")") + line(indent, "{") + inv + body + line(indent, "}") + after.text, after.g)
+}
+
+// The statements of a block (0: the first branch or the body; 1: the else), the names it binds
+// forgotten after it.
+fn block(cx: Cx, g: G, f: typed.TFn, indent: string, s: typed.TStmt, which: nat) -> R
+  decreases s, 2
+{
+  block_end(g, items(cx, g, f, indent, s, which, 0, ""))
+}
+
+fn block_end(g: G, r: R) -> R {
+  R(r.text, restore(r.g, g))
+}
+
+fn items(cx: Cx, g: G, f: typed.TFn, indent: string, s: typed.TStmt, which: nat, k: nat, acc: string) -> R
+  decreases s, 1, codegen.block_len(s, which) - k
+{
+  if k >= codegen.block_len(s, which) { R(acc, g) }
+  else {
+    match s.kind {
+      TIf(_, a, b) =>
+        if which == 0 { items_next(cx, f, indent, s, which, k, acc, stmt(cx, g, f, indent, a[k])) }
+        else { items_next(cx, f, indent, s, which, k, acc, stmt(cx, g, f, indent, b[k])) },
+      TWhile(_, _, _, b) => items_next(cx, f, indent, s, which, k, acc, stmt(cx, g, f, indent, b[k])),
+      _ => R(acc, g),
+    }
+  }
+}
+
+fn items_next(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, which: nat, k: nat, acc: string, r: R) -> R
+  requires k < codegen.block_len(s, which)
+  decreases s, 1, codegen.block_len(s, which) - k, 0
+{
+  items(cx, r.g, f, indent, s, which, k + 1, acc + r.text)
+}
+
+// Does the end of these statements never get reached, in the eyes of the C# compiler?
+fn returns(s: typed.TStmt, which: nat, k: nat) -> bool
+  decreases s, 1, codegen.block_len(s, which) - k
+{
+  if k >= codegen.block_len(s, which) { false }
+  else {
+    match s.kind {
+      TIf(_, a, b) => (if which == 0 { returns_one(a[k]) } else { returns_one(b[k]) }) || returns(s, which, k + 1),
+      TWhile(_, _, _, b) => returns_one(b[k]) || returns(s, which, k + 1),
+      _ => false,
+    }
+  }
+}
+
+fn returns_one(s: typed.TStmt) -> bool
+  decreases s
+{
+  match s.kind {
+    TReturn(_) => true,
+    TIf(_, _, _) => returns(s, 0, 0) && returns(s, 1, 0),
+    _ => false,
+  }
+}
+
+// The body of the implementation of a function: its statements, or the return of its expression.
+fn body(cx: Cx, g: G, f: typed.TFn, indent: string) -> R {
+  match f.body {
+    TExprBody(e) => stmt(cx with { in_place: set_of([]) }, g, f, indent, typed.TStmt(typed.TReturn(e), e.start, e.stop)),
+    TStmtBody(xs) => body_end(indent, codegen.holder(xs), block(cx with { in_place: codegen.appendable(xs, cx.checking) }, g, f, indent, codegen.holder(xs), 0)),
+  }
+}
+
+fn body_end(indent: string, h: typed.TStmt, r: R) -> R {
+  if returns(h, 0, 0) { r }
+  else { R(r.text + line(indent, "throw new InvalidOperationException(\"unreachable: the function was proved to return\");"), r.g) }
 }
