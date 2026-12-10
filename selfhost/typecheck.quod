@@ -60,7 +60,12 @@ struct Glob {
   pending: seq<Pending>,
   // the generics each copy was made through, outermost first: a generic that calls itself with other
   // type arguments at each level would need copies without end
-  through: map<string, seq<string>>,
+  through: map<string, Through>,
+}
+
+// The generics a copy was made through (a struct, which a C# map holds as a value).
+struct Through {
+  names: seq<string>,
 }
 
 struct Inst {
@@ -81,7 +86,13 @@ struct Env {
   data: map<string, typed.Data>,
   fns: map<string, tree.FnDecl>,
   // each constructor: its type and the index of its case
-  cons: map<string, (string, nat)>,
+  cons: map<string, CaseRef>,
+}
+
+// A constructor: its type and the index of its case (a struct, which a C# map holds as a value).
+struct CaseRef {
+  type_name: string,
+  index: nat,
 }
 
 // Where an expression is: in code, or in a contract or an assertion; the type of `result` in an
@@ -1584,11 +1595,11 @@ fn quant_body(env: Env, st: St, ctx: Ctx, e: tree.Expr, tlo: typed.TExpr, thi: t
 // --- constructors and calls ------------------------------------------------------------------
 
 fn cons_type(env: Env, name: string) -> string {
-  if name in env.cons { env.cons[name].0 } else { "" }
+  if name in env.cons { env.cons[name].type_name } else { "" }
 }
 
 fn cons_case(env: Env, name: string) -> nat {
-  if name in env.cons { env.cons[name].1 } else { 0 }
+  if name in env.cons { env.cons[name].index } else { 0 }
 }
 
 fn case_fields(env: Env, tn: string, k: nat) -> seq<typed.DField> {
@@ -3260,12 +3271,12 @@ fn fn_dups(fs: seq<tree.FnDecl>, k: nat, d: Dups) -> Dups
 }
 
 // The type and the case of each constructor; a later one replaces an earlier one of the same name.
-fn constructors(ts: seq<tree.TypeDecl>, k: nat, j: nat, acc: map<string, (string, nat)>) -> map<string, (string, nat)>
+fn constructors(ts: seq<tree.TypeDecl>, k: nat, j: nat, acc: map<string, CaseRef>) -> map<string, CaseRef>
   decreases len(ts) - k, case_count(ts, k) - j
 {
   if k >= len(ts) { acc }
   else if j >= len(ts[k].cases) { constructors(ts, k + 1, 0, acc) }
-  else { constructors(ts, k, j + 1, put(acc, ts[k].cases[j].name, (ts[k].name, j))) }
+  else { constructors(ts, k, j + 1, put(acc, ts[k].cases[j].name, CaseRef(ts[k].name, j))) }
 }
 
 fn case_count(ts: seq<tree.TypeDecl>, k: nat) -> nat {
@@ -3921,7 +3932,7 @@ fn copy_of(st: St, f: tree.FnDecl, tenv: map<string, tree.Ty>, caller: string) -
 }
 
 fn through_of(st: St, name: string) -> seq<string> {
-  if name in st.g.through { st.g.through[name] } else { [] }
+  if name in st.g.through { st.g.through[name].names } else { [] }
 }
 
 fn times_in(xs: seq<string>, x: string, k: nat) -> nat
@@ -3944,7 +3955,7 @@ fn types_for(st: St, names: seq<string>, tenv: map<string, tree.Ty>, k: nat, acc
 fn new_copy(st: St, f: tree.FnDecl, tenv: map<string, tree.Ty>, name: string, through: seq<string>) -> RC {
   RC(copied(f, tenv, name), false,
      with_g(st, Glob(st.g.data, st.g.order, st.g.decls, st.g.origins, add(st.g.copies, name),
-                     st.g.pending + [Pending(name, f.name, tenv)], put(st.g.through, name, through))))
+                     st.g.pending + [Pending(name, f.name, tenv)], put(st.g.through, name, Through(through)))))
 }
 
 fn copied(f: tree.FnDecl, tenv: map<string, tree.Ty>, name: string) -> tree.FnDecl {

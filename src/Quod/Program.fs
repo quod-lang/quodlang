@@ -33,6 +33,12 @@ let private usage =
     + "  --namespace NAME    namespace of the generated C# (default Quod.Generated)\n"
     + "  --csharp-version V  the C# the generated code is written in: 7.3 (.NET Framework 4.7.2), 8 ... 14, or latest\n"
     + "                      (default: latest, the newest the generator knows)\n"
+    + "  --int big           Quod's int exact at any size in the generated code (a BigInteger in C#); --int 64,\n"
+    + "                      the default, is a checked 64-bit integer whose overflow throws (Python's are exact)\n"
+    + "  --skip-proofs       build without proving (a development aid, e.g. to regenerate code whose modules
+"
+    + "                      were checked one by one): the output says it was not proved, nothing is cached
+"
     + "  --check-requires all  also check the quantified requires when a public function is called\n"
     + "  -o DIR              output directory (build; default: next to FILE)\n"
     + "  --output-file FILE  the generated file itself (build), instead of -o\n"
@@ -67,6 +73,10 @@ type private Options =
       Reverify: bool
       /// --csharp-version: the C# the generated code is written in (the newest one the generator knows by default)
       CSharpVersion: string option
+      /// --int big: Quod's int exact at any size in the generated code, instead of a checked 64-bit integer
+      BigIntegers: bool
+      /// build without proving (--skip-proofs)
+      SkipProofs: bool
       /// --allow-host: the hosts a program run by `quod run` may contact (none by default)
       AllowHosts: string list
       /// --header HOST LINE: a header that is added to every request to that host, its ${VARIABLES} read from the environment
@@ -96,6 +106,9 @@ let private parseOptions (args: string list) : Options * string list =
         | "--function" :: f :: tl -> go { o with Function = Some f } tl positional
         | "--reverify" :: tl -> go { o with Reverify = true } tl positional
         | "--csharp-version" :: v :: tl -> go { o with CSharpVersion = Some v } tl positional
+        | "--int" :: "big" :: tl -> go { o with BigIntegers = true } tl positional
+        | "--skip-proofs" :: tl -> go { o with SkipProofs = true; Settings = { o.Settings with AlreadyProved = true } } tl positional
+        | "--int" :: "64" :: tl -> go { o with BigIntegers = false } tl positional
         | "--lock" :: p :: tl -> go { o with Settings = { s with LockFile = Some p } } tl positional
         | "--fn" :: n :: tl -> go { o with SealFns = o.SealFns @ [ n ] } tl positional
         | "--accept" :: tl -> go { o with SealAccept = true } tl positional
@@ -107,7 +120,7 @@ let private parseOptions (args: string list) : Options * string list =
         | "--runtime-checks" :: tl -> go { o with RuntimeChecks = true } tl positional
         | x :: tl -> go o tl (positional @ [ x ])
         | [] -> o, positional
-    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None; AllowHosts = []; HostHeaders = []; SealFns = []; SealRemove = []; SealAccept = false } args []
+    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None; BigIntegers = false; SkipProofs = false; AllowHosts = []; HostHeaders = []; SealFns = []; SealRemove = []; SealAccept = false } args []
 
 let private report (o: Options) (ds: Diagnostic list) =
     let ds = shown ds
@@ -183,7 +196,7 @@ let private checkCommand (file: string) (o: Options) =
             if errors.IsEmpty then 0 else 1) // an inconclusive completeness verdict is a warning only
 
 let private buildCommand (file: string) (o: Options) =
-    match Pipeline.targetOf o.Target o.Namespace o.AllRequires o.CSharpVersion with
+    match Pipeline.targetOf o.Target o.Namespace o.AllRequires o.CSharpVersion o.BigIntegers with
     | Result.Error why ->
         Console.Error.WriteLine("error: " + why)
         2
@@ -210,7 +223,9 @@ let private buildCommand (file: string) (o: Options) =
                         let name = if o.OutputFile.IsSome then m + ".g.cs" else Pipeline.outputOf target (m + ".quod")
                         File.WriteAllText(Path.Combine(writtenDir, name), text)
                     if not o.Json then
-                        Console.WriteLine("built " + written + " (" + Pipeline.summary result + ")")
+                        if o.SkipProofs then
+                            Console.WriteLine("built " + written + " WITHOUT PROOFS (--skip-proofs): nothing was proved this time")
+                        else Console.WriteLine("built " + written + " (" + Pipeline.summary result + ")")
                         if not unproved.IsEmpty then
                             Console.Error.WriteLine(
                                 "warning: not fully proved, contracts checked at run time in: " + String.Join(", ", unproved))
@@ -423,6 +438,9 @@ let main argv =
     let o, args = parseOptions (List.ofArray argv)
     match args with
     | [ "parse"; file ] -> parseCommand file o
+    | _ when o.SkipProofs && (match args with "build" :: _ -> false | _ -> true) ->
+        Console.Error.WriteLine("error: --skip-proofs is for build only: a check that proves nothing would say nothing")
+        2
     | [ "check"; file ] -> checkCommand file o
     | [ "build"; file ] -> buildCommand file o
     | [ "seal"; file ] -> sealCommand file o

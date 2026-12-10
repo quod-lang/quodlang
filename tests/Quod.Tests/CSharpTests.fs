@@ -81,13 +81,17 @@ let private buildAndRunWith = buildAndRunFull "7.3"
 
 let private buildAndRun = buildAndRunWith ""
 
-let private generatedAt (lang: int) (index: int) (src: string) (checks: Set<string>) (allRequires: bool) =
-    let options = { Namespace = "T" + string index; CheckAllRequires = allRequires; LangVersion = lang }
+let private generatedFull (big: bool) (lang: int) (index: int) (src: string) (checks: Set<string>) (allRequires: bool) =
+    let options = { Namespace = "T" + string index; CheckAllRequires = allRequires; LangVersion = lang; BigIntegers = big }
     match generate "p.quod" (typedOf src) checks options with
     | Ok code -> "P" + string index + ".g.cs", code
     | Result.Error why -> failwith why
 
+let private generatedAt = generatedFull false
+
 let private generated = generatedAt 703
+
+let private generatedBig = generatedFull true 1400
 
 /// The programs of the repository: inputs drawn as for Python, results compared with the evaluator.
 let private repoPrograms =
@@ -103,14 +107,14 @@ let private repoPrograms =
                + "fn slices(xs: seq<int>, k: nat) -> seq<int> requires k <= len(xs) { xs[k..] + xs[..k] }\n"
                + "fn build(n: nat) -> seq<int> { let mut r: seq<int> = []; let mut i = 0; while i < n invariant 0 <= i && i <= n decreases n - i { r = r + [i]; i = i + 1; } return r; }\n" ])
 
-let private differentialAt (langText: string) (lang: int) (framework: string) =
+let private differentialFull (big: bool) (langText: string) (lang: int) (framework: string) =
     let rnd = Random 20261104
     let sources = ResizeArray()
     let calls = ResizeArray()
     let expected = ResizeArray()
     for i, src in List.indexed repoPrograms.Value do
         let typed = typedOf src
-        sources.Add(generatedAt lang i src Set.empty false)
+        sources.Add(generatedFull big lang i src Set.empty false)
         let ev = Evaluator(typed.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList)
         for f in typed.Fns |> List.filter (fun f -> not f.IsLemma) do
             let mutable found, tries = 0, 0
@@ -133,6 +137,8 @@ let private differentialAt (langText: string) (lang: int) (framework: string) =
     for label, value in expected do
         Assert.Equal(value, got.[label])
 
+let private differentialAt = differentialFull false
+
 let private differentialOn = differentialAt "7.3" 703
 
 [<Fact>]
@@ -144,6 +150,10 @@ let ``they run the same in the style of C# 8`` () = differentialAt "8.0" 800 "ne
 
 [<Fact>]
 let ``they run the same in the style of the newest C#`` () = differentialAt "14.0" 1400 "net10.0"
+
+// 1.1: with --int big, the same results, Quod's int being a BigInteger
+[<Fact>]
+let ``they run the same with big integers`` () = differentialFull true "14.0" 1400 "net10.0"
 
 [<Fact>]
 let ``they do on .NET Framework 4.7.2 too, where it can be built`` () =
@@ -374,10 +384,11 @@ let ``what C# cannot hold yet is refused by Quod`` () =
     match generate "p.quod" (typedOf "fn f(m: map<int, seq<string>>) -> nat { len(m) }") Set.empty defaultOptions with
     | Result.Error why -> Assert.Contains("not generated for C#", why)
     | Ok _ -> failwith "generated"
+    // since 1.1 a struct may hold a map or a set (see the test of Reg)
     match generate "p.quod" (typedOf "struct Box { items: set<int> }
 fn f(b: Box) -> nat { len(b.items) }") Set.empty defaultOptions with
-    | Result.Error why -> Assert.Contains("holds a map or a set", why)
-    | Ok _ -> failwith "generated"
+    | Ok code -> Assert.Contains("public HashSet<long> Items { get { return new HashSet<long>(_f0); } }", code)
+    | Result.Error why -> failwith why
 
 [<Fact>]
 let ``sorted runs in C#, in the order of scalar values for strings`` () =
@@ -584,3 +595,61 @@ let ``a struct update builds a new value in C#, a computed one read once`` () =
         + "fn demo() -> int { let a = shift(origin(), 5); let b = origin() with { y: 2 }; a.x * 10 + b.y }\n"
     let got = buildAndRun "net10.0" [ generated 0 src Set.empty false ] [ "        Case(\"demo\", () => T0.P.Demo());" ]
     Assert.Equal("52", got.["demo"])
+
+// 1.1: Quod's int as a BigInteger (--int big): exact at any size, for a program whose values pass a long
+[<Fact>]
+let ``with big integers, an int is exact beyond a long`` () =
+    let src = "fn sq(x: int) -> int ensures result == x * x { x * x }
+fn big() -> int { 123456789012345678901234567890 }
+fn m(a: int, b: int) -> int requires b != 0 { a % b }
+fn d(a: int, b: int) -> int requires b != 0 { a / b }
+fn narrow(x: int) -> i64 requires -9223372036854775808 <= x && x <= 9223372036854775807 { to_i64(x) }
+fn total(xs: seq<int>) -> int { let mut s = 0; let mut i = 0; while i < len(xs) invariant 0 <= i && i <= len(xs) decreases len(xs) - i { s = s + xs[i]; i = i + 1; } return s; }"
+    let name, code = generatedBig 0 src Set.empty false
+    Assert.Contains("using System.Numerics;", code)
+    Assert.Contains("public static BigInteger Sq(BigInteger x)", code)
+    let got =
+        buildAndRunFull "14.0" "" "net10.0" [ name, code ]
+            [ "        Case(\"sq\", () => T0.P.Sq(10000000000L));"
+              "        Case(\"big\", () => T0.P.Big());"
+              "        Case(\"mod\", () => T0.P.M(-7L, 3L));"
+              "        Case(\"div\", () => T0.P.D(BigInteger.Parse(\"-100000000000000000000\"), 3L));"
+              "        Case(\"narrow\", () => T0.P.Narrow(-9223372036854775807L - 1L));"
+              "        Case(\"total\", () => T0.P.Total(new BigInteger[] { long.MaxValue, long.MaxValue, 2 }));" ]
+    Assert.Equal("100000000000000000000", got.["sq"])
+    Assert.Equal("123456789012345678901234567890", got.["big"])
+    Assert.Equal("2", got.["mod"])
+    Assert.Equal("-33333333333333333334", got.["div"])
+    Assert.Equal("-9223372036854775808", got.["narrow"])
+    Assert.Equal("18446744073709551616", got.["total"])
+
+// 1.1: a struct may hold a map or a set: compared by content, and copied as it comes in and goes out
+[<Fact>]
+let ``a struct holding a map and a set compares them by content and keeps its own copy`` () =
+    let src = "struct Reg { names: map<string, int>, tags: set<int> }
+fn make(m: map<string, int>, s: set<int>) -> Reg { Reg(m, s) }
+fn has(r: Reg, k: string) -> bool { k in r.names }
+fn tagged(r: Reg, x: int) -> bool { x in r.tags }
+fn names_of(r: Reg) -> map<string, int> { r.names }"
+    let got =
+        buildAndRun "net10.0" [ generated 0 src Set.empty false ]
+            [ "        var d = new Dictionary<string, long> { { \"a\", 1L } };"
+              "        var s = new HashSet<long> { 1L };"
+              "        var r1 = T0.P.Make(d, s);"
+              "        var r2 = T0.P.Make(new Dictionary<string, long> { { \"a\", 1L } }, new HashSet<long> { 1L });"
+              "        Case(\"equal\", () => r1.Equals(r2) && r1 == r2 && r1.GetHashCode() == r2.GetHashCode());"
+              "        Case(\"other\", () => r1.Equals(T0.P.Make(new Dictionary<string, long> { { \"a\", 2L } }, new HashSet<long> { 1L })));"
+              "        d[\"b\"] = 2L; s.Add(5L);"
+              "        Case(\"kept\", () => T0.P.Has(r1, \"b\") || T0.P.Tagged(r1, 5L));"
+              "        ((Dictionary<string, long>)r1.Names)[\"c\"] = 3L; r1.Tags.Add(6L);"
+              "        Case(\"read\", () => T0.P.Has(r1, \"c\") || T0.P.Tagged(r1, 6L));"
+              "        ((Dictionary<string, long>)T0.P.NamesOf(r1))[\"e\"] = 4L;"
+              "        Case(\"returned\", () => T0.P.Has(r1, \"e\"));"
+              "        var set1 = new HashSet<T0.P.Reg> { r1 };"
+              "        Case(\"in a set\", () => set1.Contains(r2));" ]
+    Assert.Equal("true", got.["equal"])
+    Assert.Equal("false", got.["other"])
+    Assert.Equal("false", got.["kept"])
+    Assert.Equal("false", got.["read"])
+    Assert.Equal("false", got.["returned"])
+    Assert.Equal("true", got.["in a set"])

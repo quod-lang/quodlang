@@ -1751,7 +1751,7 @@ struct Prelude {
   literals: map<string, string>,
 }
 
-fn prelude(data: map<string, typed.Data>, fns: seq<typed.TFn>) -> Prelude {
+fn prelude_all(data: map<string, typed.Data>, fns: seq<typed.TFn>) -> Prelude {
   prelude_of(data, fns, visit_fns(data, fns, 0, Seen([], [], [], [], [], [], [], [], [], [])))
 }
 
@@ -2328,7 +2328,7 @@ fn decreases_checks(v: V, st: St, obs: seq<Obligation>, fn_name: string, k: nat)
 // expression functions, the termination of the recursive ones (each taken as proved), and the
 // obligations of each function. `timeout`: the time limit of a check, in milliseconds.
 fn program_lines(data: map<string, typed.Data>, fns: seq<typed.TFn>, timeout: nat) -> V {
-  match prelude(data, fns) {
+  match prelude_all(data, fns) {
     Prelude(lines, literals) =>
       functions(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals),
       recursive_defs(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals),
@@ -3292,7 +3292,7 @@ struct Begun {
 }
 
 fn begin(data: map<string, typed.Data>, fns: seq<typed.TFn>) -> Begun {
-  match prelude(data, fns) {
+  match prelude_all(data, fns) {
     Prelude(lines, literals) =>
       Begun(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals),
             plain_defs(ctx_of(data, fns_by_name(fns, 0, map_of([])), literals), V(lines, 0, [], [], [], "", map_of([])), fns, 0)),

@@ -447,3 +447,64 @@ written in Quod, so `selfquod.py` refuses a program that uses them, as it does f
   contracts of a code generator say little about its text.
 - The measures were the work of the proofs: of the 295 new functions, 5 needed a precondition
   (`k < parts(e)`) or a depth spent in the right place, and 1 a time limit of 60 s; nothing else.
+
+## The compiler compiled to C# (December 2026)
+
+The compiler in Quod, built with its own C# generator, runs as a .NET program: the bootstrap of the
+second target.
+
+### What was done
+
+- **Maps and sets in classes.** The C# generator refused a struct or a sum that holds a map or a
+  set. It now keeps its own copy (`_quod_mfreeze` for a map, `new HashSet<>` for a set, in and
+  out), compares them by content and hashes them by their count. `csharp.quod` mirrors it (2,691
+  obligations).
+- **`--int big`.** Quod's `int` and `nat` are a checked `long` in C# by default (`--int 64`): an
+  overflow throws. With `--int big` they are a `BigInteger`, exact at any size, and the helpers
+  follow. The name is the target's choice, not C#'s: Python's integers are already exact, and a
+  Rust target will take the same option. In `csharp.quod`, `selfquod.py` and the MCP server.
+- **The host,** `selfhost/host/cs`: `Host.cs` (the command line, the z3 process and the report,
+  like `selfquod.py`) and `selfquod.csproj`. The compiler is generated into `gen/`, not committed:
+
+  ```
+  quod build quod.quod --target csharp --int big --namespace Quod.Self --skip-proofs -o host/cs/gen
+  cd host/cs && dotnet build -c Release
+  ```
+
+  It runs the compiler on a thread of 1 GB of stack, as `selfquod.py` raises Python's limit.
+- **`quod build --skip-proofs`.** Generates the code without proving it, for this use: modules
+  checked one by one, regenerated many times. The output says it was not proved, and nothing goes
+  in the proof cache. `check` refuses the option.
+
+### Results
+
+- **The same reports.** `selfquod check` in C# against `quod check` on the 41 programs of the
+  verifier's comparison: identical reports on 40 of 41 once the note on the proof
+  cache is left out; on the 41st, the F# compiler ran out of its 10 s on one obligation that the C#
+  one proved, and that `quod check --reverify` proves too: the solver's timing, not the compiler.
+- **Speed** on those 41 programs: the F# compiler 188 s, the C# one with `long` 203 s, with
+  `BigInteger` 486 s. With `long`, 11 programs stopped on an overflow inside the compiler: those
+  about `i64`, whose bounds of 2^63 take the compiler's own integers past a `long`. So the compiler needs
+  `--int big`, and a `long` with a fall-back to `BigInteger` on overflow would recover most of the
+  difference.
+- **The C# generator in Quod, built to Python,** against the F# one after these changes,
+  on 614 programs in eight modes (proved, checked, all requires, `--int big`; C# 7.3 and 14): the
+  same text for 4,862 files and the same 50 refusals.
+
+### What it showed
+
+- **Proving the whole compiler again costs a day.** The key of a module in the proof cache is its
+  text and the keys of the modules it imports: a change to `typecheck.quod`, low in the graph,
+  makes every module above it proved again, and one z3 session proves them one function after
+  the other, on one core of sixteen. A `build` of `quod.quod` after the changes of this section
+  ran more than seven hours and was stopped. Two other things made it worse: a `check` of a module
+  does not record that module in the cache (only the modules it imports), so checking the changed
+  modules first did not spare the build; and `--timeout 2` makes z3 stop on its resource limit,
+  reported as an internal error (defect 5 above). Hence `--skip-proofs` for regenerating, the full
+  proof kept for releases, and next: record the root module in the cache, and prove in parallel.
+- **The compiler's stack grows with the program.** Measured in C# (the pages of the stack a thread
+  touched stay committed, so the committed part is its peak): 100 KB for a 1 KB program, 2.1 MB for
+  `lexer.quod`, 3.2 MB for a program of 12 KB, about 250 bytes of stack per byte of source,
+  imports included. In a browser, WebAssembly runs on the engine's stack, which a page cannot
+  raise: about 1.3 MB of C# frames on Chromium's main thread and 2.7 MB in a worker. A playground
+  in the browser needs the recursions that follow the length of the input turned into loops first.

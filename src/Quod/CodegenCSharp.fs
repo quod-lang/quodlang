@@ -19,7 +19,9 @@ type Options =
       /// Check the quantified `requires` at the public boundary too (--check-requires all).
       CheckAllRequires: bool
       /// The C# language version the code is written in, as 100 * major + minor: 703 is C# 7.3, 1400 is C# 14.
-      LangVersion: int }
+      LangVersion: int
+      /// Quod's `int` and `nat` as a BigInteger, exact at any size (--int big), instead of a checked long.
+      BigIntegers: bool }
 
 /// The oldest version Quod writes: what .NET Framework 4.7.2 compiles.
 let oldestLangVersion = 703
@@ -27,7 +29,7 @@ let oldestLangVersion = 703
 /// The newest version the generator knows how to write for, and the default.
 let latestLangVersion = 1400
 
-let defaultOptions = { Namespace = "Quod.Generated"; CheckAllRequires = false; LangVersion = latestLangVersion }
+let defaultOptions = { Namespace = "Quod.Generated"; CheckAllRequires = false; LangVersion = latestLangVersion; BigIntegers = false }
 
 /// A C# version as the command line or a project says it: `7.3`, `9`, `12.0`, `latest`... as 100 * major + minor.
 /// `latest`, `default`, `latestmajor` and `preview` are the newest, and a number above it too: the code does not
@@ -103,6 +105,12 @@ let private implName (f: string) = "_quod_f_" + f
 /// its types: `Option<Pt>` lives in `Option`, and `Pt` in the file (review of 0.3).
 let private rootClass = new System.Threading.ThreadLocal<string>(fun () -> "")
 
+/// Is Quod's int a BigInteger in the file being generated (--int big)?
+let private bigIntegers = new System.Threading.ThreadLocal<bool>(fun () -> false)
+
+/// The C# type of Quod's int: a checked long, or a BigInteger.
+let private intCs () = if bigIntegers.Value then "BigInteger" else "long"
+
 /// The class of each imported module of the program being generated, for its types.
 let private moduleClass = new System.Threading.ThreadLocal<Map<string, string>>(fun () -> Map.empty)
 
@@ -143,7 +151,7 @@ let private keyCs (t: Ty) (cs: Ty -> string) = if t = TySeq TyChar then "string"
 let rec csType (t: Ty) =
     match t with
     // a long, computed in checked: what is proved, or an OverflowException, never a wrong value
-    | TyInt | TyNat | TyError -> "long"
+    | TyInt | TyNat | TyError -> intCs ()
     | TyBool -> "bool"
     // inside, a scalar value: C#'s char is a UTF-16 unit, and half an emoji is not a character
     | TyChar | TyI32 -> "int"
@@ -195,20 +203,44 @@ let rec private holdsList (t: Ty) =
     | TyTuple ts -> List.exists holdsList ts
     | _ -> false
 
+/// Does a value hold a map, which its copy goes through (not through a struct, which copies itself)?
+let rec private holdsMap (t: Ty) =
+    match t with
+    | TyMap _ -> true
+    | TySeq e -> holdsMap e
+    | TyTuple ts -> List.exists holdsMap ts
+    | _ -> false
+
+/// Does a value hold a map or a set, which a C# caller could change through a cast?
+let rec private holdsCollection (t: Ty) =
+    match t with
+    | TyMap _ | TySet _ -> true
+    | TySeq e -> holdsCollection e
+    | TyTuple ts -> List.exists holdsCollection ts
+    | _ -> false
+
 /// Does a value of this type keep a list inside a class, which outlives the call?
 let private dataHoldsList (t: Ty) =
     t |> holdsType (fun x -> match x with TyData d -> d.DataCases |> List.exists (fun c -> c.Fields |> List.exists (fun (_, ft) -> holdsList ft)) | _ -> false)
+
+/// Does a value of this type keep a map or a set inside a class?
+let private dataHoldsCollection (t: Ty) =
+    t |> holdsType (fun x -> match x with TyData d -> d.DataCases |> List.exists (fun c -> c.Fields |> List.exists (fun (_, ft) -> holdsCollection ft)) | _ -> false)
 
 /// A list of the caller's that a value will keep, copied: the caller's `list[0] = 9` must not change
 /// what was proved, and a class promises to be immutable. A string is converted already.
 let rec private frozen (t: Ty) (term: string) (depth: int) : string =
     match t with
     | TySeq TyChar -> term
-    | TySeq e when holdsList e ->
+    | TyMap(k, v) ->
+        let x = "_quod_c" + string depth
+        "_quod_mfreeze<" + keyCs k csType + ", " + keyCs v csType + ">(" + term + ", " + x + " => " + frozen v x (depth + 1) + ")"
+    | TySet e -> "new HashSet<" + keyCs e csType + ">(" + term + ")"
+    | TySeq e when holdsList e || holdsCollection e ->
         let x = "_quod_c" + string depth
         "_quod_copy_of(" + term + ", " + x + " => " + frozen e x (depth + 1) + ")"
     | TySeq _ -> "_quod_copy(" + term + ")"
-    | TyTuple ts when holdsList t ->
+    | TyTuple ts when holdsList t || holdsCollection t ->
         let x = "_quod_c" + string depth
         "_quod_with(" + term + ", " + x + " => (" + (ts |> List.mapi (fun k c -> frozen c (x + ".Item" + string (k + 1)) (depth + 1)) |> String.concat ", ") + "))"
     | _ -> term
@@ -217,10 +249,11 @@ let rec private frozen (t: Ty) (term: string) (depth: int) : string =
 let rec private exposed (t: Ty) (term: string) (depth: int) : string =
     match t with
     | TySeq TyChar -> "_quod_text(" + term + ")"
+    | TyMap _ | TySet _ -> frozen t term depth
     | TySeq e ->
         let x = "_quod_e" + string depth
         "new _QuodView<" + csType e + ", " + publicType e + ">(" + term + ", " + x + " => " + exposed e x (depth + 1) + ")"
-    | TyTuple ts when holdsList t ->
+    | TyTuple ts when holdsList t || holdsCollection t ->
         let x = "_quod_e" + string depth
         "_quod_with(" + term + ", " + x + " => (" + (ts |> List.mapi (fun k c -> exposed c (x + ".Item" + string (k + 1)) (depth + 1)) |> String.concat ", ") + "))"
     | _ -> term
@@ -234,6 +267,8 @@ let rec private hashOf (t: Ty) (term: string) (depth: int) : string =
     | TyTuple ts ->
         let x = "_quod_h" + string depth
         "_quod_with(" + term + ", " + x + " => " + (ts |> List.mapi (fun k c -> hashOf c (x + ".Item" + string (k + 1)) (depth + 1)) |> List.fold (fun acc h -> "(" + acc + " * 31 + " + h + ")") "17") + ")"
+    // equal maps and sets have the same count; their own GetHashCode is by reference
+    | TyMap _ | TySet _ -> term + ".Count"
     | _ -> term + ".GetHashCode()"
 
 /// A result of Quod's as the caller's.
@@ -432,6 +467,8 @@ let private helpers =
         }"
       "mcopy",
       "private static Dictionary<K, V> _quod_mcopy<K, V>(IReadOnlyDictionary<K, V> m) { var r = new Dictionary<K, V>(); foreach (var p in m) r[p.Key] = p.Value; return r; }"
+      "mfreeze",
+      "private static IReadOnlyDictionary<K, V> _quod_mfreeze<K, V>(IReadOnlyDictionary<K, V> m, Func<V, V> f) { var r = new Dictionary<K, V>(); foreach (var p in m) r[p.Key] = f(p.Value); return r; }"
       "sadd",
       "private static HashSet<T> _quod_sadd<T>(HashSet<T> s, T x) { var r = new HashSet<T>(s); r.Add(x); return r; }"
       "sremove",
@@ -482,6 +519,37 @@ let private helpers =
             return \"[\" + string.Join(\", \", parts) + \"]\";
         }" ]
 
+/// A helper on Quod's int, for a file where it is a BigInteger (--int big): the same code on BigIntegers.
+/// The ones on i32 and i64 do not change; `fit64` checks the range a long had given for free.
+let private bigHelper (name: string) (text: string) =
+    match name with
+    | "fit" ->
+        "private static int _quod_fit32(BigInteger v)
+        {
+            if (v < int.MinValue || v > int.MaxValue) throw new QuodContractException(\"the value \" + v + \" does not fit in i32 (not proved by quod: checked at run time)\");
+            return (int)v;
+        }
+
+        private static long _quod_fit64(BigInteger v)
+        {
+            if (v < long.MinValue || v > long.MaxValue) throw new QuodContractException(\"the value \" + v + \" does not fit in i64 (not proved by quod: checked at run time)\");
+            return (long)v;
+        }
+
+        private static BigInteger _quod_fit_nat(BigInteger v)
+        {
+            if (v < 0) throw new QuodContractException(\"the value \" + v + \" is not a nat (not proved by quod: checked at run time)\");
+            return v;
+        }
+
+        private static int _quod_fit_char(BigInteger v)
+        {
+            if (v < 0 || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) throw new QuodContractException(\"the value \" + v + \" is not a Unicode scalar value (not proved by quod: checked at run time)\");
+            return (int)v;
+        }"
+    | "slice" | "mod" | "div" | "all" | "any" -> text.Replace("long", "BigInteger")
+    | _ -> text
+
 type private Gen(checks: Set<string>) =
     let used = HashSet<string>() // helpers
     let eqs = Dictionary<Ty, string>()
@@ -500,7 +568,11 @@ type private Gen(checks: Set<string>) =
 
     /// An integer literal: a long. One beyond it is refused with a message of Quod, not of the C# compiler.
     member _.Constant(n: BigInteger) =
-        if n > BigInteger Int64.MaxValue || n < BigInteger Int64.MinValue then
+        if bigIntegers.Value && (n > BigInteger Int64.MaxValue || n < BigInteger Int64.MinValue) then
+            "BigInteger.Parse(\"" + n.ToString() + "\")"
+        elif bigIntegers.Value && n.Sign < 0 then "((BigInteger)(" + n.ToString() + "L))"
+        elif bigIntegers.Value then "((BigInteger)" + n.ToString() + "L)"
+        elif n > BigInteger Int64.MaxValue || n < BigInteger Int64.MinValue then
             raise (Refused("the literal " + n.ToString() + " does not fit a long, which is what Quod's int is in C#: use a smaller one, or build for Python"))
         elif n = BigInteger Int64.MinValue then "long.MinValue"
         elif n.Sign < 0 then "(" + n.ToString() + "L)"
@@ -976,7 +1048,7 @@ let rec private narrowType (narrow: string) (t: Ty) =
 /// the lambdas apart.
 let rec private widen (narrow: string) (t: Ty) (term: string) (depth: int) : string =
     match t with
-    | TyInt | TyNat | TyError -> "(long)" + term
+    | TyInt | TyNat | TyError -> "(" + intCs () + ")" + term
     | TyBool | TyChar | TyI32 | TyI64 | TyData _ | TyMap _ | TySet _ -> term
     | TySeq e ->
         let x = "_quod_x" + string depth
@@ -1042,6 +1114,7 @@ and generateIn (sourceFile: string) (prog: TProgram) (whole: TProgram) (checks: 
     with Refused why -> Result.Error("not built: " + why)
 
 and private generateInner (sourceFile: string) (prog: TProgram) (whole: TProgram) (checks: Set<string>) (options: Options) : Result<string, string> =
+    bigIntegers.Value <- options.BigIntegers
     let fns = prog.Fns |> List.filter (fun f -> not f.IsLemma)
     // a function `level` and a type `Level` are natural in Quod, and C# cannot hold both in a class
     let methodIn (types: DataDecl list) (name: string) =
@@ -1143,18 +1216,20 @@ and private generateInner (sourceFile: string) (prog: TProgram) (whole: TProgram
                     sb.Append(body).Append("if (!").Append(g.Expr(r, TyBool)).Append(") throw new ArgumentException(")
                       .Append(literal (f.Name + ": requires " + text r)).Append(");\n") |> ignore
                 sb.Append("#endif\n") |> ignore
-            // a class in the result may keep a list given here, and outlive this call
-            let keeps = dataHoldsList f.Ret
-            if keeps && f.Params |> List.exists (fun p -> holdsList p.Ty) then
+            // a class in the result may keep a list, a map or a set given here, and outlive this call
+            let keeps = dataHoldsList f.Ret || dataHoldsCollection f.Ret
+            if keeps && f.Params |> List.exists (fun p -> holdsList p.Ty || holdsCollection p.Ty) then
                 g.Help "copy" |> ignore
                 g.Help "with" |> ignore
+            if keeps && f.Params |> List.exists (fun p -> holdsMap p.Ty) then g.Help "mfreeze" |> ignore
             let impl = implName f.Name + "(" + (f.Params |> List.map (fun p -> if keeps then frozen p.Ty (csName p.Name) 0 else csName p.Name) |> String.concat ", ") + ")"
-            // a list read from a class may be the one it holds
-            let guarded = not prog.Types.IsEmpty && holdsList f.Ret && not text'
+            // a list, a map or a set read from a class may be the one it holds
+            let guarded = not prog.Types.IsEmpty && (holdsList f.Ret || holdsCollection f.Ret) && not text'
             if guarded then
                 g.Help "view" |> ignore
                 g.Help "text" |> ignore
                 g.Help "with" |> ignore
+            if guarded && holdsMap f.Ret then g.Help "mfreeze" |> ignore
             sb.Append(body).Append("return ").Append(if guarded then exposed f.Ret impl 0 else impl).Append(";\n")
               .Append(indent).Append("}\n\n") |> ignore
             // a real caller may have a List<int>, not an IReadOnlyList<long>: the same method for
@@ -1194,15 +1269,7 @@ and private generateInner (sourceFile: string) (prog: TProgram) (whole: TProgram
         let dataText = StringBuilder()
         // from C# 8, `object?`: the argument of Equals may be null, and a caller's compiler is told so
         let nullable = options.LangVersion >= 800
-        let rec holdsCollection (t: Ty) =
-            match t with
-            | TyMap _ | TySet _ -> true
-            | TySeq e -> holdsCollection e
-            | TyTuple ts -> List.exists holdsCollection ts
-            | _ -> false
         for d in prog.Types do
-            if d.DataCases |> List.exists (fun c -> c.Fields |> List.exists (fun (_, t) -> holdsCollection t)) then
-                raise (Refused("'" + dataShort d.DataName + "' holds a map or a set, which is not generated for C# yet: a class would compare them by reference"))
             let inner = if d.IsStruct then indent else indent + "    "
             let dataName = dataShort d.DataName
             if not d.IsStruct then
@@ -1229,9 +1296,12 @@ and private generateInner (sourceFile: string) (prog: TProgram) (whole: TProgram
                 // what the caller sees
                 let publicParams = fields |> List.map (fun (_, (f, t)) -> publicType t + " " + param' f)
                 let converted = fields |> List.map (fun (_, (f, t)) -> frozen t (fromCaller t (param' f) 0) 0)
-                if fields |> List.exists (fun (_, (_, t)) -> holdsList t) then
+                if fields |> List.exists (fun (_, (_, t)) -> holdsList t || holdsCollection t) then
                     g.Help "copy" |> ignore
                     g.Help "with" |> ignore
+                // a map or a set is copied as it comes in and as it goes out: a caller could change it through a cast
+                if fields |> List.exists (fun (_, (_, t)) -> holdsMap t) then
+                    g.Help "mfreeze" |> ignore
                 if fields |> List.exists (fun (_, (_, t)) -> hasChar t) then
                     g.Help "text" |> ignore
                     g.Help "with" |> ignore
@@ -1287,7 +1357,7 @@ and private generateInner (sourceFile: string) (prog: TProgram) (whole: TProgram
         let helperText =
             helpers
             |> List.filter (fun (name, _) -> g.Used.Contains name)
-            |> List.map snd
+            |> List.map (fun (name, text) -> if options.BigIntegers then bigHelper name text else text)
         let lemmas = prog.Fns |> List.filter (fun f -> f.IsLemma) |> List.map (fun f -> f.Name)
         let out = StringBuilder()
         out.Append("// <auto-generated>Generated by quod ").Append(Quod.Diagnostics.quodVersion).Append(" from ")
@@ -1297,7 +1367,7 @@ and private generateInner (sourceFile: string) (prog: TProgram) (whole: TProgram
         if not lemmas.IsEmpty then
             out.Append("// Lemmas are proofs, not code, and are not generated: ").Append(String.Join(", ", lemmas)).Append("\n") |> ignore
         out.Append("#pragma warning disable\n")
-           .Append("using System;\nusing System.Collections.Generic;\nusing System.Runtime.CompilerServices;\n\n")
+           .Append("using System;\nusing System.Collections.Generic;\n").Append(if options.BigIntegers then "using System.Numerics;\n" else "").Append("using System.Runtime.CompilerServices;\n\n")
            .Append("namespace ").Append(options.Namespace).Append("\n{\n")
            .Append("    public static class ").Append(classNameOf sourceFile publicNames (prog.Types |> List.map (fun d -> dataShort d.DataName))).Append("\n    {\n") |> ignore
         if not checks.IsEmpty then

@@ -339,7 +339,7 @@ let private check (base': Pipeline.Settings) (args: JsonElement) : ToolResult =
 
 let private build (base': Pipeline.Settings) (args: JsonElement) : ToolResult =
     let target =
-        match Pipeline.targetOf (defaultArg (str args "target") "python") (str args "namespace") (str args "check_requires" = Some "all") (str args "csharp_version") with
+        match Pipeline.targetOf (defaultArg (str args "target") "python") (str args "namespace") (str args "check_requires" = Some "all") (str args "csharp_version") (str args "int" = Some "big") with
         | Ok t -> t
         | Result.Error why -> failTool why
     let file, src = program args
@@ -498,7 +498,8 @@ let private tools =
       + ",\"target\": {\"type\": \"string\", \"enum\": [\"python\", \"csharp\"]}, \"runtime_checks\": {\"type\": \"boolean\"}, "
       + "\"namespace\": {\"type\": \"string\", \"description\": \"C#: the namespace of the class\"}, "
       + "\"check_requires\": {\"type\": \"string\", \"enum\": [\"all\"], \"description\": \"Also check the quantified requires when a public function is called\"},"
-      + "\"csharp_version\": {\"type\": \"string\", \"description\": \"The C# the generated code is written in (target csharp): 7.3 for .NET Framework 4.7.2, or 8 to 14; latest by default\"}}}"
+      + "\"csharp_version\": {\"type\": \"string\", \"description\": \"The C# the generated code is written in (target csharp): 7.3 for .NET Framework 4.7.2, or 8 to 14; latest by default\"}, "
+      + "\"int\": {\"type\": \"string\", \"enum\": [\"64\", \"big\"], \"description\": \"Quod's int in the generated code (target csharp): 64, a checked 64-bit integer whose overflow throws (default), or big, exact at any size (BigInteger)\"}}}"
       "quod_run",
       "Run one function of a Quod program on given arguments, checking every assertion, invariant, bound and contract on the way, without the solver. "
       + "Integers are JSON numbers (or strings for big ones), sequences and tuples are arrays. Returns the result, or the obligation that fails, with its text (and the value returned, for a postcondition).",

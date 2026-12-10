@@ -2,7 +2,7 @@
 
     python selfhost/host/selfquod.py check FILE [--json] [--timeout S] [--z3 PATH] [--require-contracts]
     python selfhost/host/selfquod.py build FILE [-o DIR] [--timeout S] [--z3 PATH]
-        [--target python|csharp] [--namespace NAME] [--csharp-version V] [--check-requires all]
+        [--target python|csharp] [--namespace NAME] [--csharp-version V] [--check-requires all] [--int big]
 
 The parser, the module loader, the type checker, the verifier and the Python and C# generators are the
 Quod modules of selfhost/, built to Python in selfhost/host/py by
@@ -527,7 +527,7 @@ def main(argv):
             if kind(parsed).endswith('_Err'):
                 sys.stderr.write('error: ' + fields(parsed)[0] + '\n'); return 2
             lang = fields(parsed)[0]
-        cs_options = csharp.Options(opt('--namespace', 'Quod.Generated'), opt('--check-requires') == 'all', lang)
+        cs_options = csharp.Options(opt('--namespace', 'Quod.Generated'), opt('--check-requires') == 'all', lang, opt('--int') == 'big')
     timeout = int(opt('--timeout', '10')) * 1000
     global Z3, LOG
     Z3 = find_z3(opt('--z3'))

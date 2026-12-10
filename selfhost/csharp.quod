@@ -170,6 +170,18 @@ fn data_short(name: string) -> string {
 struct Names {
   root: string,
   mods: map<string, string>,
+  // Quod's int as a BigInteger (--csharp-int big), not a checked long
+  big: bool,
+}
+
+// The C# type of Quod's int: a checked long, or a BigInteger.
+fn int_cs(cx: Names) -> string {
+  if cx.big { "BigInteger" } else { "long" }
+}
+
+// A key or a value as a collection holds it: a string is a C# string.
+fn held_cs(cx: Names, t: typed.Ty) -> string {
+  if is_string(t) { "string" } else { cs_type(cx, t) }
 }
 
 fn module_class(cx: Names, m: string) -> string {
@@ -192,9 +204,9 @@ fn cs_type(cx: Names, t: typed.Ty) -> string
 {
   match t {
     // a long, computed in checked: what is proved, or an OverflowException, never a wrong value
-    TInt => "long",
-    TNat => "long",
-    TError => "long",
+    TInt => int_cs(cx),
+    TNat => int_cs(cx),
+    TError => int_cs(cx),
     TBool => "bool",
     // inside, a scalar value: C#'s char is a UTF-16 unit, and half an emoji is not a character
     TChar => "int",
@@ -383,28 +395,31 @@ fn any_list(t: typed.Ty, k: nat) -> bool
 
 // A list of the caller's that a value will keep, copied: the caller's `list[0] = 9` must not change
 // what was proved, and a class promises to be immutable. A string is converted already.
-fn frozen(t: typed.Ty, term: string, depth: nat) -> string
+fn frozen(cx: Names, t: typed.Ty, term: string, depth: nat) -> string
   decreases t
 {
   match t {
+    TMap(k, v) => "_quod_mfreeze<" + held_cs(cx, k) + ", " + held_cs(cx, v) + ">(" + term + ", _quod_c" + codegen.num(depth) + " => "
+                  + frozen(cx, v, "_quod_c" + codegen.num(depth), depth + 1) + ")",
+    TSet(e) => "new HashSet<" + held_cs(cx, e) + ">(" + term + ")",
     TSeq(e) => if e == typed.TChar { term }
-               else if holds_list(e) {
-                 "_quod_copy_of(" + term + ", _quod_c" + codegen.num(depth) + " => " + frozen(e, "_quod_c" + codegen.num(depth), depth + 1) + ")"
+               else if holds_list(e) || holds_collection(e) {
+                 "_quod_copy_of(" + term + ", _quod_c" + codegen.num(depth) + " => " + frozen(cx, e, "_quod_c" + codegen.num(depth), depth + 1) + ")"
                }
                else { "_quod_copy(" + term + ")" },
-    TTuple(_) => if holds_list(t) {
-                   "_quod_with(" + term + ", _quod_c" + codegen.num(depth) + " => (" + frozens(t, "_quod_c" + codegen.num(depth), depth, 0) + "))"
+    TTuple(_) => if holds_list(t) || holds_collection(t) {
+                   "_quod_with(" + term + ", _quod_c" + codegen.num(depth) + " => (" + frozens(cx, t, "_quod_c" + codegen.num(depth), depth, 0) + "))"
                  }
                  else { term },
     _ => term,
   }
 }
 
-fn frozens(t: typed.Ty, x: string, depth: nat, k: nat) -> string
+fn frozens(cx: Names, t: typed.Ty, x: string, depth: nat, k: nat) -> string
   decreases t, codegen.arity(t) - k
 {
   match t {
-    TTuple(ts) => if k >= len(ts) { "" } else { codegen.comma(k) + frozen(ts[k], item(x, k), depth + 1) + frozens(t, x, depth, k + 1) },
+    TTuple(ts) => if k >= len(ts) { "" } else { codegen.comma(k) + frozen(cx, ts[k], item(x, k), depth + 1) + frozens(cx, t, x, depth, k + 1) },
     _ => "",
   }
 }
@@ -414,12 +429,14 @@ fn exposed(cx: Names, t: typed.Ty, term: string, depth: nat) -> string
   decreases t
 {
   match t {
+    TMap(_, _) => frozen(cx, t, term, depth),
+    TSet(_) => frozen(cx, t, term, depth),
     TSeq(e) => if e == typed.TChar { "_quod_text(" + term + ")" }
                else {
                  "new _QuodView<" + cs_type(cx, e) + ", " + public_type(cx, e) + ">(" + term + ", _quod_e" + codegen.num(depth)
                  + " => " + exposed(cx, e, "_quod_e" + codegen.num(depth), depth + 1) + ")"
                },
-    TTuple(_) => if holds_list(t) {
+    TTuple(_) => if holds_list(t) || holds_collection(t) {
                    "_quod_with(" + term + ", _quod_e" + codegen.num(depth) + " => (" + exposeds(cx, t, "_quod_e" + codegen.num(depth), depth, 0) + "))"
                  }
                  else { term },
@@ -443,6 +460,9 @@ fn hash_of(t: typed.Ty, term: string, depth: nat) -> string
   match t {
     TSeq(e) => "_quod_hash(" + term + ", _quod_h" + codegen.num(depth) + " => " + hash_of(e, "_quod_h" + codegen.num(depth), depth + 1) + ")",
     TTuple(_) => "_quod_with(" + term + ", _quod_h" + codegen.num(depth) + " => " + hash_fold(t, "_quod_h" + codegen.num(depth), depth, 0, "17") + ")",
+    // equal maps and sets have the same count; their own GetHashCode is by reference
+    TMap(_, _) => term + ".Count",
+    TSet(_) => term + ".Count",
     _ => term + ".GetHashCode()",
   }
 }
@@ -990,8 +1010,11 @@ fn literal_text(xs: seq<typed.TExpr>, k: nat) -> string
 }
 
 // An integer literal: a long. One beyond it is refused with a message of Quod, not of the C# compiler.
-fn constant(g: G, n: int) -> R {
-  if n > 9223372036854775807 || n < -9223372036854775808 {
+fn constant(big: bool, g: G, n: int) -> R {
+  if big && (n > 9223372036854775807 || n < -9223372036854775808) { R("BigInteger.Parse(\"" + codegen.num(n) + "\")", g) }
+  else if big && n < 0 { R("((BigInteger)(" + codegen.num(n) + "L))", g) }
+  else if big { R("((BigInteger)" + codegen.num(n) + "L)", g) }
+  else if n > 9223372036854775807 || n < -9223372036854775808 {
     R(codegen.num(n) + "L", refuse(g, "the literal " + codegen.num(n) + " does not fit a long, which is what Quod's int is in C#: use a smaller one, or build for Python"))
   }
   else if n == -9223372036854775808 { R("long.MinValue", g) }
@@ -1012,7 +1035,7 @@ fn ex_ty(cx: Cx, g: G, e: typed.TExpr, ty: typed.Ty) -> R
   match e.kind {
     KInt(n) => if e.ty == typed.TChar || e.ty == typed.TI32 { R(codegen.num(n), g) }
                else if e.ty == typed.TI64 { R(codegen.num(n) + "L", g) }
-               else { constant(g, n) },
+               else { constant(cx.names.big, g, n) },
     KBool(b) => R(if b { "true" } else { "false" }, g),
     KVar(n) => R(name_of(g, n), g),
     KResult => R("_quod_result", g),
@@ -1882,10 +1905,12 @@ struct Options {
   namespace: string,
   all_requires: bool,
   lang: nat,
+  // --csharp-int big
+  big: bool,
 }
 
 fn default_options() -> Options {
-  Options("Quod.Generated", false, latest_lang_version())
+  Options("Quod.Generated", false, latest_lang_version(), false)
 }
 
 fn indent0() -> string {
@@ -2012,7 +2037,7 @@ fn module_types(ts: seq<typed.Data>, m: string, k: nat) -> seq<string>
 fn root_names(file: string, whole: typed.TProgram) -> Names {
   Names(class_name_of(file, public_methods(codegen.module_view(whole, "").types, not_lemmas(codegen.module_view(whole, "").fns, 0), 0),
                       type_shorts(codegen.module_view(whole, "").types, 0)),
-        module_classes(whole))
+        module_classes(whole), false)
 }
 
 // --- the types a caller sees --------------------------------------------------------------------
@@ -2076,9 +2101,9 @@ fn widen(cx: Names, t: typed.Ty, term: string, depth: nat) -> string
   decreases t, 1
 {
   match t {
-    TInt => "(long)" + term,
-    TNat => "(long)" + term,
-    TError => "(long)" + term,
+    TInt => "(" + int_cs(cx) + ")" + term,
+    TNat => "(" + int_cs(cx) + ")" + term,
+    TError => "(" + int_cs(cx) + ")" + term,
     TSeq(e) => "new _QuodView<" + narrow_type(cx, e) + ", " + cs_type(cx, e) + ">(" + term + ", _quod_x" + codegen.num(depth) + " => " + widen(cx, e, "_quod_x" + codegen.num(depth), depth + 1) + ")",
     TTuple(_) => "(" + widens(cx, t, term, depth, 0) + ")",
     _ => term,
@@ -2092,47 +2117,46 @@ fn widens(cx: Names, t: typed.Ty, term: string, depth: nat, k: nat) -> string
 }
 
 // Does a type hold, anywhere in it, a data type that keeps a list? A data type is walked once.
-fn keeps_list(d: map<string, typed.Data>, t: typed.Ty, depth: nat, seen: set<string>) -> bool
+fn keeps_list(d: map<string, typed.Data>, t: typed.Ty, which: nat, depth: nat, seen: set<string>) -> bool
   decreases depth, t, 1
 {
   match t {
-    TSeq(e) => keeps_list(d, e, depth, seen),
-    TSet(e) => keeps_list(d, e, depth, seen),
-    TMap(k, v) => keeps_list(d, k, depth, seen) || keeps_list(d, v, depth, seen),
-    TTuple(_) => keeps_parts(d, t, depth, seen, 0),
+    TSeq(e) => keeps_list(d, e, which, depth, seen),
+    TSet(e) => keeps_list(d, e, which, depth, seen),
+    TMap(k, v) => keeps_list(d, k, which, depth, seen) || keeps_list(d, v, which, depth, seen),
+    TTuple(_) => keeps_parts(d, t, which, depth, seen, 0),
     TData(n) => if n in seen || depth == 0 || !(n in d) { false }
-                else { fields_list(d[n].cases, 0) || keeps_fields(d, t, codegen.case_tys(d[n].cases, 0), 0, depth, add(seen, n)) },
+                else { fields_list(d[n].cases, which, 0) || keeps_fields(d, t, codegen.case_tys(d[n].cases, 0), which, 0, depth, add(seen, n)) },
     _ => false,
   }
 }
 
-fn keeps_parts(d: map<string, typed.Data>, t: typed.Ty, depth: nat, seen: set<string>, k: nat) -> bool
+fn keeps_parts(d: map<string, typed.Data>, t: typed.Ty, which: nat, depth: nat, seen: set<string>, k: nat) -> bool
   decreases depth, t, 0, codegen.arity(t) - k
 {
-  match t { TTuple(ts) => k < len(ts) && (keeps_list(d, ts[k], depth, seen) || keeps_parts(d, t, depth, seen, k + 1)), _ => false }
+  match t { TTuple(ts) => k < len(ts) && (keeps_list(d, ts[k], which, depth, seen) || keeps_parts(d, t, which, depth, seen, k + 1)), _ => false }
 }
 
-fn keeps_fields(d: map<string, typed.Data>, t: typed.Ty, fs: seq<typed.Ty>, k: nat, depth: nat, seen: set<string>) -> bool
+fn keeps_fields(d: map<string, typed.Data>, t: typed.Ty, fs: seq<typed.Ty>, which: nat, k: nat, depth: nat, seen: set<string>) -> bool
   requires 0 < depth
   decreases depth, t, 0, len(fs) - k
 {
-  k < len(fs) && (keeps_list(d, fs[k], depth - 1, seen) || keeps_fields(d, t, fs, k + 1, depth, seen))
+  k < len(fs) && (keeps_list(d, fs[k], which, depth - 1, seen) || keeps_fields(d, t, fs, which, k + 1, depth, seen))
 }
 
-fn fields_list(cs: seq<typed.DCase>, k: nat) -> bool
+fn fields_list(cs: seq<typed.DCase>, which: nat, k: nat) -> bool
   decreases len(cs) - k
 {
-  k < len(cs) && (any_field_list(cs[k].fields, 0) || fields_list(cs, k + 1))
-}
-
-fn any_field_list(fs: seq<typed.DField>, k: nat) -> bool
-  decreases len(fs) - k
-{
-  k < len(fs) && (holds_list(fs[k].ty) || any_field_list(fs, k + 1))
+  k < len(cs) && (fields_any(cs[k].fields, which, 0) || fields_list(cs, which, k + 1))
 }
 
 fn data_holds_list(d: map<string, typed.Data>, t: typed.Ty) -> bool {
-  keeps_list(d, t, len(keys(d)) + 1, set_of([]))
+  keeps_list(d, t, 2, len(keys(d)) + 1, set_of([]))
+}
+
+// A class in the result may keep a list, a map or a set given to the function, and outlive the call.
+fn keeps(cx: Cx, f: typed.TFn) -> bool {
+  data_holds_list(cx.data, f.ret) || keeps_list(cx.data, f.ret, 4, len(keys(cx.data)) + 1, set_of([]))
 }
 
 // --- the methods of a function -----------------------------------------------------------------
@@ -2143,9 +2167,11 @@ fn any_param(ps: seq<typed.TParam>, k: nat, which: nat) -> bool
   k < len(ps) && (param_is(ps[k].ty, which) || any_param(ps, k + 1, which))
 }
 
-// 0: holds a char; 1: viewed (a char under a list); 2: holds a list; 3: a list of integers.
+// 0: holds a char; 1: viewed (a char under a list); 2: holds a list; 3: a list of integers;
+// 4: holds a map or a set; 5: holds a map.
 fn param_is(t: typed.Ty, which: nat) -> bool {
-  if which == 0 { has_char(t) } else if which == 1 { viewed(t) } else if which == 2 { holds_list(t) } else { has_integer_list(t) }
+  if which == 0 { has_char(t) } else if which == 1 { viewed(t) } else if which == 2 { holds_list(t) }
+  else if which == 3 { has_integer_list(t) } else if which == 4 { holds_collection(t) } else { holds_map(t) }
 }
 
 fn viewed(t: typed.Ty) -> bool
@@ -2186,7 +2212,7 @@ fn arg_list(cx: Names, ps: seq<typed.TParam>, k: nat, how: nat) -> string
   if k >= len(ps) { "" }
   else {
     codegen.comma(k) + (if how == 0 { cs_name(ps[k].name) } else if how == 1 { from_caller(cx, ps[k].ty, cs_name(ps[k].name), 0) }
-                        else if how == 2 { frozen(ps[k].ty, cs_name(ps[k].name), 0) } else { widen(cx, ps[k].ty, cs_name(ps[k].name), 0) })
+                        else if how == 2 { frozen(cx, ps[k].ty, cs_name(ps[k].name), 0) } else { widen(cx, ps[k].ty, cs_name(ps[k].name), 0) })
     + arg_list(cx, ps, k + 1, how)
   }
 }
@@ -2326,11 +2352,13 @@ fn bind_params(g: G, ps: seq<typed.TParam>, k: nat) -> G
 
 // The helpers the public method uses, besides those of its checks.
 fn public_helps(cx: Cx, g: G, f: typed.TFn, has_types: bool) -> G {
-  help_if(help_if(help_if(help_if(help_if(help_if(help_if(help_if(help_if(g,
+  help_if(help_if(help_if(help_if(help_if(help_if(help_if(help_if(help_if(help_if(g,
     "text", is_text_fn(f)), "with", is_text_fn(f)), "view", is_text_fn(f) && (viewed(f.ret) || any_param(f.params, 0, 1))),
-    "copy", data_holds_list(cx.data, f.ret) && any_param(f.params, 0, 2)), "with", data_holds_list(cx.data, f.ret) && any_param(f.params, 0, 2)),
+    "copy", keeps(cx, f) && (any_param(f.params, 0, 2) || any_param(f.params, 0, 4))),
+    "with", keeps(cx, f) && (any_param(f.params, 0, 2) || any_param(f.params, 0, 4))),
     "view", guarded(cx, f, has_types)), "text", guarded(cx, f, has_types)), "with", guarded(cx, f, has_types)),
-    "view", !is_text_fn(f) && any_param(f.params, 0, 3))
+    "view", !is_text_fn(f) && any_param(f.params, 0, 3)),
+    "mfreeze", (keeps(cx, f) && any_param(f.params, 0, 5)) || (guarded(cx, f, has_types) && holds_map(f.ret)))
 }
 
 fn help_if(g: G, name: string, c: bool) -> G {
@@ -2338,7 +2366,7 @@ fn help_if(g: G, name: string, c: bool) -> G {
 }
 
 fn guarded(cx: Cx, f: typed.TFn, has_types: bool) -> bool {
-  has_types && holds_list(f.ret) && !is_text_fn(f)
+  has_types && (holds_list(f.ret) || holds_collection(f.ret)) && !is_text_fn(f)
 }
 
 // The public method (or, when strings cross, the internal one that takes Quod's values): it checks
@@ -2376,7 +2404,7 @@ fn any_nat_list(ps: seq<typed.TParam>, k: nat) -> bool
 }
 
 fn impl_call(cx: Cx, f: typed.TFn) -> string {
-  impl_name(f.name) + "(" + arg_list(cx.names, f.params, 0, if data_holds_list(cx.data, f.ret) { 2 } else { 0 }) + ")"
+  impl_name(f.name) + "(" + arg_list(cx.names, f.params, 0, if keeps(cx, f) { 2 } else { 0 }) + ")"
 }
 
 // A real caller may have a List<int>, not an IReadOnlyList<long>: the same method for its integers.
@@ -2457,6 +2485,24 @@ fn any_collection(t: typed.Ty, k: nat) -> bool
   match t { TTuple(ts) => k < len(ts) && (holds_collection(ts[k]) || any_collection(t, k + 1)), _ => false }
 }
 
+// Does a value hold a map, which its copy goes through (not through a struct, which copies itself)?
+fn holds_map(t: typed.Ty) -> bool
+  decreases t, 1
+{
+  match t {
+    TMap(_, _) => true,
+    TSeq(e) => holds_map(e),
+    TTuple(_) => any_map(t, 0),
+    _ => false,
+  }
+}
+
+fn any_map(t: typed.Ty, k: nat) -> bool
+  decreases t, 0, codegen.arity(t) - k
+{
+  match t { TTuple(ts) => k < len(ts) && (holds_map(ts[k]) || any_map(t, k + 1)), _ => false }
+}
+
 fn cases_collection(cs: seq<typed.DCase>, k: nat) -> bool
   decreases len(cs) - k
 {
@@ -2516,7 +2562,7 @@ fn public_params(cx: Names, fs: seq<typed.DField>, k: nat) -> seq<string>
 fn converted(cx: Names, fs: seq<typed.DField>, k: nat) -> seq<string>
   decreases len(fs) - k
 {
-  if k >= len(fs) { [] } else { [frozen(fs[k].ty, from_caller(cx, fs[k].ty, param_name(fs[k].name), 0), 0)] + converted(cx, fs, k + 1) }
+  if k >= len(fs) { [] } else { [frozen(cx, fs[k].ty, from_caller(cx, fs[k].ty, param_name(fs[k].name), 0), 0)] + converted(cx, fs, k + 1) }
 }
 
 fn field_checks(cx: Cx, name: string, fs: seq<typed.DField>, i3: string, k: nat) -> string
@@ -2569,8 +2615,10 @@ fn hashed(fs: seq<typed.DField>, k: nat, acc: string) -> string
 }
 
 fn case_helps(g: G, fs: seq<typed.DField>) -> G {
-  help_if(help_if(help_if(help_if(help_if(help_if(help_if(help_if(g,
-    "copy", fields_any(fs, 2, 0)), "with", fields_any(fs, 2, 0)),
+  help_if(help_if(help_if(help_if(help_if(help_if(help_if(help_if(help_if(g,
+    "copy", fields_any(fs, 2, 0) || fields_any(fs, 4, 0)), "with", fields_any(fs, 2, 0) || fields_any(fs, 4, 0)),
+    // a map or a set is copied as it comes in and as it goes out: a caller could change it through a cast
+    "mfreeze", fields_any(fs, 5, 0)),
     "text", fields_any(fs, 0, 0)), "with", fields_any(fs, 0, 0)), "view", fields_any(fs, 0, 0)),
     "view", fields_any(fs, 2, 0)), "text", fields_any(fs, 2, 0)), "hash", fields_any(fs, 2, 0))
 }
@@ -2657,7 +2705,7 @@ fn match_cases(cs: seq<typed.DCase>, inner: string, k: nat) -> string
 // An enum: an abstract class, its cases nested in it, and `Match`, which makes a C# caller say what
 // to do in every case.
 fn data_text(cx: Cx, o: Options, g: G, d: typed.Data) -> R {
-  data_end(cx, o, d, cases_text(cx, o, if cases_collection(d.cases, 0) { refuse(g, "'" + data_short(d.name) + "' holds a map or a set, which is not generated for C# yet: a class would compare them by reference") } else { g },
+  data_end(cx, o, d, cases_text(cx, o, g,
                                 d, if d.is_struct { indent0() } else { indent0() + "    " }, 0, ""))
 }
 
@@ -2693,12 +2741,20 @@ fn datas_next(cx: Cx, o: Options, ds: seq<typed.Data>, k: nat, acc: string, r: R
 
 // --- the whole file ------------------------------------------------------------------------------
 
-fn used_helpers(g: G, k: nat) -> seq<string>
+// A helper on Quod's int, for a file where it is a BigInteger (--csharp-int big): the same code on
+// BigIntegers. The ones on i32 and i64 do not change; `fit64` checks the range a long had given for free.
+fn big_helper(name: string, text: string) -> string {
+  if name == "fit" { big_fit_text() }
+  else if name == "slice" || name == "mod" || name == "div" || name == "all" || name == "any" { replace_all(text, "long", "BigInteger") }
+  else { text }
+}
+
+fn used_helpers(g: G, big: bool, k: nat) -> seq<string>
   decreases helper_count() - k
 {
   if k >= helper_count() { [] }
-  else if helper_name(k) in g.used { [helper_text(k)] + used_helpers(g, k + 1) }
-  else { used_helpers(g, k + 1) }
+  else if helper_name(k) in g.used { [if big { big_helper(helper_name(k), helper_text(k)) } else { helper_text(k) }] + used_helpers(g, big, k + 1) }
+  else { used_helpers(g, big, k + 1) }
 }
 
 fn file_name(f: string) -> string {
@@ -2718,12 +2774,12 @@ fn generate_in(file: string, prog: typed.TProgram, whole: typed.TProgram, checks
   else if !is_valid_namespace(o.namespace) { option.Err("not built: '" + o.namespace + "' is not a C# namespace") }
   else {
     file_text(file, prog, checks, o, version,
-              Cx(names, codegen.data_map(whole.types + prog.types, 0, map_of([])), sig_map(whole.fns + prog.fns, 0, map_of([])), module_classes(whole), whole.types, false, set_of([]), prog.types))
+              Cx(names with { big: o.big }, codegen.data_map(whole.types + prog.types, 0, map_of([])), sig_map(whole.fns + prog.fns, 0, map_of([])), module_classes(whole), whole.types, false, set_of([]), prog.types))
   }
 }
 
 fn generate(file: string, prog: typed.TProgram, checks: set<string>, o: Options, version: string) -> option.Result<string, string> {
-  generate_in(file, prog, prog, checks, o, Names("", map_of([])), version)
+  generate_in(file, prog, prog, checks, o, Names("", map_of([]), false), version)
 }
 
 fn file_text(file: string, prog: typed.TProgram, checks: set<string>, o: Options, version: string, cx: Cx) -> option.Result<string, string> {
@@ -2744,11 +2800,11 @@ fn file_end(file: string, prog: typed.TProgram, checks: set<string>, o: Options,
          else { "// WARNING: not fully proved (--runtime-checks): " + strings.join(sorted(checks), ", ") + "\n" })
       + (if len(lemma_names(prog.fns, 0)) == 0 { "" } else { "// Lemmas are proofs, not code, and are not generated: " + strings.join(lemma_names(prog.fns, 0), ", ") + "\n" })
       + "#pragma warning disable\n"
-      + "using System;\nusing System.Collections.Generic;\nusing System.Runtime.CompilerServices;\n\n"
+      + "using System;\nusing System.Collections.Generic;\n" + (if o.big { "using System.Numerics;\n" } else { "" }) + "using System.Runtime.CompilerServices;\n\n"
       + "namespace " + o.namespace + "\n{\n"
       + "    public static class " + class_name_of(file, public_methods(prog.types, not_lemmas(prog.fns, 0), 0), type_shorts(prog.types, 0)) + "\n    {\n"
       + (if len(checks) == 0 { "" } else { "        public sealed class QuodContractException : Exception\n        {\n            public QuodContractException(string message) : base(message) { }\n        }\n\n" })
-      + rd.text + fns + indented(used_helpers(rd.g, 0) + eq_functions(cx, rd.g, 0), 0))
+      + rd.text + fns + indented(used_helpers(rd.g, cx.names.big, 0) + eq_functions(cx, rd.g, 0), 0))
       + "    }\n}\n"))
   }
 }
@@ -2761,7 +2817,7 @@ fn without_last(s: string) -> string {
 // the compiler's table, in its order) --------------------------------------------------------
 
 fn helper_count() -> nat {
-  31
+  32
 }
 
 fn helper_name(k: nat) -> string {
@@ -2787,15 +2843,16 @@ fn helper_name(k: nat) -> string {
   else if k == 19 { "sorted" }
   else if k == 20 { "sortedstr" }
   else if k == 21 { "mcopy" }
-  else if k == 22 { "sadd" }
-  else if k == 23 { "sremove" }
-  else if k == 24 { "sunion" }
-  else if k == 25 { "sinter" }
-  else if k == 26 { "sdiff" }
-  else if k == 27 { "some" }
-  else if k == 28 { "every" }
-  else if k == 29 { "view" }
-  else if k == 30 { "show" }
+  else if k == 22 { "mfreeze" }
+  else if k == 23 { "sadd" }
+  else if k == 24 { "sremove" }
+  else if k == 25 { "sunion" }
+  else if k == 26 { "sinter" }
+  else if k == 27 { "sdiff" }
+  else if k == 28 { "some" }
+  else if k == 29 { "every" }
+  else if k == 30 { "view" }
+  else if k == 31 { "show" }
   else { "" }
 }
 
@@ -2822,16 +2879,21 @@ fn helper_text(k: nat) -> string {
   else if k == 19 { "private static IReadOnlyList<T> _quod_sorted<T>(HashSet<T> s) { var r = new List<T>(s); r.Sort(); return r; }" }
   else if k == 20 { "private static IReadOnlyList<IReadOnlyList<int>> _quod_sortedstr(HashSet<string> s)\n        {\n            var r = new List<IReadOnlyList<int>>();\n            foreach (var x in s) r.Add(_quod_str(x));\n            r.Sort((a, b) =>\n            {\n                for (int i = 0; i < a.Count && i < b.Count; i++) if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;\n                return a.Count.CompareTo(b.Count);\n            });\n            return r;\n        }" }
   else if k == 21 { "private static Dictionary<K, V> _quod_mcopy<K, V>(IReadOnlyDictionary<K, V> m) { var r = new Dictionary<K, V>(); foreach (var p in m) r[p.Key] = p.Value; return r; }" }
-  else if k == 22 { "private static HashSet<T> _quod_sadd<T>(HashSet<T> s, T x) { var r = new HashSet<T>(s); r.Add(x); return r; }" }
-  else if k == 23 { "private static HashSet<T> _quod_sremove<T>(HashSet<T> s, T x) { var r = new HashSet<T>(s); r.Remove(x); return r; }" }
-  else if k == 24 { "private static HashSet<T> _quod_sunion<T>(HashSet<T> a, HashSet<T> b) { var r = new HashSet<T>(a); r.UnionWith(b); return r; }" }
-  else if k == 25 { "private static HashSet<T> _quod_sinter<T>(HashSet<T> a, HashSet<T> b) { var r = new HashSet<T>(a); r.IntersectWith(b); return r; }" }
-  else if k == 26 { "private static HashSet<T> _quod_sdiff<T>(HashSet<T> a, HashSet<T> b) { var r = new HashSet<T>(a); r.ExceptWith(b); return r; }" }
-  else if k == 27 { "private static bool _quod_some<T>(IEnumerable<T> xs, Func<T, bool> f)\n        {\n            foreach (var x in xs) if (f(x)) return true;\n            return false;\n        }" }
-  else if k == 28 { "private static bool _quod_every<T>(IEnumerable<T> xs, Func<T, bool> f)\n        {\n            foreach (var x in xs) if (!f(x)) return false;\n            return true;\n        }" }
-  else if k == 29 { "// A list of the caller's integers, seen as Quod's: nothing is copied, each element is converted when read.\n        private sealed class _QuodView<TFrom, T> : IReadOnlyList<T>\n        {\n            private readonly IReadOnlyList<TFrom> xs;\n            private readonly Func<TFrom, T> convert;\n            public _QuodView(IReadOnlyList<TFrom> xs, Func<TFrom, T> convert)\n            {\n                if (xs == null) throw new ArgumentNullException(\"xs\");\n                this.xs = xs;\n                this.convert = convert;\n            }\n            public int Count { get { return xs.Count; } }\n            public T this[int i] { get { return convert(xs[i]); } }\n            public IEnumerator<T> GetEnumerator() { foreach (var x in xs) yield return convert(x); }\n            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() { return GetEnumerator(); }\n        }" }
-  else if k == 30 { "private static string _quod_show(object v)\n        {\n            if (v is bool) return (bool)v ? \"true\" : \"false\";\n            var items = v as System.Collections.IEnumerable;\n            if (items == null) return Convert.ToString(v);\n            var parts = new List<string>();\n            foreach (var x in items) parts.Add(_quod_show(x));\n            return \"[\" + string.Join(\", \", parts) + \"]\";\n        }" }
+  else if k == 22 { "private static IReadOnlyDictionary<K, V> _quod_mfreeze<K, V>(IReadOnlyDictionary<K, V> m, Func<V, V> f) { var r = new Dictionary<K, V>(); foreach (var p in m) r[p.Key] = f(p.Value); return r; }" }
+  else if k == 23 { "private static HashSet<T> _quod_sadd<T>(HashSet<T> s, T x) { var r = new HashSet<T>(s); r.Add(x); return r; }" }
+  else if k == 24 { "private static HashSet<T> _quod_sremove<T>(HashSet<T> s, T x) { var r = new HashSet<T>(s); r.Remove(x); return r; }" }
+  else if k == 25 { "private static HashSet<T> _quod_sunion<T>(HashSet<T> a, HashSet<T> b) { var r = new HashSet<T>(a); r.UnionWith(b); return r; }" }
+  else if k == 26 { "private static HashSet<T> _quod_sinter<T>(HashSet<T> a, HashSet<T> b) { var r = new HashSet<T>(a); r.IntersectWith(b); return r; }" }
+  else if k == 27 { "private static HashSet<T> _quod_sdiff<T>(HashSet<T> a, HashSet<T> b) { var r = new HashSet<T>(a); r.ExceptWith(b); return r; }" }
+  else if k == 28 { "private static bool _quod_some<T>(IEnumerable<T> xs, Func<T, bool> f)\n        {\n            foreach (var x in xs) if (f(x)) return true;\n            return false;\n        }" }
+  else if k == 29 { "private static bool _quod_every<T>(IEnumerable<T> xs, Func<T, bool> f)\n        {\n            foreach (var x in xs) if (!f(x)) return false;\n            return true;\n        }" }
+  else if k == 30 { "// A list of the caller's integers, seen as Quod's: nothing is copied, each element is converted when read.\n        private sealed class _QuodView<TFrom, T> : IReadOnlyList<T>\n        {\n            private readonly IReadOnlyList<TFrom> xs;\n            private readonly Func<TFrom, T> convert;\n            public _QuodView(IReadOnlyList<TFrom> xs, Func<TFrom, T> convert)\n            {\n                if (xs == null) throw new ArgumentNullException(\"xs\");\n                this.xs = xs;\n                this.convert = convert;\n            }\n            public int Count { get { return xs.Count; } }\n            public T this[int i] { get { return convert(xs[i]); } }\n            public IEnumerator<T> GetEnumerator() { foreach (var x in xs) yield return convert(x); }\n            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() { return GetEnumerator(); }\n        }" }
+  else if k == 31 { "private static string _quod_show(object v)\n        {\n            if (v is bool) return (bool)v ? \"true\" : \"false\";\n            var items = v as System.Collections.IEnumerable;\n            if (items == null) return Convert.ToString(v);\n            var parts = new List<string>();\n            foreach (var x in items) parts.Add(_quod_show(x));\n            return \"[\" + string.Join(\", \", parts) + \"]\";\n        }" }
   else { "" }
+}
+
+fn big_fit_text() -> string {
+  "private static int _quod_fit32(BigInteger v)\n        {\n            if (v < int.MinValue || v > int.MaxValue) throw new QuodContractException(\"the value \" + v + \" does not fit in i32 (not proved by quod: checked at run time)\");\n            return (int)v;\n        }\n\n        private static long _quod_fit64(BigInteger v)\n        {\n            if (v < long.MinValue || v > long.MaxValue) throw new QuodContractException(\"the value \" + v + \" does not fit in i64 (not proved by quod: checked at run time)\");\n            return (long)v;\n        }\n\n        private static BigInteger _quod_fit_nat(BigInteger v)\n        {\n            if (v < 0) throw new QuodContractException(\"the value \" + v + \" is not a nat (not proved by quod: checked at run time)\");\n            return v;\n        }\n\n        private static int _quod_fit_char(BigInteger v)\n        {\n            if (v < 0 || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) throw new QuodContractException(\"the value \" + v + \" is not a Unicode scalar value (not proved by quod: checked at run time)\");\n            return (int)v;\n        }"
 }
 
 // --- a build: the file and its modules ------------------------------------------------------------

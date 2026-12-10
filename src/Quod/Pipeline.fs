@@ -294,17 +294,17 @@ type Target =
     | CSharp of CodegenCSharp.Options
 
 /// The target named on the command line or in a tool call.
-let targetOf (name: string) (ns: string option) (allRequires: bool) (csharpVersion: string option) : Result<Target, string> =
+let targetOf (name: string) (ns: string option) (allRequires: bool) (csharpVersion: string option) (bigIntegers: bool) : Result<Target, string> =
     match name with
     | "python" -> Ok(Python allRequires)
     | "csharp" ->
         // the C# version: the newest one the generator knows unless it is told (--csharp-version 7.3 for .NET Framework)
         match csharpVersion with
-        | None -> Ok(CSharp { CodegenCSharp.defaultOptions with Namespace = defaultArg ns CodegenCSharp.defaultOptions.Namespace; CheckAllRequires = allRequires })
+        | None -> Ok(CSharp { CodegenCSharp.defaultOptions with Namespace = defaultArg ns CodegenCSharp.defaultOptions.Namespace; CheckAllRequires = allRequires; BigIntegers = bigIntegers })
         | Some v ->
             match CodegenCSharp.parseLangVersion v with
             | Result.Error why -> Result.Error why
-            | Ok lang -> Ok(CSharp { Namespace = defaultArg ns CodegenCSharp.defaultOptions.Namespace; CheckAllRequires = allRequires; LangVersion = lang })
+            | Ok lang -> Ok(CSharp { Namespace = defaultArg ns CodegenCSharp.defaultOptions.Namespace; CheckAllRequires = allRequires; LangVersion = lang; BigIntegers = bigIntegers })
     | t -> Result.Error("unknown target '" + t + "' (python or csharp)")
 
 /// The code of a file and of the modules it imports (by name), and the functions not fully proved.

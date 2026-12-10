@@ -56,3 +56,6 @@ bench/runs/t11-private/work/*/agent_stderr.txt
 bench/runs/t11-private/work/*/.mcp.json
 bench/runs/t11-private/work/*/_py/
 bench/runs/t11-private.log
+
+# the C# of the compiler in Quod, written by quod build (selfhost/NOTES.md)
+selfhost/host/cs/gen/
