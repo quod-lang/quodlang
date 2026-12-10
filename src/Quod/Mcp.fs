@@ -495,7 +495,7 @@ let private tools =
       "Check a Quod program, then generate its Python module or C# class (returned as text, no file is written). Only a verified program is built, "
       + "unless runtime_checks is true: the contracts that are not proved are then checked at run time (an underspecified contract still blocks the build).",
       "{\"type\": \"object\", \"properties\": {" + programProperties + "," + budgetProperties
-      + ",\"target\": {\"type\": \"string\", \"enum\": [\"python\", \"csharp\"]}, \"runtime_checks\": {\"type\": \"boolean\"}, "
+      + ",\"target\": {\"type\": \"string\", \"enum\": [\"python\", \"csharp\", \"rust\"]}, \"runtime_checks\": {\"type\": \"boolean\"}, "
       + "\"namespace\": {\"type\": \"string\", \"description\": \"C#: the namespace of the class\"}, "
       + "\"check_requires\": {\"type\": \"string\", \"enum\": [\"all\"], \"description\": \"Also check the quantified requires when a public function is called\"},"
       + "\"csharp_version\": {\"type\": \"string\", \"description\": \"The C# the generated code is written in (target csharp): 7.3 for .NET Framework 4.7.2, or 8 to 14; latest by default\"}, "

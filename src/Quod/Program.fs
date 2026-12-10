@@ -29,7 +29,7 @@ let private usage =
     + "                      error (check, build, mcp); expression functions that another function calls\n"
     + "                      are explained by their definition\n"
     + "  --smt-log FILE      write every command sent to z3 to FILE\n"
-    + "  --target TARGET     code generation target (build): python (default) or csharp\n"
+    + "  --target TARGET     code generation target (build): python (default), csharp or rust\n"
     + "  --namespace NAME    namespace of the generated C# (default Quod.Generated)\n"
     + "  --csharp-version V  the C# the generated code is written in: 7.3 (.NET Framework 4.7.2), 8 ... 14, or latest\n"
     + "                      (default: latest, the newest the generator knows)\n"

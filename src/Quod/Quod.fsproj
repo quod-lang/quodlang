@@ -52,6 +52,7 @@
     <Compile Include="Codegen.fs" />
     <Compile Include="CodegenPython.fs" />
     <Compile Include="CodegenCSharp.fs" />
+    <Compile Include="CodegenRust.fs" />
     <Compile Include="Capabilities.fs" />
     <Compile Include="Pipeline.fs" />
     <Compile Include="Mcp.fs" />

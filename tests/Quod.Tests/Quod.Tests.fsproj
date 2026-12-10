@@ -12,6 +12,7 @@
     <Compile Include="CompletenessTests.fs" />
     <Compile Include="CodegenTests.fs" />
     <Compile Include="CSharpTests.fs" />
+    <Compile Include="RustTests.fs" />
     <Compile Include="StyleTests.fs" />
     <Compile Include="LemmaTests.fs" />
     <Compile Include="McpTests.fs" />

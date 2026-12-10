@@ -1,0 +1,333 @@
+module Quod.Tests.RustTests
+
+open System
+open System.Diagnostics
+open System.IO
+open Xunit
+open Quod.Typed
+open Quod.Eval
+open Quod.Tests.CodegenTests
+
+let private repoRoot =
+    let rec up (d: DirectoryInfo) =
+        if Directory.Exists(Path.Combine(d.FullName, "bench", "quod")) then d.FullName else up d.Parent
+    up (DirectoryInfo AppContext.BaseDirectory)
+
+let private typedOf (src: string) =
+    let typed, errs = Quod.Typecheck.check "p.quod" (Quod.Parser.parseProgram "p.quod" src)
+    Assert.True(errs.IsEmpty, "type errors: " + String.concat " | " (errs |> List.map (fun d -> d.Message)))
+    typed
+
+/// cargo, from the PATH or from where rustup puts it.
+let private cargo =
+    let home = Path.Combine(Environment.GetFolderPath Environment.SpecialFolder.UserProfile, ".cargo", "bin", (if OperatingSystem.IsWindows() then "cargo.exe" else "cargo"))
+    if File.Exists home then home else "cargo"
+
+/// The types the random inputs are drawn from (see randomValue).
+let rec private drawable (t: Ty) =
+    match t with
+    | TyInt | TyNat | TyBool -> true
+    | TySeq TyChar -> false
+    | TySeq e | TySet e -> drawable e
+    | TyMap(k, v) -> drawable k && drawable v
+    | TyTuple ts -> List.forall drawable ts
+    | _ -> false
+
+let rec private rsLiteral (t: Ty) (v: Value) =
+    match t, v with
+    | _, VInt n -> if n.Sign < 0 then "(" + n.ToString() + ")" else n.ToString()
+    | _, VBool b -> if b then "true" else "false"
+    | TySeq e, VSeq xs -> "vec![" + (xs |> List.map (rsLiteral e) |> String.concat ", ") + "]"
+    | TySet e, VSet xs -> "[" + (xs |> List.map (rsLiteral e) |> String.concat ", ") + "].into_iter().collect::<std::collections::BTreeSet<_>>()"
+    | TyMap(k, x), VMap entries ->
+        "[" + (entries |> List.map (fun (a, b) -> "(" + rsLiteral k a + ", " + rsLiteral x b + ")") |> String.concat ", ") + "].into_iter().collect::<std::collections::BTreeMap<_, _>>()"
+    | TyTuple ts, VTuple xs -> "(" + (List.map2 rsLiteral ts xs |> String.concat ", ") + (if ts.Length = 1 then ",)" else ")")
+    | _ -> failwith "a value that does not fit its type"
+
+/// Rust code giving the text Quod's valueText gives, for `x`, a `&T`. Data types through `show_<module>_<type>`.
+let rec private rsShow (m: string) (t: Ty) (x: string) : string =
+    match t with
+    | TyInt | TyNat | TyI32 | TyI64 | TyBool -> "format!(\"{}\", " + x + ")"
+    | TyChar -> "show_char(*" + x + ")"
+    | TySeq TyChar -> "show_str(" + x + ")"
+    | TySeq e -> "format!(\"[{}]\", (" + x + ").iter().map(|e| " + rsShow m e "e" + ").collect::<Vec<_>>().join(\", \"))"
+    | TySet e -> "format!(\"{{{}}}\", (" + x + ").iter().map(|e| " + rsShow m e "e" + ").collect::<Vec<_>>().join(\", \"))"
+    | TyMap(k, v) -> "format!(\"{{{}}}\", (" + x + ").iter().map(|(k, v)| format!(\"{}: {}\", " + rsShow m k "k" + ", " + rsShow m v "v" + ")).collect::<Vec<_>>().join(\", \"))"
+    | TyTuple ts ->
+        "format!(\"(" + (ts |> List.map (fun _ -> "{}") |> String.concat ", ") + ")\", "
+        + (ts |> List.mapi (fun k c -> rsShow m c ("&(" + x + ")." + string k)) |> String.concat ", ") + ")"
+    | TyData d -> "show_" + m + "_" + shortName d.DataName + "(" + x + ")"
+    | TyError -> "String::new()"
+
+/// The show function of each data type of module m.
+let private showFns (m: string) (types: DataDecl list) =
+    [ for d in types ->
+        let name = m + "::" + Quod.CodegenRust.rsName (shortName d.DataName)
+        let arm (c: DataCase) =
+            let case = shortName c.CaseName
+            let path = if d.IsStruct then name else name + "::" + Quod.CodegenRust.rsName case
+            let binders = c.Fields |> List.mapi (fun k (f, _) -> Quod.CodegenRust.rsName f + ": b" + string k)
+            let pattern = if d.IsStruct || not c.Fields.IsEmpty then path + " { " + String.concat ", " binders + (if binders.IsEmpty then "" else ", ") + ".. }" else path
+            let text =
+                if c.Fields.IsEmpty then "\"" + case + "\".to_string()"
+                else
+                    "format!(\"" + case + "(" + (c.Fields |> List.map (fun _ -> "{}") |> String.concat ", ") + ")\", "
+                    + (c.Fields |> List.mapi (fun k (_, ft) -> rsShow m ft ("&*b" + string k)) |> String.concat ", ") + ")"
+            pattern + " => " + text
+        "fn show_" + m + "_" + shortName d.DataName + "(v: &" + name + ") -> String {\n    match v {\n        "
+        + (d.DataCases |> List.map arm |> String.concat ",\n        ") + ",\n    }\n}\n" ]
+
+let private runnerHead =
+    "fn char_text(c: char) -> String { let v = c as u32; if v < 32 || v == 127 { format!(\"\\\\u{{{:X}}}\", v) } else { c.to_string() } }\n"
+    + "fn show_char(c: char) -> String { format!(\"'{}'\", char_text(c)) }\n"
+    + "fn show_str(s: &Vec<char>) -> String { if s.is_empty() { \"[]\".to_string() } else { format!(\"\\\"{}\\\"\", s.iter().map(|c| char_text(*c)).collect::<String>()) } }\n"
+    + "fn case(label: &str, f: impl FnOnce() -> String + std::panic::UnwindSafe) {\n"
+    + "    let text = match std::panic::catch_unwind(f) { Ok(t) => t, Err(_) => \"!\".to_string() };\n"
+    + "    println!(\"{}\\t{}\", label, text);\n}\n\n"
+
+/// Build the generated modules and the calls into one crate, and run it: label -> what it printed.
+let private buildAndRun (modules: (string * string) list) (shows: string list) (calls: string list) : Map<string, string> =
+    let dir = Directory.CreateTempSubdirectory("quod-rs-").FullName
+    try
+        Directory.CreateDirectory(Path.Combine(dir, "src")) |> ignore
+        File.WriteAllText(Path.Combine(dir, "Cargo.toml"), "[package]\nname = \"t\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n")
+        for name, code in modules do File.WriteAllText(Path.Combine(dir, "src", name + ".rs"), code)
+        let main =
+            "#![allow(unused, unused_parens, non_snake_case)]\n\n"
+            + (modules |> List.map (fun (n, _) -> "mod " + n + ";\n") |> String.concat "") + "\n" + runnerHead + String.concat "\n" shows
+            + "\nfn main() {\n    std::panic::set_hook(Box::new(|_| {}));\n"
+            + "    std::thread::Builder::new().stack_size(256 << 20).spawn(|| {\n"
+            + String.concat "\n" calls + "\n    }).unwrap().join().unwrap();\n}\n"
+        File.WriteAllText(Path.Combine(dir, "src", "main.rs"), main)
+        let run (exe: string) (args: string) =
+            let psi = ProcessStartInfo(exe, args, WorkingDirectory = dir, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false)
+            psi.Environment.["CARGO_TARGET_DIR"] <- Path.Combine(dir, "target")
+            psi.Environment.["RUSTFLAGS"] <- "-D warnings"
+            use p = Process.Start psi
+            let err = p.StandardError.ReadToEndAsync()
+            let out = p.StandardOutput.ReadToEnd()
+            p.WaitForExit()
+            p.ExitCode, out, err.Result
+        let code, _, log = run cargo "build --quiet"
+        Assert.True((code = 0), "the generated Rust does not compile:\n" + log)
+        let exe = Path.Combine(dir, "target", "debug", (if OperatingSystem.IsWindows() then "t.exe" else "t"))
+        let code, out, err = run exe ""
+        Assert.True((code = 0), "the program failed:\n" + out + err)
+        out.Replace("\r\n", "\n").Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        |> Array.map (fun l -> let k = l.IndexOf '\t' in l.Substring(0, k), l.Substring(k + 1))
+        |> Map.ofArray
+    finally
+        try Directory.Delete(dir, true) with _ -> ()
+
+/// What the Rust backend must get right beyond the programs of the repository: structs, enums (one holds
+/// itself), strings, maps, sets, i64, a tail call made a loop, tuples, a quantified requires.
+let private features =
+    """
+struct Point {
+  x: int,
+  y: int,
+}
+
+enum Shape {
+  Circle(int),
+  Rect(Point, Point),
+  Empty,
+}
+
+enum Tree {
+  Leaf,
+  Node(Tree, int, Tree),
+}
+
+fn area(s: Shape) -> int {
+  match s {
+    Circle(r) => 3 * r * r,
+    Rect(a, b) => (b.x - a.x) * (b.y - a.y),
+    Empty => 0,
+  }
+}
+
+fn shape_of(n: int) -> Shape {
+  if n < 0 { Empty } else if n % 2 == 0 { Circle(n) } else { Rect(Point(n, 0), Point(0, n)) }
+}
+
+fn areas(n: int) -> (seq<int>, Shape) { ([area(Circle(n)), area(Rect(Point(0, 0), Point(n, n + 1))), area(shape_of(n))], shape_of(n)) }
+
+fn insert(t: Tree, v: int) -> Tree
+  decreases t
+{
+  match t {
+    Leaf => Node(Leaf, v, Leaf),
+    Node(l, x, r) => if v < x { Node(insert(l, v), x, r) } else { Node(l, x, insert(r, v)) },
+  }
+}
+
+fn total(t: Tree) -> int
+  decreases t
+{
+  match t {
+    Leaf => 0,
+    Node(l, x, r) => total(l) + x + total(r),
+  }
+}
+
+fn tree_of(xs: seq<int>) -> Tree {
+  let mut t: Tree = Leaf;
+  let mut i = 0;
+  while i < len(xs)
+    invariant 0 <= i && i <= len(xs)
+    decreases len(xs) - i
+  {
+    t = insert(t, xs[i]);
+    i = i + 1;
+  }
+  return t;
+}
+
+fn tree_sum(xs: seq<int>) -> (int, Tree) { (total(tree_of(xs)), tree_of(xs)) }
+
+fn letters(n: nat) -> string
+  requires n <= 20
+{
+  let mut s = "";
+  let mut i = 0;
+  while i < n
+    invariant 0 <= i && i <= n
+    decreases n - i
+  {
+    s = s + [char_of(97 + i)];
+    i = i + 1;
+  }
+  return s;
+}
+
+fn codes(n: nat) -> seq<nat>
+  requires n <= 20
+{
+  let s = letters(n);
+  let mut r: seq<nat> = [];
+  let mut i = 0;
+  while i < len(s)
+    invariant 0 <= i && i <= len(s)
+    decreases len(s) - i
+  {
+    r = r + [code(s[i])];
+    i = i + 1;
+  }
+  return r;
+}
+
+fn quoted(n: nat) -> string requires n <= 5 { "<\"" + letters(n) + "\">" }
+
+fn counts(xs: seq<int>) -> map<int, nat> {
+  let mut m: map<int, nat> = map_of([]);
+  let mut i = 0;
+  while i < len(xs)
+    invariant 0 <= i && i <= len(xs)
+    decreases len(xs) - i
+  {
+    m = put(m, xs[i], if xs[i] in m { m[xs[i]] + 1 } else { 1 });
+    i = i + 1;
+  }
+  return m;
+}
+
+fn without(m: map<int, int>, k: int) -> map<int, int> { remove(m, k) }
+
+fn set_ops(a: set<int>, b: set<int>) -> (seq<int>, seq<int>, seq<int>, bool) {
+  (sorted(union(a, b)), sorted(inter(a, b)), sorted(diff(a, b)), subset(a, b))
+}
+
+fn grow(s: set<int>, x: int) -> set<int> { remove(add(s, x), x + 1) }
+
+fn wide(n: int) -> i64
+  requires -1000 <= n && n <= 1000
+{
+  to_i64(n) * to_i64(n) - to_i64(n) / 7
+}
+
+fn count_down(n: nat, acc: int) -> int
+  decreases n
+{
+  if n == 0 { acc } else { count_down(n - 1, acc + n) }
+}
+
+fn swap(p: (int, seq<int>)) -> (seq<int>, int) { (p.1, p.0) }
+
+fn first_pos(xs: seq<int>) -> int
+  requires forall i in 0..len(xs): xs[i] != 0
+  requires exists i in 0..len(xs): xs[i] > 0
+{
+  let mut i = 0;
+  while i < len(xs) && xs[i] <= 0
+    invariant 0 <= i && i <= len(xs)
+    decreases len(xs) - i
+  {
+    i = i + 1;
+  }
+  return i;
+}
+"""
+
+/// The programs of the repository and the features above, on random inputs that satisfy the requires: the
+/// same results as the evaluator.
+[<Fact>]
+let ``the programs of the repository run in Rust as in the evaluator`` () =
+    let bench = [ "binary_search"; "bounded_queue"; "max_subarray"; "merge_intervals"; "rle_encode"; "rotate" ]
+    let programs =
+        [ for t in bench -> File.ReadAllText(Path.Combine(repoRoot, "bench", "quod", t, "solution.quod"))
+          yield File.ReadAllText(Path.Combine(repoRoot, "examples", "binary_search.quod"))
+          yield File.ReadAllText(Path.Combine(repoRoot, "examples", "prefix_sums.quod"))
+          yield
+              "fn nested(a: seq<(int, seq<int>)>, b: seq<(int, seq<int>)>) -> bool { a == b }\n"
+              + "fn arith(a: int, b: int) -> (int, int) requires b != 0 { (a / b, a % b) }\n"
+              + "fn slices(xs: seq<int>, k: nat) -> seq<int> requires k <= len(xs) { xs[k..] + xs[..k] }\n"
+              + "fn build(n: nat) -> seq<int> { let mut r: seq<int> = []; let mut i = 0; while i < n invariant 0 <= i && i <= n decreases n - i { r = r + [i]; i = i + 1; } return r; }\n"
+          yield features ]
+    let rnd = Random 20261210
+    let modules = ResizeArray()
+    let shows = ResizeArray()
+    let calls = ResizeArray()
+    let expected = ResizeArray()
+    for i, src in List.indexed programs do
+        let typed = typedOf src
+        let m = "p" + string i
+        match Quod.CodegenRust.generate "p.quod" typed Set.empty with
+        | Ok code -> modules.Add((m, code))
+        | Result.Error why -> failwith why
+        shows.AddRange(showFns m typed.Types)
+        let ev = Evaluator(typed.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList)
+        for f in typed.Fns |> List.filter (fun f -> not f.IsLemma && not f.IsPrivate && f.Params |> List.forall (fun p -> drawable p.Ty)) do
+            let mutable found, tries = 0, 0
+            while found < 15 && tries < 3000 do
+                tries <- tries + 1
+                let args = f.Params |> List.map (fun p -> randomValue rnd p.Ty)
+                let env = List.map2 (fun (p: TParam) a -> p.Name, a) f.Params args |> Map.ofList
+                if f.Requires |> List.forall (fun r -> ev.Holds(r, env) = Some true) then
+                    found <- found + 1
+                    match (try Some(ev.Run(f, args)) with _ -> None) with
+                    | Some value ->
+                        let label = m + "." + f.Name + "." + string found
+                        let literals =
+                            List.map2 (fun (p: TParam) a -> (match p.Ty with TyInt | TyNat | TyBool -> "" | _ -> "&") + rsLiteral p.Ty a) f.Params args
+                            |> String.concat ", "
+                        let call = m + "::" + Quod.CodegenRust.rsName f.Name + "(" + literals + ")"
+                        calls.Add("        case(\"" + label + "\", || " + rsShow m f.Ret ("&" + call) + ");")
+                        expected.Add((label, valueText value))
+                    | None -> ()
+    Assert.True(expected.Count > 150, "too few cases: " + string expected.Count)
+    let got = buildAndRun (List.ofSeq modules) (List.ofSeq shows) (List.ofSeq calls)
+    for label, value in expected do
+        Assert.Equal(label + " = " + value, label + " = " + (match got.TryFind label with Some v -> v | None -> "<missing>"))
+
+[<Fact>]
+let ``what Rust cannot build yet is refused by Quod, with the reason`` () =
+    let refused (src: string) =
+        match Quod.CodegenRust.generate "p.quod" (typedOf src) Set.empty with
+        | Ok _ -> failwith "built"
+        | Result.Error why -> why
+    Assert.Contains("--int big", refused "fn f() -> int { 100000000000000000000 }")
+    let typed = typedOf "fn f(x: int) -> int { x }"
+    match Quod.CodegenRust.generate "p.quod" typed (set [ "f" ]) with
+    | Ok _ -> failwith "built"
+    | Result.Error why -> Assert.Contains("at run time", why)
