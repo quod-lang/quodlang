@@ -115,7 +115,7 @@ let private runtimeBig =
     use std::cmp::Ordering;
     use std::fmt;
 
-    #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+    #[derive(Clone, PartialEq, Eq, Hash)]
     pub enum Int {
         S(i64),
         /// negative?, magnitude (least significant digit first, no leading zero): never fits an i64
@@ -241,6 +241,7 @@ let private runtimeBig =
         }
     }
     impl PartialOrd for Int { fn partial_cmp(&self, other: &Int) -> Option<Ordering> { Some(self.cmp(other)) } }
+    impl fmt::Debug for Int { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "{}", self) } }
 
     impl fmt::Display for Int {
         fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -342,6 +343,9 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
     let mutable counter = 0
     /// The type of each variable in scope: an assignment converts its value to it.
     let mutable types: Map<string, Ty> = Map.empty
+    /// The function being generated is checked at run time (--runtime-checks): its contracts, and what its proof
+    /// would have kept in bounds.
+    let mutable checking: TFn option = None
 
     member _.Std = std
     member _.Vec = vec
@@ -370,6 +374,23 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
 
     member _.Refs with get () = refs and set v = refs <- v
     member _.Types with get () = types and set v = types <- v
+    member _.Checking with get () = checking and set v = checking <- v
+
+    /// A contract checked at run time: a panic that names the function, the property and the values.
+    member g.Check(sb: StringBuilder, indent: string, e: TExpr, what: string, f: TFn) =
+        let text = Printer.exprText (toSyntax e)
+        // the model of a capability is not in the code: such a contract is the proofs' alone
+        if [ "console.written("; "console.pending("; "files.contents("; "clock.last("; "net.sent(" ] |> List.exists text.Contains then
+            sb.Append(indent).Append("// not checked: `").Append(text).Append("` reads the model of a capability\n") |> ignore
+        else
+        let shown =
+            (f.Params |> List.filter (fun p -> not (holdsType (function TyData d -> List.contains d.DataName [ "console.Console"; "files.Files"; "clock.Clock"; "rand.Rand"; "net.Net" ] | _ -> false) p.Ty)) |> List.map (fun p -> p.Name, rsName p.Name))
+            @ (if what = "postcondition" then [ "result", "quod_result" ] else [])
+        let message = f.Name + ": " + what + " `" + text + "` does not hold (not proved by quod: checked at run time)"
+        let format = shown |> List.mapi (fun k (n, _) -> (if k = 0 then "; " else ", ") + n + " = {:?}") |> String.concat ""
+        sb.Append(indent).Append("if !").Append(g.Place e).Append(" { panic!(\"{}").Append(format).Append("\", \"")
+          .Append(escaped '"' [ for r in message.EnumerateRunes() -> r.Value ]).Append("\"")
+          .Append(shown |> List.map (fun (_, v) -> ", " + v) |> String.concat "").Append("); }\n") |> ignore
 
     /// The value of e, owned, as a value of type t: Quod widens an integer where a wider one is expected
     /// (i32 to i64, a bounded integer to int) without a node; Rust does not.
@@ -398,13 +419,14 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
         if isCopy e.Ty then g.Value e
         else
             match e.Kind with
-            | EVar _ | EIndex _ | EProj _ | EField _ -> g.Place e + ".clone()"
+            | EVar _ | EResult | EIndex _ | EProj _ | EField _ -> g.Place e + ".clone()"
             | _ -> g.Value e
 
     /// The value as a place to read: a variable, an element, a field; anything else is a temporary.
     member g.Place(e: TExpr) : string =
         match e.Kind with
         | EVar n -> rsName n
+        | EResult -> "quod_result"
         | EIndex(s, i) -> g.Place s + "[" + g.Index i + "]"
         | EProj(t, k) -> g.Place t + "." + string k
         | EField(a, k, i) ->
@@ -534,6 +556,7 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
             let passed = List.map2 (fun (a: TExpr) t -> if isCopy t then g.As(a, t) else g.RefAs(a, t)) args expected
             pathOf owner ("quod_f_" + short) + "(" + String.concat ", " passed + ")"
         | ENeg x when isInt && big.Value -> "quod_rt::neg(" + g.RefAs(x, e.Ty) + ")"
+        | ENeg x when not isInt && checking.IsSome -> "(" + g.Value x + ").checked_neg().expect(\"" + g.Type e.Ty + " overflow (not proved by quod: checked at run time)\")"
         | ENeg x -> if isInt then "quod_rt::neg(" + g.As(x, e.Ty) + ")" else "(-" + g.Value x + ")"
         | ENot x -> "(!" + g.Value x + ")"
         | EArith(op, a, b) ->
@@ -541,6 +564,10 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
             if isInt then
                 let f = match op with OAdd -> "add" | OSub -> "sub" | OMul -> "mul" | ODiv -> "div" | OMod -> "rem"
                 "quod_rt::" + f + "(" + x + ", " + y + ")"
+            elif checking.IsSome then
+                // not proved: Rust would wrap where Quod's type has no room
+                let f = match op with OAdd -> "checked_add" | OSub -> "checked_sub" | OMul -> "checked_mul" | ODiv -> "checked_div_euclid" | OMod -> "checked_rem_euclid"
+                "(" + x + ")." + f + "(" + y + ").expect(\"" + g.Type e.Ty + " overflow, or a division by zero (not proved by quod: checked at run time)\")"
             else
                 // a bounded type: the proof says it stays in bounds
                 match op with
@@ -564,13 +591,18 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
             | OImplies -> "(!" + g.Value a + " || " + g.Value b + ")"
             | OIff -> "(" + g.Value a + " == " + g.Value b + ")"
         | EIf(c, a, b) -> "(if " + g.Value c + " { " + g.As(a, e.Ty) + " } else { " + g.As(b, e.Ty) + " })"
-        | EToNat x -> if isCopy e.Ty then g.As(x, TyNat) else g.As(x, TyNat)
+        | EToNat x when checking.IsSome ->
+            let test = if big.Value then "!quod_n.is_negative()" else "quod_n >= 0"
+            "{ let quod_n = " + g.As(x, TyNat) + "; if !(" + test + ") { panic!(\"{:?} is not a nat (not proved by quod: checked at run time)\", quod_n) } quod_n }"
+        | EToNat x -> g.As(x, TyNat)
         | EConvert x ->
             // the number, as a primitive (an Int proved to fit)
             let number = if big.Value && isInteger x.Ty then g.Place x + ".to_i64()" else "(" + g.Value x + ")"
             match e.Ty with
             | TyChar -> "char::from_u32(" + number + " as u32).unwrap()"
             | TyInt | TyNat when big.Value -> "quod_rt::Int::from(" + number + " as i64)"
+            | (TyI32 | TyI64) as t when checking.IsSome && x.Ty <> TyI32 ->
+                g.Type t + "::try_from(" + number + ").unwrap_or_else(|_| panic!(\"the value does not fit " + g.Type t + " (not proved by quod: checked at run time)\"))"
             | t -> "(" + number + " as " + g.Type t + ")"
 
     /// An operation on a map (a BTreeMap) or a set (a BTreeSet): each gives a new one.
@@ -641,20 +673,34 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
                 refs <- saved
                 types <- savedTypes
             line "}"
-        | SWhile(c, _, _, body) ->
+        | SWhile(c, invs, _, body) ->
             line (match c.Kind with EBool true -> "loop {" | _ -> "while " + g.Value c + " {")
             let saved, savedTypes = refs, types
+            // invariants hold before every iteration and after the last one
+            match checking with Some f -> (for inv in invs do g.Check(sb, indent + "    ", inv, "invariant", f)) | None -> ()
             g.Stmts(sb, indent + "    ", body)
             refs <- saved
             types <- savedTypes
             line "}"
-        | SAssert _ -> ()
-        | SReturn e -> line ("return " + g.As(e, defaultArg (types.TryFind "quod result") e.Ty) + ";")
+            match checking with Some f -> (for inv in invs do g.Check(sb, indent, inv, "invariant", f)) | None -> ()
+        | SAssert e -> match checking with Some f -> g.Check(sb, indent, e, "assertion", f) | None -> ()
+        | SReturn e ->
+            let ret = defaultArg (types.TryFind "quod result") e.Ty
+            match checking with
+            | Some f when not f.Ensures.IsEmpty ->
+                line "{"
+                line ("    let quod_result: " + g.Type ret + " = " + g.As(e, ret) + ";")
+                for ens in f.Ensures do g.Check(sb, indent + "    ", ens, "postcondition", f)
+                line "    return quod_result;"
+                line "}"
+            | _ -> line ("return " + g.As(e, ret) + ";")
 
     /// The implementation, `quod_f_name`, which Quod code calls with proved arguments; and, for a public
     /// function, `name`, which checks what is cheap to check of its requires, then calls it.
-    member g.Function(sb: StringBuilder, f: TFn, d: TFn) =
-        let f = Codegen.tailToLoop f
+    member g.Function(sb: StringBuilder, f: TFn, d: TFn, checks: Set<string>) =
+        // a function checked at run time runs as written; and a run_by whose loop is checked would call itself
+        let isChecked = checks.Contains f.Name
+        let f = if isChecked || (match f.RunBy with Some r -> checks.Contains r | None -> false) then f else Codegen.tailToLoop f
         let assigned =
             let names = HashSet<string>()
             let rec walk (items: TStmt list) =
@@ -699,7 +745,11 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
             let copy = if isCopy p.Ty then rsName p.Name else rsName p.Name + ".clone()"
             sb.Append("    let mut ").Append(rsName p.Name).Append(": ").Append(g.Type p.Ty).Append(" = ").Append(copy).Append(";\n") |> ignore
             refs <- refs.Remove p.Name
+        checking <- if isChecked then Some f else None
+        if isChecked then
+            for r in f.Requires do g.Check(sb, "    ", r, "precondition", f)
         match f.Body with
+        | TExprBody e when isChecked && not f.Ensures.IsEmpty -> g.Stmt(sb, "    ", { Kind = SReturn e; Span = e.Span })
         | TExprBody e -> sb.Append("    ").Append(g.As(e, f.Ret)).Append('\n') |> ignore
         | TStmtBody items ->
             g.Stmts(sb, "    ", items)
@@ -707,6 +757,7 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
             match List.tryLast items with
             | Some { Kind = SReturn _ } -> ()
             | _ -> sb.Append("    unreachable!()\n") |> ignore
+        checking <- None
         sb.Append("}\n") |> ignore
 
 /// Generate the Rust module of one Quod module (`m`, None for the root file, whose Rust module is `root`) from
@@ -714,8 +765,6 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
 /// Error when the program uses what the Rust backend does not have yet: capabilities, an integer literal past
 /// 64 bits, runtime checks.
 let generateIn (sourceFile: string) (prog: TProgram) (whole: TProgram) (checks: Set<string>) (m: string option) (root: string) (bigIntegers: bool) : Result<string, string> =
-    if not checks.IsEmpty then Result.Error "the Rust backend does not check contracts at run time yet: prove the program, or build for Python or C#"
-    else
     place.Value <- (m, root)
     big.Value <- bigIntegers
     try
@@ -727,7 +776,8 @@ let generateIn (sourceFile: string) (prog: TProgram) (whole: TProgram) (checks: 
         let g = Gen(Set.intersect declared stdNames |> Set.isEmpty, signatures)
         let sb = StringBuilder()
         sb.Append("// Generated by quod ").Append(Quod.Diagnostics.quodVersion).Append(" from ").Append(IO.Path.GetFileName sourceFile).Append(". Do not edit.\n")
-          .Append("// Every contract below was proved; none is checked at run time.\n") |> ignore
+          .Append(if checks.IsEmpty then "// Every contract below was proved; none is checked at run time.\n"
+                  else "// WARNING: not fully proved (--runtime-checks): " + String.Join(", ", checks) + "\n") |> ignore
         let lemmas = prog.Fns |> List.filter (fun f -> f.IsLemma) |> List.map (fun f -> f.Name)
         if not lemmas.IsEmpty then
             sb.Append("// Lemmas are proofs, not code, and are not generated: ").Append(String.Join(", ", lemmas)).Append("\n") |> ignore
@@ -757,7 +807,7 @@ let generateIn (sourceFile: string) (prog: TProgram) (whole: TProgram) (checks: 
                 sb.Append("}\n") |> ignore
         for f in prog.Fns |> List.filter (fun f -> not f.IsLemma) do
             sb.Append("\n") |> ignore
-            g.Function(sb, f, f)
+            g.Function(sb, f, f, checks)
         Ok(sb.ToString())
     with Failure why -> Result.Error why
 

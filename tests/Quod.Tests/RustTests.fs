@@ -98,6 +98,10 @@ let private runnerHead =
     + "fn case(label: &str, f: impl FnOnce() -> String + std::panic::UnwindSafe) {\n"
     + "    let text = match std::panic::catch_unwind(f) { Ok(t) => t, Err(_) => \"!\".to_string() };\n"
     + "    println!(\"{}\\t{}\", label, text);\n}\n\n"
+    // a panic shows its message
+    + "fn case_msg(label: &str, f: impl FnOnce() -> String + std::panic::UnwindSafe) {\n"
+    + "    let text = match std::panic::catch_unwind(f) { Ok(t) => t, Err(e) => format!(\"!{}\", e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()) };\n"
+    + "    println!(\"{}\t{}\", label, text);\n}\n\n"
 
 /// Build the generated modules and the calls into one crate, and run it: label -> what it printed.
 let private buildAndRun (modules: (string * string) list) (shows: string list) (calls: string list) : Map<string, string> =
@@ -395,10 +399,6 @@ let ``what Rust cannot build yet is refused by Quod, with the reason`` () =
         | Ok _ -> failwith "built"
         | Result.Error why -> why
     Assert.Contains("--int big", refused "fn f() -> int { 100000000000000000000 }")
-    let typed = typedOf "fn f(x: int) -> int { x }"
-    match Quod.CodegenRust.generate "p.quod" typed (set [ "f" ]) with
-    | Ok _ -> failwith "built"
-    | Result.Error why -> Assert.Contains("at run time", why)
 
 
 let private geoModule =
@@ -665,3 +665,59 @@ let ``the capabilities run in Rust`` () = withCapabilities false
 
 [<Fact>]
 let ``the capabilities run in Rust with big integers`` () = withCapabilities true
+
+/// --runtime-checks: what was not proved is checked as it runs, with the messages of Python and C#.
+let private runtimeChecks (big: bool) =
+    let src =
+        "fn dec(x: int) -> int ensures result > x { x - 1 }\n"
+        + "fn top(xs: seq<int>) -> int requires exists i in 0..len(xs): xs[i] > 0 ensures forall i in 0..len(xs): xs[i] <= result { xs[0] }\n"
+        + "fn sum_to(n: nat) -> int ensures result == n * (n + 1) / 2 {\n"
+        + "  let mut i = 0; let mut s = 0;\n"
+        + "  while i < n invariant 0 <= i <= n invariant s == i * (i + 1) / 2 decreases n - i { i = i + 1; s = s + 1; }\n"
+        + "  return s; }\n"
+        + "fn last(xs: seq<int>) -> int { xs[len(xs) - 1] }\n"
+        + "fn grow(x: i32) -> i32 { x + 1 }\n"
+        + "fn down(x: int) -> nat { x - 1 }\n"
+        + "fn narrow(x: int) -> i32 { to_i32(x) }\n"
+        + "fn positive(x: int) -> int { assert x > 0; x }\n"
+    let typed = typedOf src
+    let checks = typed.Fns |> List.map (fun f -> f.Name) |> Set.ofList
+    let code = match Quod.CodegenRust.generateWith "p.quod" typed checks big with Ok c -> c | Result.Error why -> failwith why
+    Assert.Contains("WARNING: not fully proved (--runtime-checks)", code)
+    let i (n: int64) = if big then "p0::Int::from(" + string n + ")" else string n
+    let r (n: int64) = if big then "&" + i n else i n
+    let call label (text: string) = "        case_msg(\"" + label + "\", || format!(\"{:?}\", " + text + "));"
+    let calls =
+        [ call "dec" ("p0::quod_f_dec(" + r 3L + ")")
+          call "top.ok" ("p0::quod_f_top(&vec![" + i 3L + ", " + i -1L + "])")
+          call "top.ensures" ("p0::quod_f_top(&vec![" + i -2L + ", " + i 5L + "])")
+          call "top.requires" ("p0::quod_f_top(&vec![" + i -1L + ", " + i -2L + "])")
+          call "sum.1" ("p0::quod_f_sum_to(" + r 1L + ")")
+          call "sum.2" ("p0::quod_f_sum_to(" + r 2L + ")")
+          call "last" ("p0::quod_f_last(&vec![])")
+          call "grow" "p0::quod_f_grow(i32::MAX)"
+          call "down" ("p0::quod_f_down(" + r 0L + ")")
+          call "narrow" ("p0::quod_f_narrow(" + r (1L <<< 40) + ")")
+          call "narrow.ok" ("p0::quod_f_narrow(" + r -7L + ")")
+          call "positive" ("p0::quod_f_positive(" + r 0L + ")") ]
+    let got = buildAndRun [ "p0", code ] [] calls
+    let get label = match got.TryFind label with Some v -> v | None -> "<missing>"
+    let tail = " does not hold (not proved by quod: checked at run time)"
+    Assert.Equal("!dec: postcondition `result > x`" + tail + "; x = 3, result = 2", get "dec")
+    Assert.Equal("3", get "top.ok")
+    Assert.Equal("!top: postcondition `forall i in 0..len(xs): xs[i] <= result`" + tail + "; xs = [-2, 5], result = -2", get "top.ensures")
+    Assert.Equal("!top: precondition `exists i in 0..len(xs): xs[i] > 0`" + tail + "; xs = [-1, -2]", get "top.requires")
+    Assert.Equal("1", get "sum.1")
+    Assert.Equal("!sum_to: invariant `s == i * (i + 1) / 2`" + tail + "; n = 2", get "sum.2")
+    Assert.StartsWith("!", get "last")
+    Assert.Equal("!i32 overflow, or a division by zero (not proved by quod: checked at run time)", get "grow")
+    Assert.Equal("!-1 is not a nat (not proved by quod: checked at run time)", get "down")
+    Assert.Equal("!the value does not fit i32 (not proved by quod: checked at run time)", get "narrow")
+    Assert.Equal("-7", get "narrow.ok")
+    Assert.Equal("!positive: assertion `x > 0`" + tail + "; x = 0", get "positive")
+
+[<Fact>]
+let ``what is not proved is checked at run time in Rust`` () = runtimeChecks false
+
+[<Fact>]
+let ``what is not proved is checked at run time in Rust, with big integers`` () = runtimeChecks true
