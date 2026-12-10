@@ -185,6 +185,7 @@ fn decide(f: Field, threshold: i32) -> Decision
 - **Entre modules :** `fields.Candidate`, `fields.Candidate("a", 1)`, `option.None`. Dans un `match`, le type est connu, donc un cas s'écrit par son nom court : `Some(x)`.
 - **En Python,** des `dataclass` figées, qui contrôlent ce que les types de leurs champs promettent à leur construction ; une copie de générique a ses propres noms, comme `Option__int_Some`.
 - **En C#,** des classes immuables égales par valeur (`IEquatable<T>`, `==`, et un hachage sur ce qu'elles contiennent), qui copient les listes reçues et exposent des vues non convertibles. Un `enum` a une méthode `Match` avec une fonction par cas, qui donne à l'appelant l'exhaustivité de `match`. Imbriquées dans la classe du module : `Rules.Field`, et pour un `enum` une classe abstraite avec une classe `sealed` par cas : `Rules.Decision.Accepted`, dont les champs sont `Value`, ou `F0`, `F1` s'ils n'ont pas de nom. Deux soulignés de suite sont réservés au compilateur. Une copie de générique est une classe à part, `Option.Option_int`, et non un générique C#. Une fonction dont le nom serait celui d'un type reçoit `Of` : `level` à côté de `Level` donne `LevelOf`.
+- **En Rust,** des structs et des enums qui dérivent `Clone`, `Eq`, `Ord` et `Hash` (l'ordre d'un enum est celui de Quod : par les noms de ses cas) ; un champ qui contient son propre type est mis dans une `Box`. Un paramètre est emprunté (`&T`), et une valeur n'est jamais partagée : une variable locale que Quod reconstruit (`r = r + [x]`) est modifiée sur place.
 
 ### Entiers bornés
 
@@ -205,6 +206,7 @@ fn midpoint(lo: i32, hi: i32) -> i32
 - Sous une séquence ou un tuple, il n'y a pas de conversion : une `seq<i32>` n'est pas une `seq<int>`.
 - Une opération entre un entier borné et un `int` ou un `nat` se fait en `int`. `len(xs)` reste un `nat`, sans borne : `to_i32(len(xs))` demande `requires len(xs) <= 2147483647`, contrôlé à la frontière publique.
 - **Pour C#, préférez `i32` et `i64`.** Le `int` et le `nat` de Quod sont des entiers mathématiques ; en C# ce sont un `long`, calculé en `checked` : au-delà d'environ 9,2e18 une opération lève `OverflowException`, jamais un résultat faux, mais la preuve ne l'avait pas prévu. Avec `i32` et `i64`, le vérificateur prouve qu'aucune opération ne sort des bornes (`discount * net` est refusé tant que `net` n'est pas borné). `i32` est le `int` de C#, et `i64` son `long`.
+- **En Rust,** `int` et `nat` sont un `i64` calculé avec des opérations vérifiées (un dépassement provoque une panique), ou avec `--int big` un `Int` exact du runtime généré ; `i32` et `i64` sont natifs, leurs bornes prouvées (vérifiées avec `--runtime-checks` dans ce qui n'a pas été prouvé, car Rust boucle en release).
 - `/` et `%` sont euclidiens, comme pour `int`, dans tous les backends.
 - En Python, un paramètre est contrôlé contre ses bornes à la frontière publique ; les éléments d'une liste seulement avec `--check-requires all`, ce que dit la docstring. En C#, ce sont des `int` et des `long`. Un `struct` ou un cas contrôle tout ce qu'il contient à sa construction, en profondeur.
 
@@ -219,6 +221,7 @@ Depuis la 0.3, `char` est une valeur scalaire Unicode, et `string` est `seq<char
 `, donc les lignes d'un fichier écrit sous Windows, coupées à `'
 '`, se lisent une fois rognées. `quod run` calcule `split` et `join` par des boucles (leur `run_by`) : ils prennent un texte de toute longueur.
 - En Python, une chaîne est un `str` et un `char` un `str` d'un caractère. En C#, une chaîne est un `string` et un `char` un `int`, sa valeur scalaire. Les deux refusent un surrogate isolé à la frontière.
+- En Rust, une chaîne est un `Vec<char>` et un `char` un `char`. Les capacités existent aussi en Rust (`console::Console::new()`, `files::Files::new(racine)`, `clock::Clock::new()`, `rand::Rand::new()`, `net::Net::new(&["api.example.com"])`, chacune avec un moyen de lui donner ce dont un test a besoin) ; le réseau demande `ureq = "2"` dans le `Cargo.toml` de la crate.
 
 - **Une longue entrée :** une fonction qui finit par s'appeler elle-même s'exécute en boucle, quelle que soit la longueur. Sinon, la profondeur d'une récursion suit son entrée. Pour ce cas, `run_by` : les contrats lisent une définition par récursion, et le code exécute une boucle prouvée égale. La boucle ne peut pas exiger plus que la fonction qu'elle exécute, ni la rappeler.
 
@@ -572,7 +575,7 @@ Lisibles par un humain par défaut, en JSON avec `--json`. Une entrée par const
 
 ```
 quod check fichier.quod [--json] [--z3 CHEMIN] [--timeout SECONDES] [--budget SECONDES] [--require-contracts]
-quod build fichier.quod [--target python|csharp] [--namespace NOM] [--check-requires all] [-o DOSSIER] [--runtime-checks] [--require-contracts] [--json]
+quod build fichier.quod [--target python|csharp|rust] [--int 64|big] [--namespace NOM] [--check-requires all] [-o DOSSIER] [--runtime-checks] [--require-contracts] [--skip-proofs] [--json]
 quod run fichier.quod [--function NOM] [--files DOSSIER]   # vérifie, puis exécute main(c: console.Console) et affiche ce qu'il écrit
 quod seal fichier.quod [--fn NOM]... [--remove NOM]... [--lock FICHIER] [--accept]   # une personne enregistre les contrats dans contracts.lock (voir Contrats scellés) ; check, build, run et mcp refusent alors un contrat qui n'est ni le contrat scellé ni un raffinement prouvé ; --accept ne scelle que les propositions prouvées ; --lock FICHIER nomme le fichier de scellé
 quod mcp [--require-contracts] [--lock FICHIER]  # vérification, compilation, exécution et référence, servies à un agent IA (MCP, stdio)

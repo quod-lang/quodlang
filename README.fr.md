@@ -7,9 +7,9 @@ Pour le trouver, cherchez **quodlang** : *quod* seul est un mot courant. Site : 
 *Quod erat demonstrandum* : un langage de programmation conçu pour être **écrit par des agents IA**
 et **vérifié par la machine**. Le programme arrive avec sa démonstration.
 
-> **État : Quod 1.0.1, un langage jeune, qui avance.** Le compilateur vérifie les
+> **État : Quod 1.1.0, un langage jeune, qui avance.** Le compilateur vérifie les
 > types, prouve les contrats avec Z3, contrôle que chaque contrat détermine son résultat, et compile
-> vers Python et vers C#. Ses fonctions sont pures, sauf celles qui reçoivent une capacité : la console (elle écrit et lit des lignes), les fichiers, l'horloge, le hasard ou le réseau. Il a des
+> vers Python, C# et Rust. Ses fonctions sont pures, sauf celles qui reçoivent une capacité : la console (elle écrit et lit des lignes), les fichiers, l'horloge, le hasard ou le réseau. Il a des
 > dictionnaires et des ensembles, des types récursifs et `match`. Son compilateur est aussi écrit en Quod et vérifié, et donne les mêmes résultats que celui qui est livré ([selfhost/](selfhost/)). Des agents y ont écrit des programmes de 300 lignes à partir de la
 > seule référence. Ce qui a été mesuré est
 > [plus bas](#ce-quon-a-appris-jusquici). Il a peu servi hors de son auteur : **les retours et les
@@ -87,7 +87,15 @@ manque « `result == x` quand `x` est déjà dans l'intervalle ».
 deviennent de la documentation, pas des vérifications à l'exécution.
 `--target csharp` produit du C# dans la version demandée par `--csharp-version` (la plus récente par défaut ; `7.3` pour .NET Framework 4.7.2 ; pour le construire avec un projet .NET, voir [Quod.Build](packaging/Quod.Build/README.md)) : le `int` de Quod est un `long`
 calculé en `checked`, et un dépassement lève une exception au lieu de rendre un résultat faux (`i32` et
-`i64` ont leurs bornes prouvées).
+`i64` ont leurs bornes prouvées) ; `--int big` en fait un `BigInteger`, exact à toute taille.
+
+`--target rust` produit du Rust : un fichier par module (`app.rs`, avec `option.rs`, `strings.rs`... pour ce
+qu'il importe), à déclarer côte à côte dans une crate (`mod app; mod option;` dans `main.rs` ou `lib.rs`) ; le
+petit runtime est dans le fichier du module racine. Le `int` de Quod est un `i64` calculé avec des opérations
+vérifiées (un dépassement provoque une panique), ou avec `--int big` un `Int` exact du runtime ; une chaîne est un
+`Vec<char>` ; un paramètre est emprunté. Seule la bibliothèque standard de Rust est nécessaire, sauf pour le
+réseau : un programme qui importe `net` demande `ureq = "2"` (HTTPS par rustls) dans son `Cargo.toml`, et
+`quod build` le rappelle.
 
 ## Ce que Quod ne sait pas faire encore
 
@@ -100,8 +108,8 @@ calculé en `checked`, et un dépassement lève une exception au lieu de rendre 
 
 | Dossier de ce dépôt | Contenu |
 |---|---|
-| [src/Quod/](src/Quod/) | Le compilateur, en **F#**, livré comme binaire **Native AOT** (pas besoin de .NET pour l'utiliser) : analyse, typage, vérification (Z3 en SMT-LIB), contrôle de complétude, génération Python et C#, serveur MCP |
-| [tests/](tests/) | Les tests du compilateur (xUnit), dont un test différentiel du Python généré contre l'évaluateur |
+| [src/Quod/](src/Quod/) | Le compilateur, en **F#**, livré comme binaire **Native AOT** (pas besoin de .NET pour l'utiliser) : analyse, typage, vérification (Z3 en SMT-LIB), contrôle de complétude, génération Python, C# et Rust, serveur MCP |
+| [tests/](tests/) | Les tests du compilateur (xUnit), dont des tests différentiels du Python et du Rust générés contre l'évaluateur |
 | [spec/](spec/) | Le langage : [référence](spec/quod-0.1.fr.md) (ce qui existe, tenue à jour bien que le nom du fichier dise 0.1), [brouillon du noyau](spec/kernel.fr.md) (où il va) |
 | [examples/](examples/) | Des programmes qui se vérifient, et [des programmes qui doivent être rejetés](examples/bugs/) |
 | [bench/](bench/README.fr.md) | **VerifBench** : la phase 0 (Python contre Dafny, écrits par des agents), et [les six tâches en Quod](bench/quod/README.fr.md), à la main et par un agent |
@@ -204,7 +212,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
    **Quod 0.15.3** : un module importé qui n'a pas changé n'est pas reprouvé, et `quod check --function NOM` prouve une seule fonction. **Quod 0.15.2** : le parser et le vérificateur de types de Quod, écrits en Quod et vérifiés ([selfhost/](selfhost/)), donnent les mêmes arbres, erreurs et arbres typés que ceux du compilateur ; les écrire a révélé quatre défauts du compilateur, corrigés. Depuis, le générateur de Python en Quod ([selfhost/codegen.quod](selfhost/codegen.quod), vérifié) donne le même Python que le compilateur, et le compilateur de Quod en Quod se compile lui-même : le Python qu'il écrit pour lui-même réécrit le même Python.
 10. **Quod 1.0** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.0.0)) : le compilateur de Quod est écrit en Quod et vérifié, du texte d'un programme à son verdict : lexer, parser, modules, vérificateur de types, vérificateur et générateur de Python ([selfhost/](selfhost/), [notes](selfhost/NOTES.md)). Le vérificateur en Quod écrit ce que lit z3 et transforme les réponses de z3 en rapports ; un petit hôte en Python lance z3 et affiche. Sur 41 programmes, il donne les mêmes rapports que `quod check`.
    **Quod 1.0.1** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.0.1)) : le générateur C# en Quod, le même C# que celui du compilateur, octet pour octet ; un plantage du vérificateur corrigé.
-11. **Plus tard** : une génération C, vers le code natif et WASM. **Quod 2.0 sera écrit en
+   **Quod 1.1** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.1.0)) : une génération Rust, vers le code natif et WASM : modules, capacités (le réseau par rustls), `--int big` et `--runtime-checks`.
+11. **Plus tard** : Quod dans le navigateur (WASM, par Rust), et le générateur Rust en Quod. **Quod 2.0 sera écrit en
    Quod.**
 
 Le développement se fait en public. Si vous écrivez du Dafny, ou laissez des agents écrire du code

@@ -194,6 +194,7 @@ fn decide(f: Field, threshold: i32) -> Decision
 - **Across modules:** `fields.Candidate`, `fields.Candidate("a", 1)`, `option.None`. In a `match`, the type is known, so a case is written by its short name: `Some(x)`.
 - **In Python,** frozen dataclasses, which check what their fields' types promise when they are built; a copy of a generic has names of its own, such as `Option__int_Some`.
 - **In C#,** immutable classes equal by value (`IEquatable<T>`, `==`, and a hash on what they hold), which copy the lists they are given and hand out views that cannot be cast back. An enum has a `Match` method with one function per case, which gives the caller the exhaustiveness of `match`. Nested in the class of the module: `Rules.Field`, and for an enum an abstract class with a sealed class per case: `Rules.Decision.Accepted`, whose fields are `Value`, or `F0`, `F1` if they have no name. Two underscores in a row are reserved for the compiler. A copy of a generic is a class of its own, `Option.Option_int`, and not a C# generic. A function whose name would be that of a type gets `Of`: `level` next to `Level` is `LevelOf`.
+- **In Rust,** structs and enums that derive `Clone`, `Eq`, `Ord` and `Hash` (the order of an enum is that of Quod: by the names of its cases); a field that holds its own type is boxed. A parameter is borrowed (`&T`), and a value is never shared: a local that Quod rebuilds (`r = r + [x]`) is changed in place.
 
 ### Bounded integers
 
@@ -214,6 +215,7 @@ fn midpoint(lo: i32, hi: i32) -> i32
 - Under a sequence or a tuple there is no conversion: a `seq<i32>` is not a `seq<int>`.
 - An operation between a bounded integer and an `int` or a `nat` is in `int`. `len(xs)` stays a `nat`, with no bound: `to_i32(len(xs))` needs `requires len(xs) <= 2147483647`, which is checked at the public boundary.
 - **For C#, prefer `i32` and `i64`.** Quod's `int` and `nat` are mathematical integers; in C# they are a `long`, computed in `checked`: beyond about 9.2e18 an operation raises `OverflowException`, never a wrong result, but the proof did not foresee it. `i32` is C#'s `int` and `i64` its `long`, and there the verifier proves that no operation leaves the bounds (`discount * net` is refused until `net` is bounded).
+- **In Rust,** `int` and `nat` are an `i64` computed with checked operations (an overflow panics), or with `--int big` an exact `Int` of the generated runtime; `i32` and `i64` are native, their bounds proved (checked with `--runtime-checks` in what was not proved, since Rust wraps in release).
 - `/` and `%` are Euclidean, as for `int`, in every backend.
 - In Python, a parameter is checked against its bounds at the public boundary; the elements of a list only with `--check-requires all`, which the docstring says. In C#, they are `int` and `long`. A struct or a case checks all it holds when it is built, in depth.
 
@@ -226,6 +228,7 @@ Since 0.3, `char` is a Unicode scalar value, and `string` is `seq<char>`: `len`,
 - `char` is not an integer. `'a' + 1` is a type error. `code(c)` gives its number, and `char_of(n)` the char, with the obligation that `n` be a scalar value (0 to 10FFFF, without D800 to DFFF). Two chars compare with `<` by their scalar values.
 - `import strings` gives the standard library, in Quod and proved with your program: `is_digit`, `is_space`, `is_letter` (ASCII), `starts_with`, `ends_with`, `occurs_at`, `find`, `trim`, `split`, `join`, `all_digits`, `is_int`, `parse_int`, `int_to_string`. A local file `strings.quod` hides it, with a warning.
 - In Python, a string is a `str` and a char a one-character `str`. In C#, a string is a `string` and a char an `int`, its scalar value. Both refuse a lone surrogate at the boundary.
+- In Rust, a string is a `Vec<char>` and a char a `char`. The capabilities are in Rust too (`console::Console::new()`, `files::Files::new(root)`, `clock::Clock::new()`, `rand::Rand::new()`, `net::Net::new(&["api.example.com"])`, each with a way to give it what a test needs); the network needs `ureq = "2"` in the `Cargo.toml` of the crate.
 
 - **A long input:** a function ending by calling itself runs as a loop, whatever the length. Otherwise the depth of a recursion follows its input. For that case, `run_by`: contracts read a definition by recursion, and code runs a loop proved equal. The loop cannot require more than the function it runs for, nor call it back.
 
@@ -600,7 +603,7 @@ Human-readable by default, JSON with `--json`. One entry per finding:
 
 ```
 quod check file.quod [--json] [--z3 PATH] [--timeout SECONDS] [--budget SECONDS] [--require-contracts]
-quod build file.quod [--target python|csharp] [--namespace NAME] [--check-requires all] [-o DIR] [--runtime-checks] [--require-contracts] [--json]
+quod build file.quod [--target python|csharp|rust] [--int 64|big] [--namespace NAME] [--check-requires all] [-o DIR] [--runtime-checks] [--require-contracts] [--skip-proofs] [--json]
 quod run file.quod [--function NAME] [--files DIR] [--allow-host HOST] [--header HOST LINE]   # check, then run main(c: console.Console) and print what it writes; --allow-host: a host that its requests may reach (none by default)
 quod seal file.quod [--fn NAME]... [--remove NAME]... [--lock FILE] [--accept]   # a person records the contracts in contracts.lock (see Sealed contracts); check, build, run and mcp then refuse a contract that is not the sealed one or a proved refinement of it; --accept seals the proved proposals only; --lock FILE names the lock
 quod mcp [--require-contracts] [--lock FILE]  # check, build, run and the reference, served to an AI agent (MCP, stdio)

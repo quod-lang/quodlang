@@ -7,9 +7,9 @@ Search for it as **quodlang**: *quod* alone is a common word. Site: [quod-lang.g
 *Quod erat demonstrandum*: a programming language designed to be **written by AI agents** and
 **checked by machines**. The program comes with its proof.
 
-> **Status: Quod 1.0.1, a young language that is moving.** The compiler checks types, proves
-> contracts with Z3, checks that every contract determines its result, and compiles to Python and
-> to C#. Functions are pure, except those that receive a capability: the console (it writes and reads lines), files, the clock, random numbers or the network. It has maps and sets, recursive types and `match`. Its compiler is also written in Quod and verified, and gives the same results as the shipped one ([selfhost/](selfhost/)). Agents wrote programs
+> **Status: Quod 1.1.0, a young language that is moving.** The compiler checks types, proves
+> contracts with Z3, checks that every contract determines its result, and compiles to Python,
+> C# and Rust. Functions are pure, except those that receive a capability: the console (it writes and reads lines), files, the clock, random numbers or the network. It has maps and sets, recursive types and `match`. Its compiler is also written in Quod and verified, and gives the same results as the shipped one ([selfhost/](selfhost/)). Agents wrote programs
 > of up to 300 lines in it from the reference alone. What was measured is
 > [below](#what-we-learned-so-far). It has had little use outside its author: **feedback and bug
 > reports are what it needs most.** [Download it](https://github.com/quod-lang/quodlang/releases/latest): z3 is included.
@@ -84,7 +84,14 @@ For `x = 0` in `[-1, 0]`, both `0` (the right answer) and `-1` satisfy the contr
 `quod build file.quod --target python` then generates a Python module: proved contracts become
 documentation, not run-time checks. `--target csharp` generates C# in the version you ask for with `--csharp-version` (the newest by default; `7.3` for .NET Framework 4.7.2); to build it with a .NET project, see [Quod.Build](packaging/Quod.Build/README.md) (so .NET Framework 4.7.2 as well
 as .NET): Quod's `int` is a `long` computed in `checked`, and an overflow throws instead of returning a wrong
-result (`i32` and `i64` have their bounds proved).
+result (`i32` and `i64` have their bounds proved); `--int big` makes it a `BigInteger`, exact at any size.
+
+`--target rust` generates Rust: one file per module (`app.rs`, with `option.rs`, `strings.rs`... for what it
+imports), to declare side by side in a crate (`mod app; mod option;` in `main.rs` or `lib.rs`); the small runtime
+is in the file of the root module. Quod's `int` is an `i64` computed with checked operations (an overflow
+panics), or with `--int big` an exact `Int` of the runtime; a string is a `Vec<char>`; a parameter is
+borrowed. Only Rust's standard library is needed, except for the network: a program that imports `net`
+needs `ureq = "2"` (HTTPS through rustls) in its `Cargo.toml`, and `quod build` says so.
 
 ## What Quod cannot do yet
 
@@ -97,8 +104,8 @@ result (`i32` and `i64` have their bounds proved).
 
 | Folder of this repository | Content |
 |---|---|
-| [src/Quod/](src/Quod/) | The compiler, in **F#**, shipped as a **Native AOT** binary (no .NET needed to run it): parser, type checker, verifier (Z3 through SMT-LIB), completeness check, Python and C# backends, MCP server |
-| [tests/](tests/) | The compiler's tests (xUnit), among them a differential test of the generated Python against the evaluator |
+| [src/Quod/](src/Quod/) | The compiler, in **F#**, shipped as a **Native AOT** binary (no .NET needed to run it): parser, type checker, verifier (Z3 through SMT-LIB), completeness check, Python, C# and Rust backends, MCP server |
+| [tests/](tests/) | The compiler's tests (xUnit), among them differential tests of the generated Python and Rust against the evaluator |
 | [spec/](spec/) | The language: [reference](spec/quod-0.1.md) (what exists, kept up to date although the file name says 0.1), [kernel draft](spec/kernel.md) (where it is going) |
 | [examples/](examples/) | Programs that verify, and [programs that must be rejected](examples/bugs/) |
 | [bench/](bench/) | **VerifBench**: Phase 0 (Python vs Dafny, written by agents), and [the six tasks in Quod](bench/quod/), by hand and by an agent |
@@ -197,7 +204,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
    **Quod 0.15.3**: an imported module that has not changed is not proved again, and `quod check --function NAME` proves one function. **Quod 0.15.2**: the parser and the type checker of Quod, written in Quod and verified ([selfhost/](selfhost/)), give the same trees, errors and typed trees as the compiler's; writing them found four defects of the compiler, fixed. Since then, the generator of Python in Quod ([selfhost/codegen.quod](selfhost/codegen.quod), verified) gives the same Python as the compiler, and the compiler of Quod in Quod compiles itself: the Python it writes for itself writes the same Python again.
 10. **Quod 1.0** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.0.0)): the compiler of Quod is written in Quod and verified, from the text of a program to its verdict: lexer, parser, modules, type checker, verifier and Python generator ([selfhost/](selfhost/), [notes](selfhost/NOTES.md)). The verifier in Quod writes what z3 reads and turns z3's answers into the reports; a small Python host runs z3 and prints. On 41 programs it gives the same reports as `quod check`.
    **Quod 1.0.1** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.0.1)): the C# generator in Quod, the same C# as the compiler's, byte for byte; a crash of the verifier fixed.
-11. **Later**: a C backend, towards native code and WASM. **Quod 2.0 will be written in Quod.**
+   **Quod 1.1** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.1.0)): a Rust backend, towards native code and WASM: modules, the capabilities (the network through rustls), `--int big` and `--runtime-checks`.
+11. **Later**: Quod in the browser (WASM, through Rust), and the Rust generator in Quod. **Quod 2.0 will be written in Quod.**
 
 Development happens in the open. If you write Dafny, or let agents write code you need to trust,
 issues and discussions are very welcome.
