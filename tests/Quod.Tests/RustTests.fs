@@ -56,25 +56,27 @@ let rec private rsShow (m: string) (t: Ty) (x: string) : string =
     | TyTuple ts ->
         "format!(\"(" + (ts |> List.map (fun _ -> "{}") |> String.concat ", ") + ")\", "
         + (ts |> List.mapi (fun k c -> rsShow m c ("&(" + x + ")." + string k)) |> String.concat ", ") + ")"
-    | TyData d -> "show_" + m + "_" + shortName d.DataName + "(" + x + ")"
+    | TyData d -> "show_" + m + "_" + d.DataName.Replace(".", "__") + "(" + x + ")"
     | TyError -> "String::new()"
 
 /// The show function of each data type of module m.
 let private showFns (m: string) (types: DataDecl list) =
     [ for d in types ->
-        let name = m + "::" + Quod.CodegenRust.rsName (shortName d.DataName)
+        // a type of an imported module is in the Rust module of that name
+        let owner = match Quod.Modules.split d.DataName with Some o, _ -> o | None, _ -> m
+        let name = owner + "::" + Quod.CodegenRust.rsName (shortName d.DataName)
         let arm (c: DataCase) =
             let case = shortName c.CaseName
             let path = if d.IsStruct then name else name + "::" + Quod.CodegenRust.rsName case
             let binders = c.Fields |> List.mapi (fun k (f, _) -> Quod.CodegenRust.rsName f + ": b" + string k)
             let pattern = if d.IsStruct || not c.Fields.IsEmpty then path + " { " + String.concat ", " binders + (if binders.IsEmpty then "" else ", ") + ".. }" else path
             let text =
-                if c.Fields.IsEmpty then "\"" + case + "\".to_string()"
+                if c.Fields.IsEmpty then "\"" + c.CaseName + "\".to_string()"
                 else
-                    "format!(\"" + case + "(" + (c.Fields |> List.map (fun _ -> "{}") |> String.concat ", ") + ")\", "
+                    "format!(\"" + c.CaseName + "(" + (c.Fields |> List.map (fun _ -> "{}") |> String.concat ", ") + ")\", "
                     + (c.Fields |> List.mapi (fun k (_, ft) -> rsShow m ft ("&*b" + string k)) |> String.concat ", ") + ")"
             pattern + " => " + text
-        "fn show_" + m + "_" + shortName d.DataName + "(v: &" + name + ") -> String {\n    match v {\n        "
+        "fn show_" + m + "_" + d.DataName.Replace(".", "__") + "(v: &" + name + ") -> String {\n    match v {\n        "
         + (d.DataCases |> List.map arm |> String.concat ",\n        ") + ",\n    }\n}\n" ]
 
 let private runnerHead =
@@ -331,3 +333,99 @@ let ``what Rust cannot build yet is refused by Quod, with the reason`` () =
     match Quod.CodegenRust.generate "p.quod" typed (set [ "f" ]) with
     | Ok _ -> failwith "built"
     | Result.Error why -> Assert.Contains("at run time", why)
+
+
+let private geoModule =
+    """struct Point {
+  x: int,
+  y: int,
+}
+
+fn manhattan(a: Point, b: Point) -> nat {
+  let dx = if a.x >= b.x { a.x - b.x } else { b.x - a.x };
+  let dy = if a.y >= b.y { a.y - b.y } else { b.y - a.y };
+  dx + dy
+}
+"""
+
+let private appModule =
+    """import option
+import strings
+import maps
+import geo
+
+fn safe_div(a: int, b: int) -> option.Option<int> {
+  if b == 0 { option.None } else { option.Some(a / b) }
+}
+
+fn div_or(a: int, b: int, d: int) -> int { option.value_or(safe_div(a, b), d) }
+
+fn words(n: nat) -> seq<string> requires n <= 9 { strings.split(strings.trim("  a,bb,,c  "), ',') }
+
+fn number(n: int) -> string { strings.int_to_string(n) }
+
+fn tally(xs: seq<int>) -> map<int, nat> {
+  let mut m: map<int, nat> = map_of([]);
+  let mut i = 0;
+  while i < len(xs)
+    invariant 0 <= i && i <= len(xs)
+    decreases len(xs) - i
+  {
+    m = maps.count_up(m, xs[i]);
+    i = i + 1;
+  }
+  return m;
+}
+
+fn far(a: int, b: int) -> (nat, geo.Point) { (geo.manhattan(geo.Point(a, b), geo.Point(b, a)), geo.Point(a, b)) }
+
+fn maybe_point(a: int) -> option.Option<geo.Point> { if a > 0 { option.Some(geo.Point(a, a)) } else { option.None } }
+"""
+
+/// A program of modules: the standard library (option, strings, maps: generic functions and types) and a module
+/// of its own, whose struct the root builds and returns inside a copy of a generic of another module.
+[<Fact>]
+let ``a program with imports runs in Rust as in the evaluator`` () =
+    let dir = Directory.CreateTempSubdirectory("quod-rs-mod-").FullName
+    try
+        File.WriteAllText(Path.Combine(dir, "geo.quod"), geoModule)
+        let file = Path.Combine(dir, "app.quod")
+        File.WriteAllText(file, appModule)
+        // the proofs are not what this test is about: generated as `build --skip-proofs` does
+        match Quod.Pipeline.check file appModule { Quod.Pipeline.defaultSettings with AlreadyProved = true } with
+        | Quod.Pipeline.Checked(typed, r) ->
+            let generated =
+                match Quod.Pipeline.generate Quod.Pipeline.Rust file typed r false with
+                | Ok g -> g
+                | Result.Error why -> failwith why
+            let modules = ("app", generated.Code) :: generated.Imported
+            Assert.Equal<string list>([ "app"; "geo"; "maps"; "option"; "strings" ], modules |> List.map fst |> List.sort)
+            let rnd = Random 20261210
+            let ev = Evaluator(typed.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList)
+            let calls = ResizeArray()
+            let expected = ResizeArray()
+            for f in typed.Fns |> List.filter (fun f -> not (f.Name.Contains '.') && f.Params |> List.forall (fun p -> drawable p.Ty)) do
+                let mutable found, tries = 0, 0
+                while found < 10 && tries < 2000 do
+                    tries <- tries + 1
+                    let args = f.Params |> List.map (fun p -> randomValue rnd p.Ty)
+                    let env = List.map2 (fun (p: TParam) a -> p.Name, a) f.Params args |> Map.ofList
+                    if f.Requires |> List.forall (fun r -> ev.Holds(r, env) = Some true) then
+                        found <- found + 1
+                        match (try Some(ev.Run(f, args)) with _ -> None) with
+                        | Some value ->
+                            let label = f.Name + "." + string found
+                            let literals =
+                                List.map2 (fun (p: TParam) a -> (match p.Ty with TyInt | TyNat | TyBool -> "" | _ -> "&") + rsLiteral p.Ty a) f.Params args
+                                |> String.concat ", "
+                            let call = "&app::" + Quod.CodegenRust.rsName f.Name + "(" + literals + ")"
+                            calls.Add("        case(\"" + label + "\", || " + rsShow "app" f.Ret call + ");")
+                            expected.Add((label, valueText value))
+                        | None -> ()
+            Assert.True(expected.Count >= 50, "too few cases: " + string expected.Count)
+            let got = buildAndRun modules (showFns "app" typed.Types) (List.ofSeq calls)
+            for label, value in expected do
+                Assert.Equal(label + " = " + value, label + " = " + (match got.TryFind label with Some v -> v | None -> "<missing>"))
+        | other -> failwithf "%A" other
+    finally
+        try Directory.Delete(dir, true) with _ -> ()

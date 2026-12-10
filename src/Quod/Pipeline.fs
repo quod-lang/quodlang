@@ -355,7 +355,9 @@ let generate (target: Target) (file: string) (typed: Typed.TProgram) (r: Vcgen.V
             | CSharp options, Some "net" -> Ok(CodegenCSharp.modernize options.LangVersion (Capabilities.csharpNetRuntime options.Namespace))
             | Python allRequires, _ -> Ok(CodegenPython.generateWith source view (shortNames m) allRequires)
             | CSharp options, _ -> CodegenCSharp.generateIn source view typed (shortNames m) options
-            | Rust, _ -> CodegenRust.generate source view (shortNames m)
+            | Rust, Some("console" | "files" | "clock" | "rand" | "net") ->
+                Result.Error("not built: the Rust backend has no runtime for the module '" + m.Value + "' yet")
+            | Rust, _ -> CodegenRust.generateIn source view (shortNames m) m (Path.GetFileNameWithoutExtension file)
         // a copy of a generic of another module may hold a type of this file (review of 0.3)
         (match target with
          | CSharp _ -> CodegenCSharp.setRootClass file typed
@@ -365,14 +367,11 @@ let generate (target: Target) (file: string) (typed: Typed.TProgram) (r: Vcgen.V
         let collision =
             match target with
             | CSharp _ -> CodegenCSharp.collision file typed
-            | Rust when not (Codegen.importedModules typed).IsEmpty ->
-                Some "not built: the Rust backend does not build a program with imports yet"
-            | Rust -> None
-            | Python _ ->
+            | Python _ | Rust ->
                 (IO.Path.GetFileNameWithoutExtension file) :: Codegen.importedModules typed
                 |> List.groupBy (fun m -> m.ToLowerInvariant())
                 |> List.tryFind (fun (_, g) -> g.Length > 1)
-                |> Option.map (fun (_, g) -> "not built: " + (g |> List.map (fun m -> "'" + m + "'") |> String.concat " and ") + " would be one Python file where case is ignored (Windows, macOS): rename one")
+                |> Option.map (fun (_, g) -> "not built: " + (g |> List.map (fun m -> "'" + m + "'") |> String.concat " and ") + " would be one file where case is ignored (Windows, macOS): rename one")
         match collision with
         | Some why -> Result.Error why
         | None ->

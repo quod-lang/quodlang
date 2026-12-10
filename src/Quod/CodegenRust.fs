@@ -39,8 +39,18 @@ let private isCopy (t: Ty) =
     | TyInt | TyNat | TyI32 | TyI64 | TyBool | TyChar | TyError -> true
     | _ -> false
 
+/// The module being generated (None: the root file) and the Rust module of the root file. Per thread: tests
+/// generate in parallel.
+let private place = new Threading.ThreadLocal<string option * string>(fun () -> (None, ""))
+
+/// The Rust path of an item of Quod module m (None: the root file), from the module being generated: its own
+/// name, or through the parent of both, where every module of a program is declared side by side.
+let private pathOf (m: string option) (name: string) =
+    let current, root = place.Value
+    if m = current then name else "super::" + rsName (defaultArg m root) + "::" + name
+
 /// The name of a data type in Rust (a copy of a generic has its own: `Option_int`).
-let private typeName (d: DataDecl) = rsName (shortName d.DataName)
+let private typeName (d: DataDecl) = pathOf (fst (Quod.Modules.split d.DataName)) (rsName (shortName d.DataName))
 
 /// Does a value of type t hold a value of the data type `target` without a collection in between? Such a
 /// field is boxed: a Rust type cannot hold itself by value.
@@ -269,7 +279,9 @@ type private Gen(std: bool) =
             let text = "((" + g.Value lo + ")..(" + g.Value hi + "))" + (match q with Syntax.Forall -> ".all" | Syntax.Exists -> ".any") + "(|" + rsName v + "| " + g.Value body + ")"
             refs <- saved
             text
-        | ECall(f, args) -> "quod_f_" + f + "(" + (args |> List.map (fun a -> if isCopy a.Ty then g.Value a else g.Ref a) |> String.concat ", ") + ")"
+        | ECall(f, args) ->
+            let m, short = Quod.Modules.split f
+            pathOf (if m.IsNone then fst place.Value else m) ("quod_f_" + short) + "(" + (args |> List.map (fun a -> if isCopy a.Ty then g.Value a else g.Ref a) |> String.concat ", ") + ")"
         | ENeg x -> if isInt then "quod_rt::neg(" + g.Value x + ")" else "(-" + g.Value x + ")"
         | ENot x -> "(!" + g.Value x + ")"
         | EArith(op, a, b) ->
@@ -412,7 +424,8 @@ type private Gen(std: bool) =
             for r in enforced do
                 sb.Append("    assert!(").Append(g.Value r).Append(", \"").Append((f.Name + ": requires " + Printer.exprText (toSyntax r)).Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("{", "{{").Replace("}", "}}")).Append("\");\n") |> ignore
             sb.Append("    quod_f_").Append(f.Name).Append("(").Append(f.Params |> List.map (fun p -> rsName p.Name) |> String.concat ", ").Append(")\n}\n\n") |> ignore
-        sb.Append(signature ("quod_f_" + f.Name)).Append(" {\n") |> ignore
+        // the other modules of the program call it too
+        sb.Append("pub(super) ").Append(signature ("quod_f_" + f.Name)).Append(" {\n") |> ignore
         refs <- f.Params |> List.filter (fun p -> not (isCopy p.Ty)) |> List.map (fun p -> p.Name) |> Set.ofList
         // a parameter the body changes (a tail call made a loop) becomes a local of its own
         for p in f.Params |> List.filter (fun p -> assigned.Contains p.Name) do
@@ -429,13 +442,14 @@ type private Gen(std: bool) =
             | _ -> sb.Append("    unreachable!()\n") |> ignore
         sb.Append("}\n") |> ignore
 
-/// Generate the Rust module of a program of one file. Error when the program uses what the Rust backend
-/// does not have yet: imports, capabilities, an integer literal past 64 bits, runtime checks.
-let generate (sourceFile: string) (prog: TProgram) (checks: Set<string>) : Result<string, string> =
+/// Generate the Rust module of one Quod module (`m`, None for the root file, whose Rust module is `root`) from
+/// its view (Codegen.moduleView). The modules of a program are declared side by side (`mod app; mod option;`).
+/// Error when the program uses what the Rust backend does not have yet: capabilities, an integer literal past
+/// 64 bits, runtime checks.
+let generateIn (sourceFile: string) (prog: TProgram) (checks: Set<string>) (m: string option) (root: string) : Result<string, string> =
     if not checks.IsEmpty then Result.Error "the Rust backend does not check contracts at run time yet: prove the program, or build for Python or C#"
-    elif prog.Fns |> List.exists (fun f -> f.Name.Contains '.') || prog.Types |> List.exists (fun d -> d.DataName.Contains '.') then
-        Result.Error "the Rust backend does not build a program with imports yet"
     else
+    place.Value <- (m, root)
     try
         let declared =
             (prog.Types |> List.collect (fun d -> shortName d.DataName :: (d.DataCases |> List.map (fun c -> shortName c.CaseName))))
@@ -472,6 +486,10 @@ let generate (sourceFile: string) (prog: TProgram) (checks: Set<string>) : Resul
             g.Function(sb, f, f)
         Ok(sb.ToString())
     with Failure why -> Result.Error why
+
+/// The Rust module of a program of one file.
+let generate (sourceFile: string) (prog: TProgram) (checks: Set<string>) : Result<string, string> =
+    generateIn sourceFile prog checks None (IO.Path.GetFileNameWithoutExtension sourceFile)
 
 /// The file the module is written to: `name.rs`.
 let outputFile (sourceFile: string) = IO.Path.GetFileNameWithoutExtension sourceFile + ".rs"
