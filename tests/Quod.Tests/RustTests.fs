@@ -33,8 +33,11 @@ let rec private drawable (t: Ty) =
     | TyTuple ts -> List.forall drawable ts
     | _ -> false
 
-let rec private rsLiteral (t: Ty) (v: Value) =
+/// `big`: the module whose Int an int literal is (--int big).
+let rec private rsLiteralIn (big: string option) (t: Ty) (v: Value) =
+    let rsLiteral = rsLiteralIn big
     match t, v with
+    | (TyInt | TyNat), VInt n when big.IsSome -> big.Value + "::Int::from(" + n.ToString() + ")"
     | _, VInt n -> if n.Sign < 0 then "(" + n.ToString() + ")" else n.ToString()
     | _, VBool b -> if b then "true" else "false"
     | TySeq e, VSeq xs -> "vec![" + (xs |> List.map (rsLiteral e) |> String.concat ", ") + "]"
@@ -43,6 +46,15 @@ let rec private rsLiteral (t: Ty) (v: Value) =
         "[" + (entries |> List.map (fun (a, b) -> "(" + rsLiteral k a + ", " + rsLiteral x b + ")") |> String.concat ", ") + "].into_iter().collect::<std::collections::BTreeMap<_, _>>()"
     | TyTuple ts, VTuple xs -> "(" + (List.map2 rsLiteral ts xs |> String.concat ", ") + (if ts.Length = 1 then ",)" else ")")
     | _ -> failwith "a value that does not fit its type"
+
+let private rsLiteral = rsLiteralIn None
+
+/// An argument: an int is passed as it is, or borrowed when it is an Int.
+let private rsArgument (big: string option) (t: Ty) (v: Value) =
+    (match t with
+     | TyInt | TyNat when big.IsNone -> ""
+     | TyBool -> ""
+     | _ -> "&") + rsLiteralIn big t v
 
 /// Rust code giving the text Quod's valueText gives, for `x`, a `&T`. Data types through `show_<module>_<type>`.
 let rec private rsShow (m: string) (t: Ty) (x: string) : string =
@@ -273,8 +285,7 @@ fn first_pos(xs: seq<int>) -> int
 
 /// The programs of the repository and the features above, on random inputs that satisfy the requires: the
 /// same results as the evaluator.
-[<Fact>]
-let ``the programs of the repository run in Rust as in the evaluator`` () =
+let private repositoryPrograms (big: bool) =
     let bench = [ "binary_search"; "bounded_queue"; "max_subarray"; "merge_intervals"; "rle_encode"; "rotate" ]
     let programs =
         [ for t in bench -> File.ReadAllText(Path.Combine(repoRoot, "bench", "quod", t, "solution.quod"))
@@ -294,7 +305,7 @@ let ``the programs of the repository run in Rust as in the evaluator`` () =
     for i, src in List.indexed programs do
         let typed = typedOf src
         let m = "p" + string i
-        match Quod.CodegenRust.generate "p.quod" typed Set.empty with
+        match Quod.CodegenRust.generateWith "p.quod" typed Set.empty big with
         | Ok code -> modules.Add((m, code))
         | Result.Error why -> failwith why
         shows.AddRange(showFns m typed.Types)
@@ -311,7 +322,7 @@ let ``the programs of the repository run in Rust as in the evaluator`` () =
                     | Some value ->
                         let label = m + "." + f.Name + "." + string found
                         let literals =
-                            List.map2 (fun (p: TParam) a -> (match p.Ty with TyInt | TyNat | TyBool -> "" | _ -> "&") + rsLiteral p.Ty a) f.Params args
+                            List.map2 (fun (p: TParam) a -> rsArgument (if big then Some m else None) p.Ty a) f.Params args
                             |> String.concat ", "
                         let call = m + "::" + Quod.CodegenRust.rsName f.Name + "(" + literals + ")"
                         calls.Add("        case(\"" + label + "\", || " + rsShow m f.Ret ("&" + call) + ");")
@@ -319,6 +330,58 @@ let ``the programs of the repository run in Rust as in the evaluator`` () =
                     | None -> ()
     Assert.True(expected.Count > 150, "too few cases: " + string expected.Count)
     let got = buildAndRun (List.ofSeq modules) (List.ofSeq shows) (List.ofSeq calls)
+    for label, value in expected do
+        Assert.Equal(label + " = " + value, label + " = " + (match got.TryFind label with Some v -> v | None -> "<missing>"))
+
+[<Fact>]
+let ``the programs of the repository run in Rust as in the evaluator`` () = repositoryPrograms false
+
+// --int big: the same results, Quod's int being the runtime's own exact Int
+[<Fact>]
+let ``they run the same with big integers`` () = repositoryPrograms true
+
+/// Past 64 bits: the Int of the runtime against the evaluator's integers, on values that overflow an i64.
+[<Fact>]
+let ``with big integers, an int is exact beyond an i64`` () =
+    let src =
+        "fn sq(x: int) -> int { x * x }
+"
+        + "fn big() -> int { 100000000000000000000 }
+"
+        + "fn arith(a: int, b: int) -> (int, int, int, int) requires b != 0 { (a * a * a * a * a, (a * a * a * a * a) / b, (a * a * a * a * a) % b, -(a * a * a * a * a) - b) }
+"
+        + "fn pow2(n: nat) -> int decreases n { if n == 0 { 1 } else { 2 * pow2(n - 1) } }
+"
+        + "fn narrow(x: int) -> i64 requires -5 <= x && x <= 5 { to_i64(x * 1000000000000) }
+"
+        + "fn cmp(n: nat) -> bool { pow2(n) > 9223372036854775807 }
+"
+    let typed = typedOf src
+    let code = match Quod.CodegenRust.generateWith "p.quod" typed Set.empty true with Ok c -> c | Result.Error why -> failwith why
+    let ev = Evaluator(typed.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList)
+    let cases =
+        [ "sq", [ VInt(bigint 4000000000L) ]
+          "sq", [ VInt(bigint -9223372036854775807L) ]
+          "big", []
+          "arith", [ VInt(bigint 12345L); VInt(bigint 7L) ]
+          "arith", [ VInt(bigint -98765L); VInt(bigint -13L) ]
+          "arith", [ VInt(bigint 98765L); VInt(bigint -1000000007L) ]
+          "arith", [ VInt(bigint -3L); VInt(bigint 2L) ]
+          "pow2", [ VInt(bigint 63) ]
+          "pow2", [ VInt(bigint 64) ]
+          "pow2", [ VInt(bigint 130) ]
+          "narrow", [ VInt(bigint -5) ]
+          "cmp", [ VInt(bigint 62) ]
+          "cmp", [ VInt(bigint 63) ] ]
+    let calls = ResizeArray()
+    let expected = ResizeArray()
+    for k, (name, args) in List.indexed cases do
+        let f = typed.Fns |> List.find (fun f -> f.Name = name)
+        let label = name + "." + string k
+        let literals = List.map2 (fun (p: TParam) a -> rsArgument (Some "p0") p.Ty a) f.Params args |> String.concat ", "
+        calls.Add("        case(\"" + label + "\", || " + rsShow "p0" f.Ret ("&p0::" + name + "(" + literals + ")") + ");")
+        expected.Add((label, valueText (ev.Run(f, args))))
+    let got = buildAndRun [ "p0", code ] [] (List.ofSeq calls)
     for label, value in expected do
         Assert.Equal(label + " = " + value, label + " = " + (match got.TryFind label with Some v -> v | None -> "<missing>"))
 
@@ -384,8 +447,7 @@ fn maybe_point(a: int) -> option.Option<geo.Point> { if a > 0 { option.Some(geo.
 
 /// A program of modules: the standard library (option, strings, maps: generic functions and types) and a module
 /// of its own, whose struct the root builds and returns inside a copy of a generic of another module.
-[<Fact>]
-let ``a program with imports runs in Rust as in the evaluator`` () =
+let private withImports (big: bool) =
     let dir = Directory.CreateTempSubdirectory("quod-rs-mod-").FullName
     try
         File.WriteAllText(Path.Combine(dir, "geo.quod"), geoModule)
@@ -395,7 +457,7 @@ let ``a program with imports runs in Rust as in the evaluator`` () =
         match Quod.Pipeline.check file appModule { Quod.Pipeline.defaultSettings with AlreadyProved = true } with
         | Quod.Pipeline.Checked(typed, r) ->
             let generated =
-                match Quod.Pipeline.generate Quod.Pipeline.Rust file typed r false with
+                match Quod.Pipeline.generate (Quod.Pipeline.Rust big) file typed r false with
                 | Ok g -> g
                 | Result.Error why -> failwith why
             let modules = ("app", generated.Code) :: generated.Imported
@@ -416,7 +478,7 @@ let ``a program with imports runs in Rust as in the evaluator`` () =
                         | Some value ->
                             let label = f.Name + "." + string found
                             let literals =
-                                List.map2 (fun (p: TParam) a -> (match p.Ty with TyInt | TyNat | TyBool -> "" | _ -> "&") + rsLiteral p.Ty a) f.Params args
+                                List.map2 (fun (p: TParam) a -> rsArgument (if big then Some "app" else None) p.Ty a) f.Params args
                                 |> String.concat ", "
                             let call = "&app::" + Quod.CodegenRust.rsName f.Name + "(" + literals + ")"
                             calls.Add("        case(\"" + label + "\", || " + rsShow "app" f.Ret call + ");")
@@ -429,3 +491,10 @@ let ``a program with imports runs in Rust as in the evaluator`` () =
         | other -> failwithf "%A" other
     finally
         try Directory.Delete(dir, true) with _ -> ()
+
+[<Fact>]
+let ``a program with imports runs in Rust as in the evaluator`` () = withImports false
+
+// one Int for the whole program: the modules use the runtime of the root file
+[<Fact>]
+let ``a program with imports runs the same with big integers`` () = withImports true

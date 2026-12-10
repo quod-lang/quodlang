@@ -292,7 +292,8 @@ type Target =
     /// With all the requires checked at the public boundary (--check-requires all)?
     | Python of allRequires: bool
     | CSharp of CodegenCSharp.Options
-    | Rust
+    /// With Quod's int exact at any size (--int big)?
+    | Rust of bigIntegers: bool
 
 /// The target named on the command line or in a tool call.
 let targetOf (name: string) (ns: string option) (allRequires: bool) (csharpVersion: string option) (bigIntegers: bool) : Result<Target, string> =
@@ -306,8 +307,7 @@ let targetOf (name: string) (ns: string option) (allRequires: bool) (csharpVersi
             match CodegenCSharp.parseLangVersion v with
             | Result.Error why -> Result.Error why
             | Ok lang -> Ok(CSharp { Namespace = defaultArg ns CodegenCSharp.defaultOptions.Namespace; CheckAllRequires = allRequires; LangVersion = lang; BigIntegers = bigIntegers })
-    | "rust" when bigIntegers -> Result.Error "--int big is not available for Rust yet: Quod's int is a checked i64 there"
-    | "rust" -> Ok Rust
+    | "rust" -> Ok(Rust bigIntegers)
     | t -> Result.Error("unknown target '" + t + "' (python, csharp or rust)")
 
 /// The code of a file and of the modules it imports (by name), and the functions not fully proved.
@@ -321,7 +321,7 @@ let outputOf (target: Target) (file: string) =
     match target with
     | Python _ -> Path.GetFileNameWithoutExtension file + ".py"
     | CSharp _ -> CodegenCSharp.outputFile file
-    | Rust -> CodegenRust.outputFile file
+    | Rust _ -> CodegenRust.outputFile file
 
 /// What `build` does with a checked program: the generated code, with the functions whose
 /// contracts are checked at run time (--runtime-checks), or why it is not built.
@@ -355,9 +355,9 @@ let generate (target: Target) (file: string) (typed: Typed.TProgram) (r: Vcgen.V
             | CSharp options, Some "net" -> Ok(CodegenCSharp.modernize options.LangVersion (Capabilities.csharpNetRuntime options.Namespace))
             | Python allRequires, _ -> Ok(CodegenPython.generateWith source view (shortNames m) allRequires)
             | CSharp options, _ -> CodegenCSharp.generateIn source view typed (shortNames m) options
-            | Rust, Some("console" | "files" | "clock" | "rand" | "net") ->
+            | Rust _, Some("console" | "files" | "clock" | "rand" | "net") ->
                 Result.Error("not built: the Rust backend has no runtime for the module '" + m.Value + "' yet")
-            | Rust, _ -> CodegenRust.generateIn source view (shortNames m) m (Path.GetFileNameWithoutExtension file)
+            | Rust bigIntegers, _ -> CodegenRust.generateIn source view typed (shortNames m) m (Path.GetFileNameWithoutExtension file) bigIntegers
         // a copy of a generic of another module may hold a type of this file (review of 0.3)
         (match target with
          | CSharp _ -> CodegenCSharp.setRootClass file typed
@@ -367,7 +367,7 @@ let generate (target: Target) (file: string) (typed: Typed.TProgram) (r: Vcgen.V
         let collision =
             match target with
             | CSharp _ -> CodegenCSharp.collision file typed
-            | Python _ | Rust ->
+            | Python _ | Rust _ ->
                 (IO.Path.GetFileNameWithoutExtension file) :: Codegen.importedModules typed
                 |> List.groupBy (fun m -> m.ToLowerInvariant())
                 |> List.tryFind (fun (_, g) -> g.Length > 1)

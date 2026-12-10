@@ -33,11 +33,18 @@ let rsName (n: string) =
 /// The Rust items of the generated code that a type or a case of the program could hide.
 let private stdNames = set [ "Vec"; "Box"; "BTreeMap"; "BTreeSet"; "String"; "Option"; "Some"; "None" ]
 
+/// Quod's int is exact at any size (--int big): a `quod_rt::Int`, not an i64. Per thread, as `place` below.
+let private big = new Threading.ThreadLocal<bool>(fun () -> false)
+
 /// Values of these types are `Copy`: passed and kept as they are, never borrowed.
 let private isCopy (t: Ty) =
     match t with
-    | TyInt | TyNat | TyI32 | TyI64 | TyBool | TyChar | TyError -> true
+    | TyInt | TyNat -> not big.Value
+    | TyI32 | TyI64 | TyBool | TyChar | TyError -> true
     | _ -> false
+
+/// Quod's int and nat, whatever their Rust type.
+let private isInteger (t: Ty) = t = TyInt || t = TyNat
 
 /// The module being generated (None: the root file) and the Rust module of the root file. Per thread: tests
 /// generate in parallel.
@@ -77,14 +84,19 @@ let private escaped (quote: char) (scalars: int list) =
         | _ -> Char.ConvertFromUtf32 v
     scalars |> List.map one |> String.concat ""
 
-/// The runtime of every generated module: the operations whose Rust form is not one expression.
-let private runtime =
+/// The runtime, in the module of the root file (the others use it from there): the operations whose Rust form
+/// is not one expression.
+let private runtimeHead =
     """
 /// What Quod's semantics need that Rust does not write in one expression.
 #[allow(dead_code)]
-mod quod_rt {
+pub mod quod_rt {
     use std::collections::{BTreeMap, BTreeSet};
+"""
 
+/// Quod's int as a checked i64.
+let private runtimeI64 =
+    """
     const OVERFLOW: &str = "Quod int overflow: the value does not fit in 64 bits (build with --int big)";
 
     #[inline] pub fn add(a: i64, b: i64) -> i64 { a.checked_add(b).expect(OVERFLOW) }
@@ -94,14 +106,214 @@ mod quod_rt {
     /// Euclidean, as in Quod: the remainder is never negative.
     #[inline] pub fn div(a: i64, b: i64) -> i64 { a.checked_div_euclid(b).expect(OVERFLOW) }
     #[inline] pub fn rem(a: i64, b: i64) -> i64 { a.checked_rem_euclid(b).expect(OVERFLOW) }
+"""
 
+/// Quod's int exact at any size (--int big), without a crate: an i64 while the value fits, and past it a sign and
+/// digits of 32 bits. A value has one form only (an i64 whenever it fits), so the derived equality and hash hold.
+let private runtimeBig =
+    """
+    use std::cmp::Ordering;
+    use std::fmt;
+
+    #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+    pub enum Int {
+        S(i64),
+        /// negative?, magnitude (least significant digit first, no leading zero): never fits an i64
+        B(bool, Vec<u32>),
+    }
+
+    fn mag_of(v: i64) -> (bool, Vec<u32>) {
+        let mut m = v.unsigned_abs();
+        let mut d = Vec::new();
+        while m > 0 { d.push(m as u32); m >>= 32; }
+        (v < 0, d)
+    }
+    fn make(neg: bool, mut d: Vec<u32>) -> Int {
+        while d.last() == Some(&0) { d.pop(); }
+        if d.len() <= 2 {
+            let m = d.iter().rev().fold(0u64, |a, &x| (a << 32) | x as u64);
+            if !neg && m <= i64::MAX as u64 { return Int::S(m as i64); }
+            if neg && m <= 1u64 << 63 { return Int::S((m as i128).wrapping_neg() as i64); }
+        }
+        Int::B(neg, d)
+    }
+    fn parts(a: &Int) -> (bool, Vec<u32>) { match a { Int::S(v) => mag_of(*v), Int::B(n, d) => (*n, d.clone()) } }
+    fn cmp_mag(a: &[u32], b: &[u32]) -> Ordering { a.len().cmp(&b.len()).then_with(|| a.iter().rev().cmp(b.iter().rev())) }
+    fn add_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
+        let mut r = Vec::with_capacity(a.len().max(b.len()) + 1);
+        let mut carry = 0u64;
+        for i in 0..a.len().max(b.len()) {
+            let s = carry + *a.get(i).unwrap_or(&0) as u64 + *b.get(i).unwrap_or(&0) as u64;
+            r.push(s as u32);
+            carry = s >> 32;
+        }
+        if carry > 0 { r.push(carry as u32); }
+        r
+    }
+    /// a - b, with a >= b
+    fn sub_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
+        let mut r = Vec::with_capacity(a.len());
+        let mut borrow = 0i64;
+        for i in 0..a.len() {
+            let mut s = a[i] as i64 - *b.get(i).unwrap_or(&0) as i64 - borrow;
+            borrow = if s < 0 { s += 1 << 32; 1 } else { 0 };
+            r.push(s as u32);
+        }
+        while r.last() == Some(&0) { r.pop(); }
+        r
+    }
+    fn mul_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
+        let mut r = vec![0u32; a.len() + b.len()];
+        for (i, &x) in a.iter().enumerate() {
+            let mut carry = 0u64;
+            for (j, &y) in b.iter().enumerate() {
+                let t = r[i + j] as u64 + x as u64 * y as u64 + carry;
+                r[i + j] = t as u32;
+                carry = t >> 32;
+            }
+            let mut k = i + b.len();
+            while carry > 0 { let t = r[k] as u64 + carry; r[k] = t as u32; carry = t >> 32; k += 1; }
+        }
+        while r.last() == Some(&0) { r.pop(); }
+        r
+    }
+    /// Quotient and remainder of magnitudes, b not zero: one bit at a time, for the rare values past an i64.
+    fn divmod_mag(a: &[u32], b: &[u32]) -> (Vec<u32>, Vec<u32>) {
+        let mut q = vec![0u32; a.len()];
+        let mut r: Vec<u32> = Vec::new();
+        for i in (0..a.len() * 32).rev() {
+            let mut carry = (a[i / 32] >> (i % 32)) & 1;
+            for d in r.iter_mut() { let next = *d >> 31; *d = (*d << 1) | carry; carry = next; }
+            if carry > 0 { r.push(carry); }
+            if cmp_mag(&r, b) != Ordering::Less { r = sub_mag(&r, b); q[i / 32] |= 1 << (i % 32); }
+        }
+        while q.last() == Some(&0) { q.pop(); }
+        (q, r)
+    }
+    fn add_parts(a: (bool, Vec<u32>), b: (bool, Vec<u32>)) -> Int {
+        if a.0 == b.0 { make(a.0, add_mag(&a.1, &b.1)) }
+        else if cmp_mag(&a.1, &b.1) != Ordering::Less { make(a.0, sub_mag(&a.1, &b.1)) }
+        else { make(b.0, sub_mag(&b.1, &a.1)) }
+    }
+
+    impl Int {
+        pub fn from(v: i64) -> Int { Int::S(v) }
+        /// A literal past an i64.
+        pub fn parse(s: &str) -> Int {
+            let (neg, digits) = match s.strip_prefix('-') { Some(rest) => (true, rest), None => (false, s) };
+            let mut m: Vec<u32> = Vec::new();
+            for c in digits.chars() {
+                m = add_mag(&mul_mag(&m, &[10]), &[c.to_digit(10).unwrap()]);
+                while m.last() == Some(&0) { m.pop(); }
+            }
+            make(neg, m)
+        }
+        pub fn is_negative(&self) -> bool { match self { Int::S(v) => *v < 0, Int::B(n, _) => *n } }
+        /// The value as an i64: proved to fit where it is asked.
+        pub fn to_i64(&self) -> i64 { match self { Int::S(v) => *v, Int::B(..) => panic!("an int past 64 bits where a bounded integer is expected") } }
+        pub fn to_usize(&self) -> usize { self.to_i64() as usize }
+        /// lo, lo + 1, ..., hi - 1
+        pub fn range(lo: &Int, hi: &Int) -> Range { Range { at: lo.clone(), end: hi.clone() } }
+    }
+
+    pub struct Range { at: Int, end: Int }
+    impl Iterator for Range {
+        type Item = Int;
+        fn next(&mut self) -> Option<Int> {
+            if self.at >= self.end { return None; }
+            let v = self.at.clone();
+            self.at = add(&v, &Int::S(1));
+            Some(v)
+        }
+    }
+
+    impl Ord for Int {
+        fn cmp(&self, other: &Int) -> Ordering {
+            if let (Int::S(x), Int::S(y)) = (self, other) { return x.cmp(y); }
+            let (an, ad) = parts(self);
+            let (bn, bd) = parts(other);
+            match (an, bn) {
+                (false, true) => Ordering::Greater,
+                (true, false) => Ordering::Less,
+                (false, false) => cmp_mag(&ad, &bd),
+                (true, true) => cmp_mag(&bd, &ad),
+            }
+        }
+    }
+    impl PartialOrd for Int { fn partial_cmp(&self, other: &Int) -> Option<Ordering> { Some(self.cmp(other)) } }
+
+    impl fmt::Display for Int {
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            match self {
+                Int::S(v) => write!(f, "{}", v),
+                Int::B(neg, d) => {
+                    let mut m = d.clone();
+                    let mut chunks = Vec::new();
+                    while !m.is_empty() {
+                        let mut rem = 0u64;
+                        for x in m.iter_mut().rev() { let t = (rem << 32) | *x as u64; *x = (t / 1_000_000_000) as u32; rem = t % 1_000_000_000; }
+                        while m.last() == Some(&0) { m.pop(); }
+                        chunks.push(rem);
+                    }
+                    let mut s = if *neg { String::from("-") } else { String::new() };
+                    s.push_str(&chunks.last().unwrap().to_string());
+                    for c in chunks.iter().rev().skip(1) { s.push_str(&format!("{:09}", c)); }
+                    write!(f, "{}", s)
+                }
+            }
+        }
+    }
+
+    pub fn add(a: &Int, b: &Int) -> Int {
+        if let (Int::S(x), Int::S(y)) = (a, b) { if let Some(v) = x.checked_add(*y) { return Int::S(v); } }
+        add_parts(parts(a), parts(b))
+    }
+    pub fn sub(a: &Int, b: &Int) -> Int {
+        if let (Int::S(x), Int::S(y)) = (a, b) { if let Some(v) = x.checked_sub(*y) { return Int::S(v); } }
+        let (bn, bd) = parts(b);
+        add_parts(parts(a), (!bn && !bd.is_empty(), bd))
+    }
+    pub fn mul(a: &Int, b: &Int) -> Int {
+        if let (Int::S(x), Int::S(y)) = (a, b) { if let Some(v) = x.checked_mul(*y) { return Int::S(v); } }
+        let (an, ad) = parts(a);
+        let (bn, bd) = parts(b);
+        make(an != bn, mul_mag(&ad, &bd))
+    }
+    pub fn neg(a: &Int) -> Int {
+        if let Int::S(x) = a { if let Some(v) = x.checked_neg() { return Int::S(v); } }
+        let (an, ad) = parts(a);
+        make(!an && !ad.is_empty(), ad)
+    }
+    /// Euclidean, as in Quod: the remainder is never negative. b is not zero (proved).
+    fn divmod(a: &Int, b: &Int) -> (Int, Int) {
+        if let (Int::S(x), Int::S(y)) = (a, b) {
+            if let (Some(q), Some(r)) = (x.checked_div_euclid(*y), x.checked_rem_euclid(*y)) { return (Int::S(q), Int::S(r)); }
+        }
+        let (an, ad) = parts(a);
+        let (bn, bd) = parts(b);
+        let (qm, rm) = divmod_mag(&ad, &bd);
+        let q = make(an != bn, qm);
+        let r = make(an, rm);
+        if r.is_negative() {
+            // r + |b|, and the quotient one step away from zero on b's side
+            let abs_b = make(false, bd);
+            if bn { (add(&q, &Int::S(1)), add(&r, &abs_b)) } else { (sub(&q, &Int::S(1)), add(&r, &abs_b)) }
+        } else { (q, r) }
+    }
+    pub fn div(a: &Int, b: &Int) -> Int { divmod(a, b).0 }
+    pub fn rem(a: &Int, b: &Int) -> Int { divmod(a, b).1 }
+"""
+
+/// The operations on sequences, maps and sets.
+let private runtimeTail =
+    """
     pub fn concat<T: Clone>(a: &[T], b: &[T]) -> Vec<T> {
         let mut r = Vec::with_capacity(a.len() + b.len());
         r.extend_from_slice(a);
         r.extend_from_slice(b);
         r
     }
-    pub fn slice<T: Clone>(a: &[T], lo: i64, hi: i64) -> Vec<T> { a[lo as usize..hi as usize].to_vec() }
+    pub fn slice<T: Clone>(a: &[T], lo: usize, hi: usize) -> Vec<T> { a[lo..hi].to_vec() }
     pub fn text(s: &str) -> Vec<char> { s.chars().collect() }
 
     /// Later entries win, as in Quod.
@@ -120,7 +332,7 @@ mod quod_rt {
 """
 
 /// A code generator for one module.
-type private Gen(std: bool) =
+type private Gen(std: bool, signatures: Map<string, Ty list>) =
     let vec = if std then "Vec" else "::std::vec::Vec"
     let map = if std then "BTreeMap" else "::std::collections::BTreeMap"
     let set = if std then "BTreeSet" else "::std::collections::BTreeSet"
@@ -128,6 +340,8 @@ type private Gen(std: bool) =
     /// The variables in scope that hold a reference (`&T`): the parameters and the names a match binds.
     let mutable refs: Set<string> = Set.empty
     let mutable counter = 0
+    /// The type of each variable in scope: an assignment converts its value to it.
+    let mutable types: Map<string, Ty> = Map.empty
 
     member _.Std = std
     member _.Vec = vec
@@ -136,6 +350,7 @@ type private Gen(std: bool) =
 
     member g.Type(t: Ty) : string =
         match t with
+        | TyInt | TyNat when big.Value -> "quod_rt::Int"
         | TyInt | TyNat | TyI64 | TyError -> "i64"
         | TyI32 -> "i32"
         | TyBool -> "bool"
@@ -154,6 +369,25 @@ type private Gen(std: bool) =
     member g.ParamType(t: Ty) = if isCopy t then g.Type t else "&" + g.Type t
 
     member _.Refs with get () = refs and set v = refs <- v
+    member _.Types with get () = types and set v = types <- v
+
+    /// The value of e, owned, as a value of type t: Quod widens an integer where a wider one is expected
+    /// (i32 to i64, a bounded integer to int) without a node; Rust does not.
+    member g.As(e: TExpr, t: Ty) : string =
+        if g.Type e.Ty = g.Type t then g.Own e
+        else
+            match e.Ty, t with
+            | (TyI32 | TyI64), (TyInt | TyNat) when big.Value -> "quod_rt::Int::from((" + g.Value e + ") as i64)"
+            | (TyI32 | TyI64 | TyInt | TyNat), (TyInt | TyNat | TyI64) -> "((" + g.Value e + ") as i64)"
+            | _ -> g.Own e
+
+    /// The same, as a reference.
+    member g.RefAs(e: TExpr, t: Ty) : string = if g.Type e.Ty = g.Type t then g.Ref e else "&" + g.As(e, t)
+
+    /// Two operands compared: as values of the same type.
+    member g.Operands(a: TExpr, b: TExpr) : string * string =
+        let common = if g.Type a.Ty = g.Type b.Ty then a.Ty elif isInteger a.Ty || isInteger b.Ty then TyInt else TyI64
+        if isCopy common then g.As(a, common), g.As(b, common) else g.RefAs(a, common), g.RefAs(b, common)
 
     member _.Fresh(prefix: string) =
         counter <- counter + 1
@@ -198,7 +432,8 @@ type private Gen(std: bool) =
         | _ -> "&" + g.Own e
 
     /// An index, as Rust wants it.
-    member g.Index(i: TExpr) : string = "(" + g.Value i + ") as usize"
+    member g.Index(i: TExpr) : string =
+        if big.Value && isInteger i.Ty then g.Place i + ".to_usize()" else "(" + g.Value i + ") as usize"
 
     /// A string literal, or a string built from its characters.
     member _.Text(scalars: int list) = "quod_rt::text(\"" + escaped '"' scalars + "\")"
@@ -206,12 +441,14 @@ type private Gen(std: bool) =
     /// The value of an expression; a variable or an element is read where it is (see Own).
     member g.Value(e: TExpr) : string =
         let own = g.Own
-        let isInt = e.Ty = TyInt || e.Ty = TyNat
+        let isInt = isInteger e.Ty
         match e.Kind with
         | EInt n when e.Ty = TyChar -> "'" + escaped ''' [ int n ] + "'"
         | EInt n ->
-            if n < bigint Int64.MinValue || n > bigint Int64.MaxValue then
-                failwith ("the literal " + n.ToString() + " does not fit in 64 bits: build with --int big (not yet for Rust)")
+            let fits = n >= bigint Int64.MinValue && n <= bigint Int64.MaxValue
+            if big.Value && isInt then
+                if fits then "quod_rt::Int::from(" + n.ToString() + ")" else "quod_rt::Int::parse(\"" + n.ToString() + "\")"
+            elif not fits then failwith ("the literal " + n.ToString() + " does not fit in 64 bits: build with --int big")
             elif n.Sign < 0 then "(" + n.ToString() + ")"
             else n.ToString()
         | EBool b -> if b then "true" else "false"
@@ -220,21 +457,26 @@ type private Gen(std: bool) =
         | ESeq xs when e.Ty = TySeq TyChar && not xs.IsEmpty && xs |> List.forall (fun x -> match x.Kind with EInt _ -> true | _ -> false) ->
             g.Text(xs |> List.map (fun x -> match x.Kind with EInt n -> int n | _ -> 0))
         | ESeq [] -> vec + "::new()"
-        | ESeq xs -> "vec![" + (xs |> List.map own |> String.concat ", ") + "]"
-        | ETuple [ x ] -> "(" + own x + ",)"
-        | ETuple xs -> "(" + (xs |> List.map own |> String.concat ", ") + ")"
+        | ESeq xs ->
+            let elem = match e.Ty with TySeq t -> t | _ -> TyError
+            "vec![" + (xs |> List.map (fun x -> g.As(x, elem)) |> String.concat ", ") + "]"
+        | ETuple xs ->
+            let ts = match e.Ty with TyTuple ts when ts.Length = xs.Length -> ts | _ -> xs |> List.map (fun x -> x.Ty)
+            let parts = List.map2 (fun x t -> g.As(x, t)) xs ts
+            if parts.Length = 1 then "(" + parts.Head + ",)" else "(" + String.concat ", " parts + ")"
         | EIndex _ | EProj _ | EField _ -> g.Place e
         | ESlice(s, lo, hi) ->
             let r = g.Ref s
-            "quod_rt::slice(" + r + ", " + (lo |> Option.map g.Value |> Option.defaultValue "0") + ", "
-            + (hi |> Option.map g.Value |> Option.defaultValue ("(" + g.Place s + ".len() as i64)")) + ")"
+            "quod_rt::slice(" + r + ", " + (lo |> Option.map g.Index |> Option.defaultValue "0") + ", "
+            + (hi |> Option.map g.Index |> Option.defaultValue (g.Place s + ".len()")) + ")"
         | ECons(k, xs) ->
             match e.Ty with
             | TyData d ->
                 let c = d.DataCases.[k]
                 let fields =
                     List.map2 (fun (fname: string, ft: Ty) (x: TExpr) ->
-                        rsName fname + ": " + (if holdsByValue d.DataName ft then box + "::new(" + own x + ")" else own x)) c.Fields xs
+                        let v = g.As(x, ft)
+                        rsName fname + ": " + (if holdsByValue d.DataName ft then box + "::new(" + v + ")" else v)) c.Fields xs
                 let head = if d.IsStruct then typeName d else typeName d + "::" + rsName (shortName c.CaseName)
                 if fields.IsEmpty && not d.IsStruct then head else head + " { " + String.concat ", " fields + " }"
             | _ -> failwith "a value of no data type"
@@ -255,13 +497,17 @@ type private Gen(std: bool) =
                             if isCopy ft then "let " + rsName n + " = *" + rsName n + "; "
                             elif holdsByValue d.DataName ft then "let " + rsName n + ": &" + g.Type ft + " = &**" + rsName n + "; "
                             else "")
+                    let savedTypes = types
                     for n, (_, ft) in bound do
                         refs <- if isCopy ft then refs.Remove n else refs.Add n
-                    let text = pattern + " => { " + String.concat "" lets + g.Own body + " }"
+                        types <- types.Add(n, ft)
+                    let text = pattern + " => { " + String.concat "" lets + g.As(body, e.Ty) + " }"
                     refs <- saved
+                    types <- savedTypes
                     text
                 "(match " + g.Ref s + " { " + (arms |> List.map arm |> String.concat ", ") + " })"
             | _ -> failwith "a match on no data type"
+        | ELen s when big.Value -> "quod_rt::Int::from(" + g.Place s + ".len() as i64)"
         | ELen s -> "(" + g.Place s + ".len() as i64)"
         | ECol(op, args) -> g.Collection(op, args)
         | EQuantIn(q, v, col, body) ->
@@ -276,16 +522,22 @@ type private Gen(std: bool) =
         | EQuant(q, v, lo, hi, body) ->
             let saved = refs
             refs <- refs.Remove v
-            let text = "((" + g.Value lo + ")..(" + g.Value hi + "))" + (match q with Syntax.Forall -> ".all" | Syntax.Exists -> ".any") + "(|" + rsName v + "| " + g.Value body + ")"
+            let range = if big.Value then "quod_rt::Int::range(" + g.RefAs(lo, TyInt) + ", " + g.RefAs(hi, TyInt) + ")" else "((" + g.As(lo, TyInt) + ")..(" + g.As(hi, TyInt) + "))"
+            let text = range + (match q with Syntax.Forall -> ".all" | Syntax.Exists -> ".any") + "(|" + rsName v + "| " + g.Value body + ")"
             refs <- saved
             text
         | ECall(f, args) ->
             let m, short = Quod.Modules.split f
-            pathOf (if m.IsNone then fst place.Value else m) ("quod_f_" + short) + "(" + (args |> List.map (fun a -> if isCopy a.Ty then g.Value a else g.Ref a) |> String.concat ", ") + ")"
-        | ENeg x -> if isInt then "quod_rt::neg(" + g.Value x + ")" else "(-" + g.Value x + ")"
+            let owner = if m.IsNone then fst place.Value else m
+            let full = match owner with Some o when m.IsNone -> o + "." + f | _ -> f
+            let expected = match signatures.TryFind full with Some ts when ts.Length = args.Length -> ts | _ -> args |> List.map (fun a -> a.Ty)
+            let passed = List.map2 (fun (a: TExpr) t -> if isCopy t then g.As(a, t) else g.RefAs(a, t)) args expected
+            pathOf owner ("quod_f_" + short) + "(" + String.concat ", " passed + ")"
+        | ENeg x when isInt && big.Value -> "quod_rt::neg(" + g.RefAs(x, e.Ty) + ")"
+        | ENeg x -> if isInt then "quod_rt::neg(" + g.As(x, e.Ty) + ")" else "(-" + g.Value x + ")"
         | ENot x -> "(!" + g.Value x + ")"
         | EArith(op, a, b) ->
-            let x, y = g.Value a, g.Value b
+            let x, y = (if isCopy e.Ty then g.As(a, e.Ty), g.As(b, e.Ty) else g.RefAs(a, e.Ty), g.RefAs(b, e.Ty))
             if isInt then
                 let f = match op with OAdd -> "add" | OSub -> "sub" | OMul -> "mul" | ODiv -> "div" | OMod -> "rem"
                 "quod_rt::" + f + "(" + x + ", " + y + ")"
@@ -300,27 +552,35 @@ type private Gen(std: bool) =
         | EConcat(a, b) -> "quod_rt::concat(" + g.Ref a + ", " + g.Ref b + ")"
         | ECmp(op, a, b) ->
             let o = match op with OLt -> " < " | OLe -> " <= " | OGt -> " > " | OGe -> " >= "
-            if isCopy a.Ty then "(" + g.Value a + o + g.Value b + ")" else "(" + g.Ref a + o + g.Ref b + ")"
-        | EEq(a, b) -> if isCopy a.Ty then "(" + g.Value a + " == " + g.Value b + ")" else "(" + g.Ref a + " == " + g.Ref b + ")"
+            let x, y = g.Operands(a, b)
+            "(" + x + o + y + ")"
+        | EEq(a, b) ->
+            let x, y = g.Operands(a, b)
+            "(" + x + " == " + y + ")"
         | ELogic(op, a, b) ->
             match op with
             | OAnd -> "(" + g.Value a + " && " + g.Value b + ")"
             | OOr -> "(" + g.Value a + " || " + g.Value b + ")"
             | OImplies -> "(!" + g.Value a + " || " + g.Value b + ")"
             | OIff -> "(" + g.Value a + " == " + g.Value b + ")"
-        | EIf(c, a, b) -> "(if " + g.Value c + " { " + own a + " } else { " + own b + " })"
-        | EToNat x -> g.Value x
+        | EIf(c, a, b) -> "(if " + g.Value c + " { " + g.As(a, e.Ty) + " } else { " + g.As(b, e.Ty) + " })"
+        | EToNat x -> if isCopy e.Ty then g.As(x, TyNat) else g.As(x, TyNat)
         | EConvert x ->
-            match e.Ty, x.Ty with
-            | TyChar, _ -> "char::from_u32((" + g.Value x + ") as u32).unwrap()"
-            | t, _ -> "((" + g.Value x + ") as " + g.Type t + ")"
+            // the number, as a primitive (an Int proved to fit)
+            let number = if big.Value && isInteger x.Ty then g.Place x + ".to_i64()" else "(" + g.Value x + ")"
+            match e.Ty with
+            | TyChar -> "char::from_u32(" + number + " as u32).unwrap()"
+            | TyInt | TyNat when big.Value -> "quod_rt::Int::from(" + number + " as i64)"
+            | t -> "(" + number + " as " + g.Type t + ")"
 
     /// An operation on a map (a BTreeMap) or a set (a BTreeSet): each gives a new one.
     member g.Collection(op: ColOp, args: TExpr list) : string =
         match op, args with
         | MapOf, [ items ] -> "quod_rt::map_of(" + g.Own items + ")"
         | SetOf, [ items ] -> "quod_rt::set_of(" + g.Own items + ")"
-        | Put, [ m; k; x ] -> "quod_rt::put(" + g.Ref m + ", " + g.Own k + ", " + g.Own x + ")"
+        | Put, [ m; k; x ] ->
+            let kt, vt = match m.Ty with TyMap(kt, vt) -> kt, vt | _ -> k.Ty, x.Ty
+            "quod_rt::put(" + g.Ref m + ", " + g.As(k, kt) + ", " + g.As(x, vt) + ")"
         | MapRemove, [ m; k ] -> "quod_rt::map_remove(" + g.Ref m + ", " + g.Ref k + ")"
         | SetAdd, [ s; x ] -> "quod_rt::set_add(" + g.Ref s + ", " + g.Own x + ")"
         | SetRemove, [ s; x ] -> "quod_rt::set_remove(" + g.Ref s + ", " + g.Ref x + ")"
@@ -352,10 +612,11 @@ type private Gen(std: bool) =
         // a local is its own: it changes in place where Quod builds a new value from it
         | SAssign(n, { Kind = EConcat({ Kind = EVar n2 }, tail) }) when n2 = n && not (refs.Contains n) ->
             match tail.Kind with
-            | ESeq [ x ] -> line (rsName n + ".push(" + g.Own x + ");")
+            | ESeq [ x ] -> line (rsName n + ".push(" + g.As(x, (match tail.Ty with TySeq t -> t | _ -> x.Ty)) + ");")
             | _ -> line (rsName n + ".extend(" + g.Own tail + ");")
-        | SAssign(n, { Kind = ECol(Put, [ { Kind = EVar n2 }; k; x ]) }) when n2 = n && not (refs.Contains n) ->
-            line (rsName n + ".insert(" + g.Own k + ", " + g.Own x + ");")
+        | SAssign(n, { Kind = ECol(Put, [ { Kind = EVar n2 } as m; k; x ]) }) when n2 = n && not (refs.Contains n) ->
+            let kt, vt = match m.Ty with TyMap(kt, vt) -> kt, vt | _ -> k.Ty, x.Ty
+            line (rsName n + ".insert(" + g.As(k, kt) + ", " + g.As(x, vt) + ");")
         | SAssign(n, { Kind = ECol(MapRemove, [ { Kind = EVar n2 }; k ]) }) when n2 = n && not (refs.Contains n) ->
             line (rsName n + ".remove(" + g.Ref k + ");")
         | SAssign(n, { Kind = ECol(SetAdd, [ { Kind = EVar n2 }; x ]) }) when n2 = n && not (refs.Contains n) ->
@@ -363,28 +624,32 @@ type private Gen(std: bool) =
         | SAssign(n, { Kind = ECol(SetRemove, [ { Kind = EVar n2 }; x ]) }) when n2 = n && not (refs.Contains n) ->
             line (rsName n + ".remove(" + g.Ref x + ");")
         | SLet(isMutable, n, t, v) ->
-            let value = g.Own v
+            let value = g.As(v, t)
             refs <- refs.Remove n
+            types <- types.Add(n, t)
             line ("let " + (if isMutable then "mut " else "") + rsName n + ": " + g.Type t + " = " + value + ";")
-        | SAssign(n, v) -> line (rsName n + " = " + g.Own v + ";")
+        | SAssign(n, v) -> line (rsName n + " = " + g.As(v, defaultArg (types.TryFind n) v.Ty) + ";")
         | SIf(c, a, b) ->
             line ("if " + g.Value c + " {")
-            let saved = refs
+            let saved, savedTypes = refs, types
             g.Stmts(sb, indent + "    ", a)
             refs <- saved
+            types <- savedTypes
             if not b.IsEmpty then
                 line "} else {"
                 g.Stmts(sb, indent + "    ", b)
                 refs <- saved
+                types <- savedTypes
             line "}"
         | SWhile(c, _, _, body) ->
             line (match c.Kind with EBool true -> "loop {" | _ -> "while " + g.Value c + " {")
-            let saved = refs
+            let saved, savedTypes = refs, types
             g.Stmts(sb, indent + "    ", body)
             refs <- saved
+            types <- savedTypes
             line "}"
         | SAssert _ -> ()
-        | SReturn e -> line ("return " + g.Own e + ";")
+        | SReturn e -> line ("return " + g.As(e, defaultArg (types.TryFind "quod result") e.Ty) + ";")
 
     /// The implementation, `quod_f_name`, which Quod code calls with proved arguments; and, for a public
     /// function, `name`, which checks what is cheap to check of its requires, then calls it.
@@ -420,20 +685,22 @@ type private Gen(std: bool) =
             // a Rust caller proves nothing: a `nat` is a requires the proofs rely on
             for p in d.Params do
                 if p.Ty = TyNat then
-                    sb.Append("    assert!(").Append(rsName p.Name).Append(" >= 0, \"").Append(f.Name + ": argument " + p.Name + " must be >= 0").Append("\");\n") |> ignore
+                    sb.Append("    assert!(").Append(if big.Value then "!" + rsName p.Name + ".is_negative()" else rsName p.Name + " >= 0").Append(", \"").Append(f.Name + ": argument " + p.Name + " must be >= 0").Append("\");\n") |> ignore
             for r in enforced do
                 sb.Append("    assert!(").Append(g.Value r).Append(", \"").Append((f.Name + ": requires " + Printer.exprText (toSyntax r)).Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("{", "{{").Replace("}", "}}")).Append("\");\n") |> ignore
             sb.Append("    quod_f_").Append(f.Name).Append("(").Append(f.Params |> List.map (fun p -> rsName p.Name) |> String.concat ", ").Append(")\n}\n\n") |> ignore
         // the other modules of the program call it too
         sb.Append("pub(super) ").Append(signature ("quod_f_" + f.Name)).Append(" {\n") |> ignore
         refs <- f.Params |> List.filter (fun p -> not (isCopy p.Ty)) |> List.map (fun p -> p.Name) |> Set.ofList
+        // "quod result" is no name of Quod: the type a return converts to
+        types <- f.Params |> List.map (fun p -> p.Name, p.Ty) |> Map.ofList |> Map.add "quod result" f.Ret
         // a parameter the body changes (a tail call made a loop) becomes a local of its own
         for p in f.Params |> List.filter (fun p -> assigned.Contains p.Name) do
             let copy = if isCopy p.Ty then rsName p.Name else rsName p.Name + ".clone()"
             sb.Append("    let mut ").Append(rsName p.Name).Append(": ").Append(g.Type p.Ty).Append(" = ").Append(copy).Append(";\n") |> ignore
             refs <- refs.Remove p.Name
         match f.Body with
-        | TExprBody e -> sb.Append("    ").Append(g.Own e).Append('\n') |> ignore
+        | TExprBody e -> sb.Append("    ").Append(g.As(e, f.Ret)).Append('\n') |> ignore
         | TStmtBody items ->
             g.Stmts(sb, "    ", items)
             // every path returned: Rust does not know it of a loop or of an if whose branches return
@@ -446,16 +713,18 @@ type private Gen(std: bool) =
 /// its view (Codegen.moduleView). The modules of a program are declared side by side (`mod app; mod option;`).
 /// Error when the program uses what the Rust backend does not have yet: capabilities, an integer literal past
 /// 64 bits, runtime checks.
-let generateIn (sourceFile: string) (prog: TProgram) (checks: Set<string>) (m: string option) (root: string) : Result<string, string> =
+let generateIn (sourceFile: string) (prog: TProgram) (whole: TProgram) (checks: Set<string>) (m: string option) (root: string) (bigIntegers: bool) : Result<string, string> =
     if not checks.IsEmpty then Result.Error "the Rust backend does not check contracts at run time yet: prove the program, or build for Python or C#"
     else
     place.Value <- (m, root)
+    big.Value <- bigIntegers
     try
         let declared =
             (prog.Types |> List.collect (fun d -> shortName d.DataName :: (d.DataCases |> List.map (fun c -> shortName c.CaseName))))
             @ (prog.Fns |> List.map (fun f -> f.Name))
             |> Set.ofList
-        let g = Gen(Set.intersect declared stdNames |> Set.isEmpty)
+        let signatures = whole.Fns |> List.map (fun f -> f.Name, f.Params |> List.map (fun p -> p.Ty)) |> Map.ofList
+        let g = Gen(Set.intersect declared stdNames |> Set.isEmpty, signatures)
         let sb = StringBuilder()
         sb.Append("// Generated by quod ").Append(Quod.Diagnostics.quodVersion).Append(" from ").Append(IO.Path.GetFileName sourceFile).Append(". Do not edit.\n")
           .Append("// Every contract below was proved; none is checked at run time.\n") |> ignore
@@ -466,7 +735,12 @@ let generateIn (sourceFile: string) (prog: TProgram) (checks: Set<string>) (m: s
         if g.Std && (prog.Fns |> List.exists (fun f -> f.Params |> List.exists (fun p -> holdsType (function TyMap _ | TySet _ -> true | _ -> false) p.Ty) || holdsType (function TyMap _ | TySet _ -> true | _ -> false) f.Ret)
            || prog.Types |> List.exists (fun d -> holdsType (function TyMap _ | TySet _ -> true | _ -> false) (TyData d))) then
             sb.Append("use std::collections::{BTreeMap, BTreeSet};\n") |> ignore
-        sb.Append(runtime) |> ignore
+        // one runtime for the program, in the module of the root file: an Int of one module is an Int of the others
+        match m with
+        | None ->
+            sb.Append(runtimeHead).Append(if bigIntegers then runtimeBig else runtimeI64).Append(runtimeTail) |> ignore
+            if bigIntegers then sb.Append("\n/// Quod's int, exact at any size.\npub use quod_rt::Int;\n") |> ignore
+        | Some _ -> sb.Append("use super::").Append(rsName root).Append("::quod_rt;\n") |> ignore
         for d in prog.Types do
             sb.Append("\n#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]\n") |> ignore
             let fields (c: DataCase) (lead: string) =
@@ -488,8 +762,10 @@ let generateIn (sourceFile: string) (prog: TProgram) (checks: Set<string>) (m: s
     with Failure why -> Result.Error why
 
 /// The Rust module of a program of one file.
-let generate (sourceFile: string) (prog: TProgram) (checks: Set<string>) : Result<string, string> =
-    generateIn sourceFile prog checks None (IO.Path.GetFileNameWithoutExtension sourceFile)
+let generateWith (sourceFile: string) (prog: TProgram) (checks: Set<string>) (bigIntegers: bool) : Result<string, string> =
+    generateIn sourceFile prog prog checks None (IO.Path.GetFileNameWithoutExtension sourceFile) bigIntegers
+
+let generate (sourceFile: string) (prog: TProgram) (checks: Set<string>) : Result<string, string> = generateWith sourceFile prog checks false
 
 /// The file the module is written to: `name.rs`.
 let outputFile (sourceFile: string) = IO.Path.GetFileNameWithoutExtension sourceFile + ".rs"

@@ -33,7 +33,7 @@ let private usage =
     + "  --namespace NAME    namespace of the generated C# (default Quod.Generated)\n"
     + "  --csharp-version V  the C# the generated code is written in: 7.3 (.NET Framework 4.7.2), 8 ... 14, or latest\n"
     + "                      (default: latest, the newest the generator knows)\n"
-    + "  --int big           Quod's int exact at any size in the generated code (a BigInteger in C#); --int 64,\n"
+    + "  --int big           Quod's int exact at any size in the generated code (a BigInteger in C#, an Int of its own in Rust); --int 64,\n"
     + "                      the default, is a checked 64-bit integer whose overflow throws (Python's are exact)\n"
     + "  --skip-proofs       build without proving (a development aid, e.g. to regenerate code whose modules
 "
