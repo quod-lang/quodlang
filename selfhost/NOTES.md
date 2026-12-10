@@ -508,3 +508,40 @@ second target.
   imports included. In a browser, WebAssembly runs on the engine's stack, which a page cannot
   raise: about 1.3 MB of C# frames on Chromium's main thread and 2.7 MB in a worker. A playground
   in the browser needs the recursions that follow the length of the input turned into loops first.
+
+## The Rust generator (December 2026, after 1.1.0)
+
+The plan, from a reading of `CodegenRust.fs` (10 December 2026):
+
+**Size.** `CodegenRust.fs` is about 1,100 lines, of which about 430 are runtime text and 250 the
+capability modules written by hand. The generation itself (`Gen`, `generateIn`) is about 480
+lines, smaller than the C# one: no boundary conversions, no version of the language, no
+equality functions. Expected size of `rust.quod`: 1,800 to 2,500 lines, importing
+`codegen.quod` (`module_view`, `tail_to_loop`, `cheap`, `nat_in_list`, `etext`, names).
+
+**State.** The F# `Gen` keeps `refs` (the names that hold a `&T`), `types` (the type of each
+variable, with `"quod result"` for the return type), `counter` (the `quod_f<n>` names, never reset
+within a module) and `checking`. In Quod: a record `G { refs, types, counter }` threaded through
+the generation as in `csharp.quod`, with `R { text, g }`. Constant for a module: a `Cx` with the
+data types, `big` (--int big), `std` (no type of the program hides `Vec`, `Box`...), the
+signatures of the whole program, the module and the root, and whether the function is checked.
+
+**The runtime text.** Four functions (`runtime_head`, `runtime_i64`, `runtime_big`,
+`runtime_tail`) generated from the compiler by `host/rust_runtime.fsx`, so the text cannot drift.
+
+**Kept or left out.**
+- `--runtime-checks`: kept (Check, checked arithmetic, `EToNat`, `EConvert`), as in the C#
+  generator, so the whole text compares in the modes `proved` and `checked`; it is small.
+- Capability modules: left out, as for Python and C#; `selfquod.py` refuses such a program.
+- The literal past 64 bits without `--int big`: the same refusal, as an error text.
+
+**Steps, each compared with the F# generator** (the harness of the C# work, `generateWith` in
+place of `CodegenCSharp.generate`, modes `proved`, `checked`, `big`, `big+checked`):
+1. names (`rs_name`, keywords, raw identifiers), `path_of`, `type_name`, `holds_by_value`,
+   `escaped`, the types, the runtime texts;
+2. expressions (`Own`, `Place`, `Ref`, `Value`, `As`, `Operands`, `Collection`);
+3. statements, functions, run-time checks, the in-place updates (`push`, `insert`, `remove`);
+4. the module (`generate_in`: header, runtime or `use`, types, functions) and
+   `selfquod.py build --target rust`;
+5. the whole text on the corpus of the C# comparison (764 programs), then `cargo build` of a
+   sample, as the Rust tests of the compiler do.
