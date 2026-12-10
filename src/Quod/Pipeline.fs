@@ -355,8 +355,9 @@ let generate (target: Target) (file: string) (typed: Typed.TProgram) (r: Vcgen.V
             | CSharp options, Some "net" -> Ok(CodegenCSharp.modernize options.LangVersion (Capabilities.csharpNetRuntime options.Namespace))
             | Python allRequires, _ -> Ok(CodegenPython.generateWith source view (shortNames m) allRequires)
             | CSharp options, _ -> CodegenCSharp.generateIn source view typed (shortNames m) options
-            | Rust _, Some("console" | "files" | "clock" | "rand" | "net") ->
-                Result.Error("not built: the Rust backend has no runtime for the module '" + m.Value + "' yet")
+            // as in Python and C#, a capability is written by hand: in the code it is the host's
+            | Rust bigIntegers, Some("console" | "files" | "clock" | "rand" | "net" as cap) ->
+                CodegenRust.capabilityModule source view cap (Path.GetFileNameWithoutExtension file) bigIntegers
             | Rust bigIntegers, _ -> CodegenRust.generateIn source view typed (shortNames m) m (Path.GetFileNameWithoutExtension file) bigIntegers
         // a copy of a generic of another module may hold a type of this file (review of 0.3)
         (match target with

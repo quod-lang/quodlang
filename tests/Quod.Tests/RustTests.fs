@@ -104,7 +104,10 @@ let private buildAndRun (modules: (string * string) list) (shows: string list) (
     let dir = Directory.CreateTempSubdirectory("quod-rs-").FullName
     try
         Directory.CreateDirectory(Path.Combine(dir, "src")) |> ignore
-        File.WriteAllText(Path.Combine(dir, "Cargo.toml"), "[package]\nname = \"t\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n")
+        // the network needs an HTTP client over TLS: built once, in a target directory kept between runs
+        let network = modules |> List.exists (fun (n, _) -> n = "net")
+        let target = if network then Path.Combine(Path.GetTempPath(), "quod-rs-target-ureq") else Path.Combine(dir, "target")
+        File.WriteAllText(Path.Combine(dir, "Cargo.toml"), "[package]\nname = \"t\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n" + (if network then "\n[dependencies]\nureq = \"2\"\n" else ""))
         for name, code in modules do File.WriteAllText(Path.Combine(dir, "src", name + ".rs"), code)
         let main =
             "#![allow(unused, unused_parens, non_snake_case)]\n\n"
@@ -114,8 +117,8 @@ let private buildAndRun (modules: (string * string) list) (shows: string list) (
             + String.concat "\n" calls + "\n    }).unwrap().join().unwrap();\n}\n"
         File.WriteAllText(Path.Combine(dir, "src", "main.rs"), main)
         let run (exe: string) (args: string) =
-            let psi = ProcessStartInfo(exe, args, WorkingDirectory = dir, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false)
-            psi.Environment.["CARGO_TARGET_DIR"] <- Path.Combine(dir, "target")
+            let psi = ProcessStartInfo(exe, args, WorkingDirectory = dir, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, StandardOutputEncoding = Text.Encoding.UTF8)
+            psi.Environment.["CARGO_TARGET_DIR"] <- target
             psi.Environment.["RUSTFLAGS"] <- "-D warnings"
             use p = Process.Start psi
             let err = p.StandardError.ReadToEndAsync()
@@ -124,7 +127,7 @@ let private buildAndRun (modules: (string * string) list) (shows: string list) (
             p.ExitCode, out, err.Result
         let code, _, log = run cargo "build --quiet"
         Assert.True((code = 0), "the generated Rust does not compile:\n" + log)
-        let exe = Path.Combine(dir, "target", "debug", (if OperatingSystem.IsWindows() then "t.exe" else "t"))
+        let exe = Path.Combine(target, "debug", (if OperatingSystem.IsWindows() then "t.exe" else "t"))
         let code, out, err = run exe ""
         Assert.True((code = 0), "the program failed:\n" + out + err)
         out.Replace("\r\n", "\n").Split('\n', StringSplitOptions.RemoveEmptyEntries)
@@ -498,3 +501,167 @@ let ``a program with imports runs in Rust as in the evaluator`` () = withImports
 // one Int for the whole program: the modules use the runtime of the root file
 [<Fact>]
 let ``a program with imports runs the same with big integers`` () = withImports true
+
+/// A server of this machine that answers `count` requests with what it read (a 302 for /moved); its port.
+let private serve =
+    """
+fn serve(count: usize) -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for _ in 0..count {
+            let (mut s, _) = l.accept().unwrap();
+            let mut head = Vec::new();
+            let mut one = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") { if s.read(&mut one).unwrap() == 0 { break; } head.push(one[0]); }
+            let head = String::from_utf8_lossy(&head).to_string();
+            let len = head.lines().find_map(|l| { let (k, v) = l.split_once(':')?; if k.eq_ignore_ascii_case("content-length") { v.trim().parse::<usize>().ok() } else { None } }).unwrap_or(0);
+            let mut body = vec![0u8; len];
+            s.read_exact(&mut body).unwrap();
+            let text = format!("{}{}", head, String::from_utf8(body).unwrap());
+            let status = if head.starts_with("GET /moved") { "302 Found\r\nLocation: /elsewhere" } else { "201 Created" };
+            let reply = format!("HTTP/1.1 {}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", status, text.len(), text);
+            s.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    port
+}
+"""
+
+/// The examples that use the console, the files, the clock and randomness, as one program: each `main` named after
+/// its file.
+let private capabilityProgram () =
+    let root = Path.Combine(__SOURCE_DIRECTORY__, "..", "..", "examples")
+    let parts =
+        [ "console/hello"; "console/echo"; "files/backup"; "console/dice"; "net/fetch" ]
+        |> List.map (fun p -> Path.GetFileName p, File.ReadAllLines(Path.Combine(root, p + ".quod")))
+    let imports = parts |> List.collect (fun (_, lines) -> lines |> Array.filter (fun l -> l.StartsWith "import ") |> List.ofArray) |> List.distinct
+    let bodies =
+        parts |> List.map (fun (name, lines) ->
+            lines |> Array.filter (fun l -> not (l.StartsWith "import ")) |> String.concat "\n" |> fun t -> t.Replace("fn main(", "fn " + name + "("))
+    String.concat "\n" imports + "\n\n" + String.concat "\n\n" bodies + "\n"
+
+let private withCapabilities (big: bool) =
+    let dir = Directory.CreateTempSubdirectory("quod-rs-cap-").FullName
+    try
+        let file = Path.Combine(dir, "app.quod")
+        let src = capabilityProgram ()
+        File.WriteAllText(file, src)
+        match Quod.Pipeline.check file src { Quod.Pipeline.defaultSettings with AlreadyProved = true } with
+        | Quod.Pipeline.Checked(typed, r) ->
+            let generated =
+                match Quod.Pipeline.generate (Quod.Pipeline.Rust big) file typed r false with
+                | Ok g -> g
+                | Result.Error why -> failwith why
+            let modules = ("app", generated.Code) :: generated.Imported
+            Assert.Equal<string list>([ "app"; "clock"; "console"; "files"; "net"; "option"; "rand"; "strings" ], modules |> List.map fst |> List.sort)
+            let int (n: int) = if big then "&app::Int::from(" + string n + ")" else string n
+            let calls =
+                [ "        let out = std::rc::Rc::new(std::cell::RefCell::new(Vec::<u8>::new()));"
+                  "        let input = std::rc::Rc::new(std::cell::RefCell::new(std::io::Cursor::new(b\"first line\\r\\nsecond\\n\".to_vec())));"
+                  "        let c = console::Console::with(out.clone(), input.clone());"
+                  "        let c = app::hello(&c);"
+                  "        let c = app::echo(&c);"
+                  "        let c = app::echo(&c);"
+                  "        let c = app::echo(&c);"
+                  "        let dir = std::env::temp_dir().join(format!(\"quod-rs-files-{}\", std::process::id()));"
+                  "        std::fs::create_dir_all(&dir).unwrap();"
+                  "        let f = files::Files::new(&dir);"
+                  "        let (c, f) = app::backup(&c, &f);"
+                  "        std::fs::write(dir.join(\"notes.txt\"), \"a\\r\\nb \\u{e9}\").unwrap();"
+                  "        let (c, f) = app::backup(&c, &f);"
+                  "        let bak = std::fs::read_to_string(dir.join(\"notes.bak\")).unwrap().replace('\\r', \"<cr>\").replace('\\n', \"<lf>\");"
+                  "        case(\"bak\", move || bak);"
+                  "        case(\"absent\", || format!(\"{:?}\", files::read_file(&f, &\"none.txt\".chars().collect()).1));"
+                  "        case(\"parent\", || format!(\"{:?}\", files::read_file(&f, &\"../x\".chars().collect()).1));"
+                  "        case(\"rooted\", || format!(\"{:?}\", files::read_file(&f, &\"/x\".chars().collect()).1));"
+                  "        case(\"empty\", || format!(\"{:?}\", files::read_file(&f, &\"\".chars().collect()).1));"
+                  "        case(\"inside\", || format!(\"{:?}\", files::read_file(&f, &\"sub/../notes.txt\".chars().collect()).1));"
+                  "        let f = files::delete_file(&f, &\"notes.bak\".chars().collect());"
+                  "        let gone = (!dir.join(\"notes.bak\").exists()).to_string();"
+                  "        case(\"deleted\", move || gone);"
+                  "        std::fs::remove_dir_all(&dir).unwrap();"
+                  "        let r = rand::Rand::seeded(7);"
+                  "        let k = clock::Clock::new();"
+                  "        let (c, r, k) = app::dice(&c, &r, &k);"
+                  "        let n = net::Net::with_send(&[\"example.com\"], std::rc::Rc::new(|m: &str, u: &str, _: &[String], _: Option<&str>| (200, format!(\"{} {}\", m, u))));"
+                  "        let (c, n) = app::fetch(&c, &n);"
+                  "        let text = String::from_utf8(out.borrow().clone()).unwrap().replace('\\n', \"|\");"
+                  "        case(\"console\", move || text);"
+                  "        let mut seen = [0u32; 6];"
+                  "        for _ in 0..6000 { let d = rand::below(&r, " + int 6 + ").1.to_string().parse::<usize>().unwrap(); seen[d] += 1; }"
+                  "        let spread = seen.iter().all(|&n| n > 800 && n < 1200).to_string();"
+                  "        case(\"spread\", move || spread);"
+                  "        let huge = (0..200).all(|_| { let d: i64 = rand::below(&r, " + int Int32.MaxValue + ").1.to_string().parse().unwrap(); d >= 0 && d < 2147483647 }).to_string();"
+                  "        case(\"huge\", move || huge);"
+                  "        let back = std::rc::Rc::new(std::cell::Cell::new(100i64));"
+                  "        let b2 = back.clone();"
+                  "        let k = clock::Clock::with(std::rc::Rc::new(move || { let v = b2.get(); b2.set(v - 30); v }), std::rc::Rc::new(|| 1_800_000_000));"
+                  "        let a = clock::ticks(&k).1.to_string(); let b = clock::ticks(&k).1.to_string(); let u = clock::unix(&k).1.to_string();"
+                  "        let ticks = format!(\"{} {} {}\", a, b, u);"
+                  "        case(\"ticks\", move || ticks);"
+                  "        let now = clock::unix(&clock::Clock::new()).1.to_string().parse::<i64>().unwrap() > 1_700_000_000;"
+                  "        case(\"now\", move || now.to_string());"
+                  "        let port = serve(3);"
+                  "        let base = format!(\"http://127.0.0.1:{}\", port);"
+                  "        let s = |t: &str| -> Vec<char> { t.chars().collect() };"
+                  "        let n = net::Net::new(&[\"127.0.0.1\"]).with_headers(\"127.0.0.1\", &[\"Authorization: secret\"]);"
+                  "        let (n, st, body) = net::get(&n, &s(&(base.clone() + \"/a?x=1\")), &vec![s(\"X-A: 1\"), s(\"authorization: mine\")]);"
+                  "        let got = format!(\"{} {}\", st, body.iter().collect::<String>().replace(\"\\r\\n\", \"|\"));"
+                  "        case(\"get\", move || got);"
+                  "        let (n, st, body) = net::post(&n, &s(&(base.clone() + \"/p\")), &vec![], &s(\"h\\u{e9}llo\"));"
+                  "        let got = format!(\"{} {}\", st, body.iter().collect::<String>().replace(\"\\r\\n\", \"|\"));"
+                  "        case(\"post\", move || got);"
+                  "        let (n, st, _) = net::get(&n, &s(&(base.clone() + \"/moved\")), &vec![]);"
+                  "        let moved = st.to_string();"
+                  "        case(\"moved\", move || moved);"
+                  "        let closed = { let l = std::net::TcpListener::bind(\"127.0.0.1:0\").unwrap(); l.local_addr().unwrap().port() };"
+                  "        let (n, st, why) = net::get(&n, &s(&format!(\"http://127.0.0.1:{}/\", closed)), &vec![]);"
+                  "        let failed = format!(\"{} {}\", st, !why.is_empty());"
+                  "        case(\"failed\", move || failed);"
+                  "        let nn = net::Net::new(&[\"127.0.0.1\"]);"
+                  "        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net::get(&nn, &s(\"http://example.com/\"), &vec![]))).is_err();"
+                  "        let ftp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net::get(&nn, &s(\"ftp://127.0.0.1/\"), &vec![]))).is_err();"
+                  "        let open = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net::get(&net::Net::new(&[\"example.com\"]).with_headers(\"example.com\", &[\"A: b\"]), &s(\"http://example.com/\"), &vec![]))).is_err();"
+                  "        let odd = net::get(&net::Net::with_send(&[\"x.test\"], std::rc::Rc::new(|_: &str, _: &str, _: &[String], _: Option<&str>| (42, String::new()))), &s(\"https://X.test/\"), &vec![]).1.to_string();"
+                  "        let guards = format!(\"{} {} {} {}\", refused, ftp, open, odd);"
+                  "        case(\"guards\", move || guards);" ]
+            let got = buildAndRun modules [ serve ] calls
+            let get label = match got.TryFind label with Some v -> v | None -> "<missing>"
+            let console = get "console"
+            Assert.StartsWith("Hello from Quod|this line was proved|you said: first line|you said: second|nothing to read|no notes.txt|copied notes.txt|you rolled ", console)
+            Assert.Matches(@"\|you rolled [1-6]\|in [0-9]+ ms\|status 200\|$", console)
+            Assert.Equal("a<cr><lf>b \u00e9", get "bak")
+            Assert.Equal("None", get "absent")
+            Assert.Equal("!", get "parent")
+            Assert.Equal("!", get "rooted")
+            Assert.Equal("!", get "empty")
+            Assert.StartsWith("Some", get "inside")
+            Assert.Equal("true", get "deleted")
+            Assert.Equal("true", get "spread")
+            Assert.Equal("true", get "huge")
+            // the clock given goes back: the readings do not
+            Assert.Equal("100 100 1800000000", get "ticks")
+            Assert.Equal("true", get "now")
+            // the network: a server of this machine echoes the request it read
+            let getReply = get "get"
+            Assert.StartsWith("201 GET /a?x=1 HTTP/1.1|", getReply)
+            Assert.Contains("|X-A: 1|", getReply)
+            Assert.Contains("|Authorization: secret|", getReply)
+            Assert.DoesNotContain("mine", getReply)
+            Assert.StartsWith("201 POST /p HTTP/1.1|", get "post")
+            Assert.EndsWith("||h\u00e9llo", get "post")
+            Assert.Equal("302", get "moved")
+            Assert.Equal("0 true", get "failed")
+            Assert.Equal("true true true 0", get "guards")
+        | other -> failwithf "%A" other
+    finally
+        try Directory.Delete(dir, true) with _ -> ()
+
+// the console, the files, the clock and randomness: written by hand for Rust, as for Python and C#
+[<Fact>]
+let ``the capabilities run in Rust`` () = withCapabilities false
+
+[<Fact>]
+let ``the capabilities run in Rust with big integers`` () = withCapabilities true

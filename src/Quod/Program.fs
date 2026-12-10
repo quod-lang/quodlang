@@ -226,6 +226,11 @@ let private buildCommand (file: string) (o: Options) =
                         if o.SkipProofs then
                             Console.WriteLine("built " + written + " WITHOUT PROOFS (--skip-proofs): nothing was proved this time")
                         else Console.WriteLine("built " + written + " (" + Pipeline.summary result + ")")
+                        // the one runtime that is not std: an HTTP client over TLS
+                        match target with
+                        | Pipeline.Rust _ when generated.Imported |> List.exists (fun (m, _) -> m = "net") ->
+                            Console.WriteLine("note: net.rs needs, in the Cargo.toml of the crate: ureq = \"2\" (https through rustls)")
+                        | _ -> ()
                         if not unproved.IsEmpty then
                             Console.Error.WriteLine(
                                 "warning: not fully proved, contracts checked at run time in: " + String.Join(", ", unproved))

@@ -761,6 +761,293 @@ let generateIn (sourceFile: string) (prog: TProgram) (whole: TProgram) (checks: 
         Ok(sb.ToString())
     with Failure why -> Result.Error why
 
+/// The body of each function of a capability module, by module and name: written by hand, not generated from the
+/// Quod text, which is the model. `INT(x)` makes Quod's int of an i64, `I64(x)` the reverse, `OPTION` is the type
+/// of `option.Option<string>`.
+let private capabilityBodies : Map<string, string * Map<string, string>> =
+    Map.ofList [
+        "console",
+        ("""use std::cell::RefCell;
+use std::io::{BufRead, Write};
+use std::rc::Rc;
+
+/// Where a program writes and reads. `Console::new()` is the standard output and input; `Console::with(out, input)`
+/// any (a test gives its own). say and read_line hand back the same Console: the proofs call it the next one,
+/// because a Console is used once.
+#[derive(Clone)]
+pub struct Console {
+    out: Rc<RefCell<dyn Write>>,
+    input: Rc<RefCell<dyn BufRead>>,
+}
+
+impl Console {
+    pub fn new() -> Console { Console::with(Rc::new(RefCell::new(std::io::stdout())), Rc::new(RefCell::new(std::io::BufReader::new(std::io::stdin())))) }
+    pub fn with(out: Rc<RefCell<dyn Write>>, input: Rc<RefCell<dyn BufRead>>) -> Console { Console { out, input } }
+}
+""",
+         Map.ofList [
+             "say", """    let text: String = line.iter().collect();
+    writeln!(c.out.borrow_mut(), "{}", text).expect("the console cannot be written");
+    c.out.borrow_mut().flush().expect("the console cannot be written");
+    c.clone()"""
+             "read_line", """    let mut text = String::new();
+    let n = c.input.borrow_mut().read_line(&mut text).expect("the console cannot be read");
+    if n == 0 { return (c.clone(), OPTION::None); }
+    if text.ends_with('\n') { text.pop(); if text.ends_with('\r') { text.pop(); } }
+    (c.clone(), OPTION::Some { f0: text.chars().collect() })""" ])
+        "files",
+        ("""use std::path::{Component, Path, PathBuf};
+
+/// The files under a directory, read and written as UTF-8 text without any change of the line ends. A path that
+/// is empty, absolute or that leaves the directory is refused (a panic). The functions hand back the same Files:
+/// the proofs call it the next one, because a Files is used once.
+#[derive(Clone)]
+pub struct Files {
+    root: PathBuf,
+}
+
+impl Files {
+    pub fn new(root: impl AsRef<Path>) -> Files { Files { root: std::path::absolute(root.as_ref()).expect("no such root for a Files") } }
+
+    fn resolve(&self, path: &[char]) -> PathBuf {
+        let text: String = path.iter().collect();
+        fn refused(text: &str) -> ! { panic!("the path '{}' is not a file under the root of this Files", text) }
+        let mut parts: Vec<std::ffi::OsString> = Vec::new();
+        for c in Path::new(&text).components() {
+            match c {
+                Component::Normal(x) => parts.push(x.to_os_string()),
+                Component::CurDir => {}
+                Component::ParentDir => { if parts.pop().is_none() { refused(&text) } }
+                Component::RootDir | Component::Prefix(_) => refused(&text),
+            }
+        }
+        if parts.is_empty() { refused(&text) }
+        let mut full = self.root.clone();
+        for x in parts { full.push(x); }
+        full
+    }
+}
+""",
+         Map.ofList [
+             "read_file", """    let full = f.resolve(path);
+    if !full.is_file() { return (f.clone(), OPTION::None); }
+    let text = std::fs::read_to_string(&full).expect("the file cannot be read as UTF-8 text");
+    (f.clone(), OPTION::Some { f0: text.chars().collect() })"""
+             "write_file", """    let full = f.resolve(path);
+    if let Some(dir) = full.parent() { std::fs::create_dir_all(dir).expect("the directory cannot be made"); }
+    std::fs::write(&full, text.iter().collect::<String>()).expect("the file cannot be written");
+    f.clone()"""
+             "delete_file", """    let full = f.resolve(path);
+    if full.is_file() { std::fs::remove_file(&full).expect("the file cannot be deleted"); }
+    f.clone()""" ])
+        "clock",
+        ("""use std::cell::Cell;
+use std::rc::Rc;
+
+/// What a program reads the time with. `Clock::new()` is the host's clocks; `Clock::with(ticks, unix)` any functions
+/// (a test gives its own). ticks and unix hand back the same Clock: the proofs call it the next one, because a
+/// Clock is used once.
+#[derive(Clone)]
+pub struct Clock {
+    ticks: Rc<dyn Fn() -> i64>,
+    unix: Rc<dyn Fn() -> i64>,
+    last: Rc<Cell<i64>>,
+}
+
+impl Clock {
+    pub fn new() -> Clock {
+        let origin = std::time::Instant::now();
+        Clock::with(
+            Rc::new(move || origin.elapsed().as_millis() as i64),
+            Rc::new(|| match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+                Ok(d) => d.as_secs() as i64,
+                Err(e) => -(e.duration().as_secs() as i64),
+            }))
+    }
+    pub fn with(ticks: Rc<dyn Fn() -> i64>, unix: Rc<dyn Fn() -> i64>) -> Clock { Clock { ticks, unix, last: Rc::new(Cell::new(i64::MIN)) } }
+}
+""",
+         Map.ofList [
+             // never less than the reading before, whatever the function returns: the proofs rely on it
+             "ticks", """    let t = (c.ticks)().max(c.last.get());
+    c.last.set(t);
+    (c.clone(), INT(t))"""
+             "unix", """    (c.clone(), INT((c.unix)()))""" ])
+        "rand",
+        ("""use std::cell::Cell;
+use std::rc::Rc;
+
+/// Where a program draws random numbers. `Rand::new()` is seeded by the system (std's hash keys, which it draws
+/// from the system's entropy); `Rand::seeded(seed)` by a seed (a test). below hands back the same Rand: the proofs
+/// call it the next one, because a Rand is used once. Not for secrets: the generator is SplitMix64.
+#[derive(Clone)]
+pub struct Rand {
+    state: Rc<Cell<u64>>,
+}
+
+impl Rand {
+    pub fn new() -> Rand {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(0x5175_6f64);
+        Rand::seeded(h.finish())
+    }
+    pub fn seeded(seed: u64) -> Rand { Rand { state: Rc::new(Cell::new(seed)) } }
+    fn next(&self) -> u64 {
+        let s = self.state.get().wrapping_add(0x9E37_79B9_7F4A_7C15);
+        self.state.set(s);
+        let mut z = s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+""",
+         Map.ofList [
+             // no bias: draws above the largest multiple of n are drawn again
+             "below", """    let n = I64(n);
+    assert!(n > 0, "below needs n > 0");
+    let un = n as u64;
+    let bound = u64::MAX - (u64::MAX % un + 1) % un;
+    let mut v = r.next();
+    while v > bound { v = r.next(); }
+    (r.clone(), INT((v % un) as i64))""" ])
+        "net",
+        ("""// Needs, in the Cargo.toml of the crate: ureq = "2" (an HTTP client over rustls: https with the certificates of
+// webpki-roots, no OpenSSL).
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// What sends a request: (method, url, header lines `Name: value`, body or None for a GET) -> (status, text).
+pub type Send = Rc<dyn Fn(&str, &str, &[String], Option<&str>) -> (i64, String)>;
+
+/// What a program sends requests through. `Net::new(hosts)` contacts those hosts only (http and https, no redirect
+/// followed, 30 s, 10 MB); `Net::with_send(hosts, send)` sends through a function (a test gives its own). A request to
+/// another host, or to an address that is not http or https, is refused (a panic). get and post hand back the same
+/// Net: the proofs call it the next one, because a Net is used once.
+#[derive(Clone)]
+pub struct Net {
+    allowed: HashSet<String>,
+    send: Send,
+    headers: HashMap<String, Vec<String>>,
+}
+
+impl Net {
+    pub fn new(hosts: &[&str]) -> Net { Net::with_send(hosts, Rc::new(send)) }
+    pub fn with_send(hosts: &[&str], send: Send) -> Net {
+        Net { allowed: hosts.iter().map(|h| h.to_lowercase()).collect(), send, headers: HashMap::new() }
+    }
+    /// The header lines that the host adds to every request to `host`: a secret that the program never sees (over
+    /// https only, or to a server of this machine; they replace a line of the same name).
+    pub fn with_headers(mut self, host: &str, lines: &[&str]) -> Net {
+        self.headers.insert(host.to_lowercase(), lines.iter().map(|l| l.to_string()).collect());
+        self
+    }
+}
+
+/// The scheme and the host of an http or https address; None for anything else.
+fn scheme_host(url: &str) -> Option<(&str, String)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = if scheme.eq_ignore_ascii_case("http") { "http" } else if scheme.eq_ignore_ascii_case("https") { "https" } else { return None };
+    let authority = &rest[..rest.find(|c| c == '/' || c == '?' || c == '#').unwrap_or(rest.len())];
+    let authority = match authority.rfind('@') { Some(k) => &authority[k + 1..], None => authority };
+    let host = if authority.starts_with('[') { &authority[..authority.find(']')? + 1] } else { authority.split(':').next().unwrap_or("") };
+    if host.is_empty() { None } else { Some((scheme, host.to_lowercase())) }
+}
+
+fn header_name(line: &str) -> String { line.split(':').next().unwrap_or("").trim().to_lowercase() }
+
+/// The lines of a request: the program's, without those that the host sets itself, then the host's.
+fn lines(n: &Net, url: &str, headers: &[Vec<char>]) -> Vec<String> {
+    let mine: Vec<String> = headers.iter().map(|l| l.iter().collect()).collect();
+    let (scheme, host) = match scheme_host(url) {
+        Some(x) => x,
+        None => panic!("the url '{}' is not an http or https address", url),
+    };
+    if !n.allowed.contains(&host) { panic!("the host '{}' is not one that this Net may contact", host) }
+    match n.headers.get(&host) {
+        Some(set) if !set.is_empty() => {
+            if scheme != "https" && !["localhost", "127.0.0.1", "[::1]"].contains(&host.as_str()) {
+                panic!("the headers set for '{}' hold a secret: they go over https only (or to a server of this machine)", host)
+            }
+            let names: HashSet<String> = set.iter().map(|l| header_name(l)).collect();
+            mine.into_iter().filter(|l| !names.contains(&header_name(l))).chain(set.iter().cloned()).collect()
+        }
+        _ => mine,
+    }
+}
+
+/// The request, over the network.
+fn send(method: &str, url: &str, headers: &[String], body: Option<&str>) -> (i64, String) {
+    // one connection per request: a pooled one that the server has closed would fail a POST, which is not tried again
+    let agent = ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(30)).max_idle_connections(0).build();
+    let mut request = agent.request(method, url);
+    for line in headers {
+        if let Some((name, value)) = line.split_once(':') {
+            if !name.trim().is_empty() { request = request.set(name.trim(), value.trim()); }
+        }
+    }
+    let reply = match body { Some(b) => request.send_string(b), None => request.call() };
+    match reply {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => {
+            let status = r.status() as i64;
+            match r.into_string() { Ok(text) => (status, text), Err(e) => (0, e.to_string()) }
+        }
+        Err(e) => (0, e.to_string()),
+    }
+}
+
+/// The proofs rely on a status that is 0 or an HTTP status, whatever the function given returns.
+fn reply(r: (i64, String)) -> (i64, Vec<char>) {
+    if r.0 != 0 && (r.0 < 100 || r.0 > 599) { return (0, format!("status {} is not an HTTP status", r.0).chars().collect()); }
+    (r.0, r.1.chars().collect())
+}
+""",
+         Map.ofList [
+             "get", """    let url: String = url.iter().collect();
+    let lines = lines(n, &url, headers);
+    let (status, text) = reply((n.send)("GET", &url, &lines, None));
+    (n.clone(), INT(status), text)"""
+             "post", """    let url: String = url.iter().collect();
+    let lines = lines(n, &url, headers);
+    let body: String = body.iter().collect();
+    let (status, text) = reply((n.send)("POST", &url, &lines, Some(&body)));
+    (n.clone(), INT(status), text)""" ]) ]
+
+/// The Rust module of a capability (console, files, clock, rand, net): its type and functions written by hand, with
+/// the signatures of the typed module, so that the program calls them as any other module's.
+let capabilityModule (sourceFile: string) (prog: TProgram) (m: string) (root: string) (bigIntegers: bool) : Result<string, string> =
+    match capabilityBodies.TryFind m with
+    | None -> Result.Error ("not built: the Rust backend has no runtime for the module '" + m + "' yet")
+    | Some(head, bodies) ->
+    place.Value <- (Some m, root)
+    big.Value <- bigIntegers
+    try
+        let g = Gen(true, Map.empty)
+        let option =
+            prog.Fns |> List.tryPick (fun f ->
+                match f.Ret with
+                | TyTuple [ _; TyData d ] when d.DataName.StartsWith "option." -> Some(typeName d)
+                | _ -> None)
+        let sb = StringBuilder()
+        sb.Append("// Written by quod ").Append(Quod.Diagnostics.quodVersion).Append(" with the program: the capability ").Append(m)
+          .Append(" (stdlib/").Append(m).Append(".quod), by hand, not generated from Quod.\n")
+          .Append("#![allow(unused, non_snake_case, non_camel_case_types, unused_parens, clippy::all)]\n")
+          .Append("use super::").Append(rsName root).Append("::quod_rt;\n\n").Append(head) |> ignore
+        for f in prog.Fns |> List.filter (fun f -> bodies.ContainsKey f.Name) do
+            let ps = f.Params |> List.map (fun p -> rsName p.Name + ": " + g.ParamType p.Ty) |> String.concat ", "
+            let body =
+                bodies.[f.Name]
+                    .Replace("OPTION", defaultArg option "")
+                    .Replace("INT(", if bigIntegers then "quod_rt::Int::from(" else "(")
+                    .Replace("I64(", if bigIntegers then "quod_rt::Int::to_i64(" else "(")
+            sb.Append("\npub fn quod_f_").Append(f.Name).Append("(").Append(ps).Append(") -> ").Append(g.Type f.Ret).Append(" {\n")
+              .Append(body).Append("\n}\n")
+              .Append("pub fn ").Append(rsName f.Name).Append("(").Append(ps).Append(") -> ").Append(g.Type f.Ret).Append(" { quod_f_").Append(f.Name)
+              .Append("(").Append(f.Params |> List.map (fun p -> rsName p.Name) |> String.concat ", ").Append(") }\n") |> ignore
+        Ok(sb.ToString())
+    with Failure why -> Result.Error why
+
 /// The Rust module of a program of one file.
 let generateWith (sourceFile: string) (prog: TProgram) (checks: Set<string>) (bigIntegers: bool) : Result<string, string> =
     generateIn sourceFile prog prog checks None (IO.Path.GetFileNameWithoutExtension sourceFile) bigIntegers
