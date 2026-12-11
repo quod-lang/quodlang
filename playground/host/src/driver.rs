@@ -2,7 +2,7 @@
 // `check`, line by line (Session, counterexample, Run, verify, summary), with z3 behind one function
 // of text (Z3::eval). Natively z3 is a process; in a page, z3.wasm through an import.
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use super::quod::quod_rt::{Seq, Map, Set};
 use std::rc::Rc;
 use super::{concrete, modules, parser, smt, style, typecheck, typed};
 use super::option::{Option__map__string__string as OptMap, Option__smt__Diag as OptDiag};
@@ -23,7 +23,8 @@ pub fn mark(label: &str) {
     }
 }
 
-pub fn chars(s: &str) -> Vec<char> { s.chars().collect() }
+pub fn chars(s: &str) -> Seq<char> { s.chars().collect() }
+fn seq_of<T: Clone>(xs: &[T]) -> Seq<T> { xs.iter().cloned().collect() }
 pub fn text(v: &[char]) -> String { v.iter().collect() }
 
 /// z3 as text: the commands sent to session `id`, and what z3 printed for them.
@@ -40,21 +41,21 @@ pub struct Session {
     pending: String,
     output: String,
     timeout: i64,
-    frames: Vec<Vec<String>>,
+    frames: Seq<Seq<String>>,
     dirty: bool,
     pub timed_out: bool,
 }
 
 impl Session {
     pub fn new(z3: Shared, id: usize, timeout: i64) -> Session {
-        Session { z3, id, pending: String::new(), output: String::new(), timeout, frames: vec![vec![]], dirty: false, timed_out: false }
+        Session { z3, id, pending: String::new(), output: String::new(), timeout, frames: vec![Seq::new()].into(), dirty: false, timed_out: false }
     }
     fn raw(&mut self, c: &str) { self.pending.push_str(c); self.pending.push('\n'); }
-    fn limits(ms: i64) -> Vec<String> {
-        vec![format!("(set-option :rlimit {})", ms * 4000), format!("(set-option :timeout {})", std::cmp::min(2147483647, ms * 16))]
+    fn limits(ms: i64) -> Seq<String> {
+        vec![format!("(set-option :rlimit {})", ms * 4000), format!("(set-option :timeout {})", std::cmp::min(2147483647, ms * 16))].into()
     }
     pub fn init(&mut self) {
-        let mut cs: Vec<String> = ["(set-option :print-success false)", "(set-option :produce-models true)", "(set-option :smt.mbqi false)"]
+        let mut cs: Seq<String> = ["(set-option :print-success false)", "(set-option :produce-models true)", "(set-option :smt.mbqi false)"]
             .iter().map(|s| s.to_string()).collect();
         cs.extend(Session::limits(self.timeout));
         cs.push("(set-logic ALL)".to_string());
@@ -76,7 +77,7 @@ impl Session {
         self.frames.last_mut().unwrap().push(c.to_string());
         self.raw(c);
     }
-    pub fn push(&mut self) { self.restore(); self.frames.push(vec![]); self.raw("(push 1)"); }
+    pub fn push(&mut self) { self.restore(); self.frames.push(Seq::new()); self.raw("(push 1)"); }
     pub fn pop(&mut self) {
         self.restore();
         if self.frames.len() > 1 { self.frames.pop(); self.raw("(pop 1)"); }
@@ -126,23 +127,23 @@ impl Session {
         self.dirty = true;
         self.result()
     }
-    pub fn get_value(&mut self, terms: &[Vec<char>]) -> String {
-        let ts: Vec<String> = terms.iter().map(|t| text(t)).collect();
+    pub fn get_value(&mut self, terms: &[Seq<char>]) -> String {
+        let ts: Seq<String> = terms.iter().map(|t| text(t)).collect();
         self.raw(&format!("(get-value ({}))", ts.join(" ")));
         self.answer()
     }
 }
 
-fn counterexample(z3: &mut Session, data: &BTreeMap<Vec<char>, typed::Data>, q: &smt::Query) -> Vec<smt::Pair> {
-    if z3.timed_out { return vec![]; }
-    let mut known: BTreeMap<Vec<char>, Vec<char>> = BTreeMap::new();
+fn counterexample(z3: &mut Session, data: &Map<Seq<char>, typed::Data>, q: &smt::Query) -> Seq<smt::Pair> {
+    if z3.timed_out { return Seq::new(); }
+    let mut known: Map<Seq<char>, Seq<char>> = Map::new();
     for _ in 0..100 {
         let r = smt::counterexample(data, &q.params, &known);
         if r.done { return r.pairs; }
         let answer = chars(&z3.get_value(&r.asks));
-        match smt::learned(&known, &r.asks, &answer) { OptMap::Some { f0 } => known = f0, OptMap::None => return vec![] }
+        match smt::learned(&known, &r.asks, &answer) { OptMap::Some { f0 } => known = f0, OptMap::None => return Seq::new() }
     }
-    vec![]
+    Seq::new()
 }
 
 // ---------- Run ----------
@@ -152,27 +153,27 @@ pub struct Run {
     pub z3: Session,
     arith: Option<Session>,
     shared: Shared,
-    data: BTreeMap<Vec<char>, typed::Data>,
-    fns: BTreeMap<Vec<char>, typed::TFn>,
+    data: Map<Seq<char>, typed::Data>,
+    fns: Map<Seq<char>, typed::TFn>,
     timeout: i64,
     li: usize,
     qi: usize,
     pub proved: i64,
-    pub diags: Vec<smt::Diag>,
+    pub diags: Seq<smt::Diag>,
     f: Option<typed::TFn>,
     pub determined: i64,
     pub with_contract: i64,
 }
 
 impl Run {
-    pub fn new(shared: Shared, data: BTreeMap<Vec<char>, typed::Data>, fns: BTreeMap<Vec<char>, typed::TFn>, timeout: i64) -> Run {
+    pub fn new(shared: Shared, data: Map<Seq<char>, typed::Data>, fns: Map<Seq<char>, typed::TFn>, timeout: i64) -> Run {
         let mut z3 = Session::new(shared.clone(), 0, timeout);
         z3.init();
-        Run { z3, arith: None, shared, data, fns, timeout, li: 0, qi: 0, proved: 0, diags: vec![], f: None, determined: 0, with_contract: 0 }
+        Run { z3, arith: None, shared, data, fns, timeout, li: 0, qi: 0, proved: 0, diags: Seq::new(), f: None, determined: 0, with_contract: 0 }
     }
 
     /// Vcgen.Isolated: the obligation on a second z3, without the axioms.
-    fn isolated(&mut self, q: &smt::Query, only_complete: bool) -> Option<(String, Vec<smt::Pair>, Vec<smt::Pair>)> {
+    fn isolated(&mut self, q: &smt::Query, only_complete: bool) -> Option<(String, Seq<smt::Pair>, Seq<smt::Pair>)> {
         let iso = &q.iso;
         if iso.lines.is_empty() || (only_complete && !iso.complete) { return None; }
         if self.arith.is_none() {
@@ -185,12 +186,12 @@ impl Run {
         for l in &iso.lines { a.send(&text(l)); }
         let ans = a.check();
         let mut out = None;
-        if ans == "unsat" { out = Some(("unsat".to_string(), vec![], vec![])); }
-        else if ans.starts_with("unknown") && iso.complete { out = Some((ans, vec![], vec![])); }
+        if ans == "unsat" { out = Some(("unsat".to_string(), Seq::new(), Seq::new())); }
+        else if ans.starts_with("unknown") && iso.complete { out = Some((ans, Seq::new(), Seq::new())); }
         else if ans == "sat" && iso.complete {
             let vals = if !iso.params.is_empty() { a.get_value(&smt::sym_terms(&iso.params, &int(0))) } else { "()".to_string() };
             let cex = smt::iso_cex(&iso.params, &chars(&vals));
-            let state = if !iso.state.is_empty() { smt::local_values(&iso.state, &chars(&a.get_value(&smt::local_terms(&iso.state, &int(0))))) } else { vec![] };
+            let state = if !iso.state.is_empty() { smt::local_values(&iso.state, &chars(&a.get_value(&smt::local_terms(&iso.state, &int(0))))) } else { Seq::new() };
             out = Some(("sat".to_string(), cex, state));
         }
         a.pop();
@@ -219,9 +220,9 @@ impl Run {
                 self.qi += 1;
                 let kind = text(&q.kind);
                 let iso = if kind == "goal" { self.isolated(&q, true) } else { None };
-                let mut state: Option<Vec<smt::Pair>> = None;
+                let mut state: Option<Seq<smt::Pair>> = None;
                 let a: String;
-                let mut cex: Vec<smt::Pair> = vec![];
+                let mut cex: Seq<smt::Pair> = Seq::new();
                 if let Some((a1, c1, s1)) = iso { a = a1; cex = c1; state = Some(s1); }
                 else {
                     let mut a1 = if kind == "requires" { self.z3.check() } else { self.z3.check_both() };
@@ -230,20 +231,20 @@ impl Run {
                     }
                     a = a1;
                     if state.is_none() {
-                        cex = if kind == "goal" && a != "unsat" { counterexample(&mut self.z3, &self.data, &q) } else { vec![] };
+                        cex = if kind == "goal" && a != "unsat" { counterexample(&mut self.z3, &self.data, &q) } else { Seq::new() };
                     }
                 }
                 if kind == "goal" && a == "unsat" { self.proved += 1; }
                 let rep = if a == "sat" && kind == "goal" && self.f.is_some() {
-                    let names: Vec<Vec<char>> = cex.iter().map(|p| p.name.clone()).collect();
-                    let values: Vec<Vec<char>> = cex.iter().map(|p| p.value.clone()).collect();
+                    let names: Seq<Seq<char>> = cex.iter().map(|p| p.name.clone()).collect();
+                    let values: Seq<Seq<char>> = cex.iter().map(|p| p.value.clone()).collect();
                     text(&concrete::replay(&self.data, &self.fns, self.f.as_ref().unwrap(), &q.label, &q.start, &q.stop, &names, &values))
                 } else { String::new() };
                 let state = match state {
                     Some(s) => s,
                     None => if rep == "no" && !q.state.is_empty() {
                         smt::local_values(&q.state, &chars(&self.z3.get_value(&smt::local_terms(&q.state, &int(0)))))
-                    } else { vec![] },
+                    } else { Seq::new() },
                 };
                 self.verdict(&q, &a, &cex, &rep, &state);
             }
@@ -252,11 +253,11 @@ impl Run {
     }
 
     fn verdict(&mut self, q: &smt::Query, a: &str, cex: &[smt::Pair], rep: &str, state: &[smt::Pair]) {
-        if let OptDiag::Some { f0 } = smt::verdict(q, &chars(a), &cex.to_vec(), &chars(rep), &state.to_vec(), &int(self.timeout)) { self.diags.push(f0); }
+        if let OptDiag::Some { f0 } = smt::verdict(q, &chars(a), &seq_of(cex), &chars(rep), &seq_of(state), &int(self.timeout)) { self.diags.push(f0); }
     }
 
     /// Run f (concrete.quod), finding inputs with the solver when few satisfy its requires.
-    pub fn runs(&mut self, ps: &smt::Ps, f: &typed::TFn, consts: &Vec<Int>, source: &Vec<char>) -> smt::Ps {
+    pub fn runs(&mut self, ps: &smt::Ps, f: &typed::TFn, consts: &Seq<Int>, source: &Seq<char>) -> smt::Ps {
         self.f = Some(f.clone());
         let mut st = concrete::first_runs(&self.data, &self.fns, consts, f);
         let mut n = ps.v.n.clone();
@@ -280,8 +281,8 @@ impl Run {
     }
 
     /// The values of ps in the model, as shown; None unless all read.
-    fn model(&mut self, ps: &Vec<smt::Sym>) -> Option<Vec<Vec<char>>> {
-        let mut known: BTreeMap<Vec<char>, Vec<char>> = BTreeMap::new();
+    fn model(&mut self, ps: &Seq<smt::Sym>) -> Option<Seq<Seq<char>>> {
+        let mut known: Map<Seq<char>, Seq<char>> = Map::new();
         for _ in 0..100 {
             let rd = smt::counterexample(&self.data, ps, &known);
             if rd.done {
@@ -293,15 +294,15 @@ impl Run {
         None
     }
 
-    fn confirmed(&mut self, f: &typed::TFn, ps: &Vec<smt::Sym>, accepted_only: bool) -> Vec<Vec<char>> {
-        match self.model(ps) { None => vec![], Some(shown) => concrete::confirm(&self.data, &self.fns, f, &shown, accepted_only) }
+    fn confirmed(&mut self, f: &typed::TFn, ps: &Seq<smt::Sym>, accepted_only: bool) -> Seq<Seq<char>> {
+        match self.model(ps) { None => Seq::new(), Some(shown) => concrete::confirm(&self.data, &self.fns, f, &shown, accepted_only) }
     }
 
-    fn witness_pairs(f: &typed::TFn, texts: &[Vec<char>]) -> Vec<smt::Pair> {
-        let mut names: Vec<Vec<char>> = f.params.iter().map(|p| p.name.clone()).collect();
+    fn witness_pairs(f: &typed::TFn, texts: &[Seq<char>]) -> Seq<smt::Pair> {
+        let mut names: Seq<Seq<char>> = f.params.iter().map(|p| p.name.clone()).collect();
         names.push(chars("result_a"));
         names.push(chars("result_b"));
-        names.into_iter().zip(texts.iter()).map(|(n, t)| smt::Pair { name: n, value: t.clone() }).collect()
+        names.into_iter().zip(texts.iter()).map(|(n, t)| smt::Pair { name: n.clone(), value: t.clone() }).collect()
     }
 
     /// Vcgen.Completeness: does the contract determine the result? Returns v and whether it does.
@@ -311,7 +312,7 @@ impl Run {
         let c = smt::completeness(cx, v, f, &int(t));
         self.drain(&c.v);
         let a = self.z3.check();
-        let mut w: Vec<Vec<char>> = vec![];
+        let mut w: Seq<Seq<char>> = Seq::new();
         if a != "unsat" {
             w = self.confirmed(f, &c.ps, false);
             if w.is_empty() {
@@ -379,14 +380,14 @@ impl Run {
 pub struct Sources {
     pub root_path: String,
     pub root_text: String,
-    pub local: BTreeMap<String, (String, String)>,   // module -> (path, text)
-    pub library: BTreeMap<String, String>,           // module -> text
+    pub local: std::collections::BTreeMap<String, (String, String)>,   // module -> (path, text)
+    pub library: std::collections::BTreeMap<String, String>,           // module -> text
 }
 
 pub struct Diagnostic {
     pub file: String, pub fn_name: String, pub line: i64, pub col: i64,
     pub kind: String, pub status: String, pub severity: String, pub property: String,
-    pub pairs: Vec<(String, String)>, pub witness: bool, pub evidence: String, pub reason: String, pub message: String,
+    pub pairs: Seq<(String, String)>, pub witness: bool, pub evidence: String, pub reason: String, pub message: String,
 }
 
 pub struct Report { pub loaded: bool, pub proved: i64, pub determined: i64, pub with_contract: i64, pub lemmas: i64, pub diags: Vec<Diagnostic> }
@@ -405,10 +406,10 @@ const STYLES: [(&str, &str); 7] = [("properties", " by properties"), ("model", "
     ("none", " missing (no ensures)"), ("lemma-as-function", " lemma written as a function"),
     ("pinned-input", " input fixed by its requires"), ("returns-argument", " already guaranteed by its requires")];
 
-struct Texts { by_mod: BTreeMap<String, (String, Vec<char>)>, root: (String, Vec<char>), library: BTreeSet<String> }
+struct Texts { by_mod: Map<String, (String, Seq<char>)>, root: (String, Seq<char>), library: Set<String> }
 
 impl Texts {
-    fn of_fn(&self, fn_name: &str) -> &(String, Vec<char>) {
+    fn of_fn(&self, fn_name: &str) -> &(String, Seq<char>) {
         match fn_name.find('.') { Some(k) => self.by_mod.get(&fn_name[..k]).unwrap_or(&self.root), None => &self.root }
     }
     fn place(&self, fn_name: &str, start: &Int) -> (String, i64, i64) {
@@ -424,7 +425,7 @@ impl Texts {
 fn note(texts: &Texts, n: &style::Note) -> Diagnostic {
     let (file, line, col) = texts.place(&text(&n.fn_name), &n.start);
     Diagnostic { file, fn_name: text(&n.fn_name), line, col, kind: text(&n.kind), status: text(&n.status), severity: text(&n.severity),
-        property: text(&n.property), pairs: vec![], witness: false, evidence: String::new(), reason: String::new(), message: text(&n.message) }
+        property: text(&n.property), pairs: Seq::new(), witness: false, evidence: String::new(), reason: String::new(), message: text(&n.message) }
 }
 
 fn severity(d: &smt::Diag) -> &'static str {
@@ -439,7 +440,7 @@ fn severity(d: &smt::Diag) -> &'static str {
 fn plain_error(file: &str, src: &[char], start: &Int, kind: &str, message: String, fn_name: String) -> Diagnostic {
     let (line, col) = linecol(src, start);
     Diagnostic { file: file.to_string(), fn_name, line, col, kind: kind.to_string(), status: String::new(), severity: "error".to_string(),
-        property: String::new(), pairs: vec![], witness: false, evidence: String::new(), reason: String::new(), message }
+        property: String::new(), pairs: Seq::new(), witness: false, evidence: String::new(), reason: String::new(), message }
 }
 
 /// selfquod.py's verify: parse, load the imports, type-check, prove; the report.
@@ -452,10 +453,10 @@ pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) 
         parser::Outcome::Rejected { f0, f1 } => return failed(vec![plain_error(&src.root_path, &root_text, &f1, "parse", text(&f0), String::new())]),
     };
     // gather: the modules the program imports, from its directory or the standard library
-    let mut mods: BTreeMap<Vec<char>, modules::Source> = BTreeMap::new();
-    let mut by_mod: BTreeMap<String, (String, Vec<char>)> = BTreeMap::new();
-    let mut queue: Vec<String> = root.imports.iter().map(|i| text(&i.name)).collect();
-    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut mods: Map<Seq<char>, modules::Source> = Map::new();
+    let mut by_mod: Map<String, (String, Seq<char>)> = Map::new();
+    let mut queue: Seq<String> = root.imports.iter().map(|i| text(&i.name)).collect();
+    let mut seen: Set<String> = Set::new();
     let mut k = 0;
     while k < queue.len() {
         let n = queue[k].clone(); k += 1;
@@ -470,10 +471,10 @@ pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) 
         let s = match parser::parse(&tc) {
             parser::Outcome::Done { f0 } => {
                 queue.extend(f0.imports.iter().map(|i| text(&i.name)));
-                modules::Source { path: chars(&path), local, library: !local, parsed: true, program: f0, error: vec![], at: super::quod::quod_rt::Int::from(0) }
+                modules::Source { path: chars(&path), local, library: !local, parsed: true, program: f0, error: Seq::new(), at: super::quod::quod_rt::Int::from(0) }
             }
             parser::Outcome::Rejected { f0, f1 } => modules::Source { path: chars(&path), local, library: !local, parsed: false,
-                program: super::tree::Program { imports: vec![], types: vec![], fns: vec![] }, error: f0, at: f1 },
+                program: super::tree::Program { imports: Seq::new(), types: Seq::new(), fns: Seq::new() }, error: f0, at: f1 },
         };
         mods.insert(chars(&n), s);
     }
@@ -505,11 +506,11 @@ pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) 
     let fns_list = prog.fns.clone();
     let refused = style::before_proofs(&fns_list);
     if !refused.is_empty() { return failed(refused.iter().map(|n| note(&texts, n)).collect()); }
-    let data: BTreeMap<Vec<char>, typed::Data> = prog.types.iter().map(|d| (d.name.clone(), d.clone())).collect();
-    let fns: BTreeMap<Vec<char>, typed::TFn> = fns_list.iter().map(|f| (f.name.clone(), f.clone())).collect();
+    let data: Map<Seq<char>, typed::Data> = prog.types.iter().map(|d| (d.name.clone(), d.clone())).collect();
+    let fns: Map<Seq<char>, typed::TFn> = fns_list.iter().map(|f| (f.name.clone(), f.clone())).collect();
     mark("before_proofs");
     let consts = concrete::program_constants(&fns_list);
-    let source_of = |f: &typed::TFn| -> Vec<char> { texts.of_fn(&text(&f.name)).1.clone() };
+    let source_of = |f: &typed::TFn| -> Seq<char> { texts.of_fn(&text(&f.name)).1.clone() };
     // run_program
     let mut r = Run::new(z3, data.clone(), fns, timeout);
     let b = smt::begin(&data, &fns_list);
@@ -555,7 +556,7 @@ pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) 
         for f in &fns_list { if !f.is_lemma { v = r.pinned(&cx, &v, f); } }
     }
     // the diagnostics, as selfquod.py lists them
-    let mut ds: Vec<Diagnostic> = vec![];
+    let mut ds: Vec<Diagnostic> = Vec::new();
     for d in &r.diags {
         let status = text(&d.status);
         let label = text(&d.label);
@@ -577,7 +578,7 @@ pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) 
     rep
 }
 
-thread_local! { static STANDARD: RefCell<BTreeSet<String>> = RefCell::new(BTreeSet::new()); }
+thread_local! { static STANDARD: RefCell<Set<String>> = RefCell::new(Set::new()); }
 
 fn standard(name: &str) -> bool {
     match name.find('.') { Some(k) => STANDARD.with(|s| s.borrow().contains(&name[..k])), None => false }
@@ -589,7 +590,7 @@ pub fn text_of_diag(j: &Diagnostic) -> String {
     s += &j.message;
     if !j.pairs.is_empty() {
         s += if j.witness { "\n    witness: " } else { "\n    counterexample: " };
-        s += &j.pairs.iter().map(|(n, v)| format!("{} = {}", n, v)).collect::<Vec<_>>().join(", ");
+        s += &j.pairs.iter().map(|(n, v)| format!("{} = {}", n, v)).collect::<Seq<_>>().join(", ");
     }
     if !j.reason.is_empty() && j.reason != "timeout" && j.reason != "budget" { s += &format!("\n    solver: {}", j.reason); }
     s
@@ -598,29 +599,29 @@ pub fn text_of_diag(j: &Diagnostic) -> String {
 /// Pipeline.summary: the counts, then the styles of the contracts and what to review.
 pub fn summary(r: &Report) -> String {
     let ds = &r.diags;
-    let errors: Vec<&Diagnostic> = ds.iter().filter(|d| d.severity == "error").collect();
+    let errors: Seq<&Diagnostic> = ds.iter().filter(|d| d.severity == "error").collect();
     let failed = errors.iter().filter(|d| d.kind == "proof" && d.status != "inconclusive").count();
     let unproved = errors.iter().filter(|d| d.kind == "proof" && d.status == "inconclusive").count();
     let under = errors.iter().filter(|d| d.kind == "completeness").count();
     let loose_all = ds.iter().filter(|d| d.status == "loose-accepts-all").count();
-    let styles: Vec<String> = STYLES.iter().map(|(st, t)| (ds.iter().filter(|d| d.kind == "contract" && d.status == *st && !standard(&d.fn_name)).count(), t))
+    let styles: Seq<String> = STYLES.iter().map(|(st, t)| (ds.iter().filter(|d| d.kind == "contract" && d.status == *st && !standard(&d.fn_name)).count(), t))
         .filter(|(n, _)| *n > 0).map(|(n, t)| format!("{}{}", n, t)).collect();
     let freedom = |fname: &str| -> String {
         match ds.iter().find(|d| d.kind == "loose" && d.status == "witness" && d.fn_name == fname) {
             None => fname.to_string(),
             Some(w) => {
                 let get = |k: &str| w.pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
-                let inputs: Vec<String> = w.pairs.iter().filter(|(k, _)| k != "result_a" && k != "result_b").map(|(k, v)| format!("{} = {}", k, v)).collect();
+                let inputs: Seq<String> = w.pairs.iter().filter(|(k, _)| k != "result_a" && k != "result_b").map(|(k, v)| format!("{} = {}", k, v)).collect();
                 format!("{} ({}{}{} or {})", fname, inputs.join(", "), if inputs.is_empty() { "" } else { ": " }, get("result_a"), get("result_b"))
             }
         }
     };
-    let loose: Vec<String> = ds.iter().filter(|d| d.kind == "loose" && d.status == "declared").map(|d| freedom(&d.fn_name)).collect();
-    let mut models: Vec<String> = vec![];
+    let loose: Seq<String> = ds.iter().filter(|d| d.kind == "loose" && d.status == "declared").map(|d| freedom(&d.fn_name)).collect();
+    let mut models: Seq<String> = Seq::new();
     for d in ds {
         if d.kind != "review" { continue; }
         let listed = d.property.get(REVIEW.len()..).unwrap_or("").to_string();
-        let users: Vec<&str> = listed.split(", ").filter(|u| !standard(u)).collect();
+        let users: Seq<&str> = listed.split(", ").filter(|u| !standard(u)).collect();
         if standard(&d.fn_name) && users.is_empty() { continue; }
         models.push(format!("{} ({})", d.fn_name, if standard(&d.fn_name) { users.join(", ") } else { listed.clone() }));
     }

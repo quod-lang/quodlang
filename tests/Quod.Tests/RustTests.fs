@@ -40,10 +40,10 @@ let rec private rsLiteralIn (big: string option) (t: Ty) (v: Value) =
     | (TyInt | TyNat), VInt n when big.IsSome -> big.Value + "::Int::from(" + n.ToString() + ")"
     | _, VInt n -> if n.Sign < 0 then "(" + n.ToString() + ")" else n.ToString()
     | _, VBool b -> if b then "true" else "false"
-    | TySeq e, VSeq xs -> "vec![" + (xs |> List.map (rsLiteral e) |> String.concat ", ") + "]"
-    | TySet e, VSet xs -> "[" + (xs |> List.map (rsLiteral e) |> String.concat ", ") + "].into_iter().collect::<std::collections::BTreeSet<_>>()"
+    | TySeq e, VSeq xs -> "vec![" + (xs |> List.map (rsLiteral e) |> String.concat ", ") + "].into_iter().collect::<_>()"
+    | TySet e, VSet xs -> "[" + (xs |> List.map (rsLiteral e) |> String.concat ", ") + "].into_iter().collect::<_>()"
     | TyMap(k, x), VMap entries ->
-        "[" + (entries |> List.map (fun (a, b) -> "(" + rsLiteral k a + ", " + rsLiteral x b + ")") |> String.concat ", ") + "].into_iter().collect::<std::collections::BTreeMap<_, _>>()"
+        "[" + (entries |> List.map (fun (a, b) -> "(" + rsLiteral k a + ", " + rsLiteral x b + ")") |> String.concat ", ") + "].into_iter().collect::<_>()"
     | TyTuple ts, VTuple xs -> "(" + (List.map2 rsLiteral ts xs |> String.concat ", ") + (if ts.Length = 1 then ",)" else ")")
     | _ -> failwith "a value that does not fit its type"
 
@@ -623,26 +623,26 @@ let private withCapabilities (big: bool) =
                   "        case(\"now\", move || now.to_string());"
                   "        let port = serve(3);"
                   "        let base = format!(\"http://127.0.0.1:{}\", port);"
-                  "        let s = |t: &str| -> Vec<char> { t.chars().collect() };"
+                  "        fn s<T: std::iter::FromIterator<char>>(t: &str) -> T { t.chars().collect() }"
                   "        let n = net::Net::new(&[\"127.0.0.1\"]).with_headers(\"127.0.0.1\", &[\"Authorization: secret\"]);"
-                  "        let (n, st, body) = net::get(&n, &s(&(base.clone() + \"/a?x=1\")), &vec![s(\"X-A: 1\"), s(\"authorization: mine\")]);"
+                  "        let (n, st, body) = net::get(&n, &s(&(base.clone() + \"/a?x=1\")), &[s(\"X-A: 1\"), s(\"authorization: mine\")].into_iter().collect::<_>());"
                   "        let got = format!(\"{} {}\", st, body.iter().collect::<String>().replace(\"\\r\\n\", \"|\"));"
                   "        case(\"get\", move || got);"
-                  "        let (n, st, body) = net::post(&n, &s(&(base.clone() + \"/p\")), &vec![], &s(\"h\\u{e9}llo\"));"
+                  "        let (n, st, body) = net::post(&n, &s(&(base.clone() + \"/p\")), &[].into_iter().collect::<_>(), &s(\"h\\u{e9}llo\"));"
                   "        let got = format!(\"{} {}\", st, body.iter().collect::<String>().replace(\"\\r\\n\", \"|\"));"
                   "        case(\"post\", move || got);"
-                  "        let (n, st, _) = net::get(&n, &s(&(base.clone() + \"/moved\")), &vec![]);"
+                  "        let (n, st, _) = net::get(&n, &s(&(base.clone() + \"/moved\")), &[].into_iter().collect::<_>());"
                   "        let moved = st.to_string();"
                   "        case(\"moved\", move || moved);"
                   "        let closed = { let l = std::net::TcpListener::bind(\"127.0.0.1:0\").unwrap(); l.local_addr().unwrap().port() };"
-                  "        let (n, st, why) = net::get(&n, &s(&format!(\"http://127.0.0.1:{}/\", closed)), &vec![]);"
+                  "        let (n, st, why) = net::get(&n, &s(&format!(\"http://127.0.0.1:{}/\", closed)), &[].into_iter().collect::<_>());"
                   "        let failed = format!(\"{} {}\", st, !why.is_empty());"
                   "        case(\"failed\", move || failed);"
                   "        let nn = net::Net::new(&[\"127.0.0.1\"]);"
-                  "        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net::get(&nn, &s(\"http://example.com/\"), &vec![]))).is_err();"
-                  "        let ftp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net::get(&nn, &s(\"ftp://127.0.0.1/\"), &vec![]))).is_err();"
-                  "        let open = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net::get(&net::Net::new(&[\"example.com\"]).with_headers(\"example.com\", &[\"A: b\"]), &s(\"http://example.com/\"), &vec![]))).is_err();"
-                  "        let odd = net::get(&net::Net::with_send(&[\"x.test\"], std::rc::Rc::new(|_: &str, _: &str, _: &[String], _: Option<&str>| (42, String::new()))), &s(\"https://X.test/\"), &vec![]).1.to_string();"
+                  "        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net::get(&nn, &s(\"http://example.com/\"), &[].into_iter().collect::<_>()))).is_err();"
+                  "        let ftp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net::get(&nn, &s(\"ftp://127.0.0.1/\"), &[].into_iter().collect::<_>()))).is_err();"
+                  "        let open = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net::get(&net::Net::new(&[\"example.com\"]).with_headers(\"example.com\", &[\"A: b\"]), &s(\"http://example.com/\"), &[].into_iter().collect::<_>()))).is_err();"
+                  "        let odd = net::get(&net::Net::with_send(&[\"x.test\"], std::rc::Rc::new(|_: &str, _: &str, _: &[String], _: Option<&str>| (42, String::new()))), &s(\"https://X.test/\"), &[].into_iter().collect::<_>()).1.to_string();"
                   "        let guards = format!(\"{} {} {} {}\", refused, ftp, open, odd);"
                   "        case(\"guards\", move || guards);" ]
             let got = buildAndRun modules [ serve ] calls
@@ -707,12 +707,12 @@ let private runtimeChecks (big: bool) =
     let call label (text: string) = "        case_msg(\"" + label + "\", || format!(\"{:?}\", " + text + "));"
     let calls =
         [ call "dec" ("p0::quod_f_dec(" + r 3L + ")")
-          call "top.ok" ("p0::quod_f_top(&vec![" + i 3L + ", " + i -1L + "])")
-          call "top.ensures" ("p0::quod_f_top(&vec![" + i -2L + ", " + i 5L + "])")
-          call "top.requires" ("p0::quod_f_top(&vec![" + i -1L + ", " + i -2L + "])")
+          call "top.ok" ("p0::quod_f_top(&[" + i 3L + ", " + i -1L + "].into_iter().collect::<_>())")
+          call "top.ensures" ("p0::quod_f_top(&[" + i -2L + ", " + i 5L + "].into_iter().collect::<_>())")
+          call "top.requires" ("p0::quod_f_top(&[" + i -1L + ", " + i -2L + "].into_iter().collect::<_>())")
           call "sum.1" ("p0::quod_f_sum_to(" + r 1L + ")")
           call "sum.2" ("p0::quod_f_sum_to(" + r 2L + ")")
-          call "last" ("p0::quod_f_last(&vec![])")
+          call "last" ("p0::quod_f_last(&[].into_iter().collect::<_>())")
           call "grow" "p0::quod_f_grow(i32::MAX)"
           call "down" ("p0::quod_f_down(" + r 0L + ")")
           call "narrow" ("p0::quod_f_narrow(" + r (1L <<< 40) + ")")

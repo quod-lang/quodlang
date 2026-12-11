@@ -1,24 +1,24 @@
 // A host to measure the compiler in Quod built to Rust: parse, load (no imports), type-check, then the
 // Python and the Rust of the program. Natively (bin probe) and in WebAssembly (exports below).
-use std::collections::BTreeMap;
+use super::quod::quod_rt::{Seq, Map, Set};
 use super::{codegen, modules, parser, rust, typecheck};
 
-fn chars(s: &str) -> Vec<char> { s.chars().collect() }
+fn chars(s: &str) -> Seq<char> { s.chars().collect() }
 
 /// 0: done (the sizes of the generated texts), 1: parse error, 2: load error, 3: type errors.
 /// The bundle: "\u{1}"-separated fields, the root text, then pairs (key, text) where key is
 /// "local/<name>" or "lib/<name>". The imports are looked up there as selfquod.py looks them up on disk.
 pub fn front(bundle: &str) -> (i64, usize) {
-    let fields: Vec<&str> = bundle.split('\u{1}').collect();
+    let fields: Seq<&str> = bundle.split('\u{1}').collect();
     let src = fields[0];
-    let files: BTreeMap<String, &str> = fields[1..].chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].to_string(), c[1])).collect();
+    let files: Map<String, &str> = fields[1..].chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].to_string(), c[1])).collect();
     let text = chars(src);
     let root = match parser::parse(&text) {
         parser::Outcome::Done { f0 } => f0,
         parser::Outcome::Rejected { .. } => return (1, 0),
     };
-    let mut mods: BTreeMap<Vec<char>, modules::Source> = BTreeMap::new();
-    let mut queue: Vec<Vec<char>> = root.imports.iter().map(|i| i.name.clone()).collect();
+    let mut mods: Map<Seq<char>, modules::Source> = Map::new();
+    let mut queue: Seq<Seq<char>> = root.imports.iter().map(|i| i.name.clone()).collect();
     let mut k = 0;
     while k < queue.len() {
         let n = queue[k].clone(); k += 1;
@@ -30,10 +30,10 @@ pub fn front(bundle: &str) -> (i64, usize) {
         let src = match parser::parse(&chars(text)) {
             parser::Outcome::Done { f0 } => {
                 queue.extend(f0.imports.iter().map(|i| i.name.clone()));
-                modules::Source { path, local, library: !local, parsed: true, program: f0, error: vec![], at: super::quod::quod_rt::Int::from(0) }
+                modules::Source { path, local, library: !local, parsed: true, program: f0, error: Seq::new(), at: super::quod::quod_rt::Int::from(0) }
             }
             parser::Outcome::Rejected { f0, f1 } => modules::Source { path, local, library: !local, parsed: false,
-                program: super::tree::Program { imports: vec![], types: vec![], fns: vec![] }, error: f0, at: f1 },
+                program: super::tree::Program { imports: Seq::new(), types: Seq::new(), fns: Seq::new() }, error: f0, at: f1 },
         };
         mods.insert(n, src);
     }
@@ -101,9 +101,9 @@ impl super::driver::Z3 for Page {
 #[no_mangle]
 pub extern "C" fn check(timeout_ms: i64) -> i32 {
     let bundle = unsafe { String::from_utf8_lossy(&BUF).into_owned() };
-    let fields: Vec<&str> = bundle.split('\u{1}').collect();
-    let mut local = BTreeMap::new();
-    let mut library = BTreeMap::new();
+    let fields: Seq<&str> = bundle.split('\u{1}').collect();
+    let mut local = Map::new();
+    let mut library = Map::new();
     for c in fields[1..].chunks(2) {
         if c.len() < 2 { continue; }
         if let Some(n) = c[0].strip_prefix("local/") { local.insert(n.to_string(), (format!("{}.quod", n), c[1].to_string())); }

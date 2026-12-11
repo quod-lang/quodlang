@@ -681,3 +681,10 @@ is shared. The generator changes the names of the three types (`vec`, `map`, `se
 same names in `rust.quod`), the literals (`vec![...]` and the collected maps and sets), and the
 runtime's signatures (what it returns is a `Seq`, a `Map`, a `Set`). The public functions of a
 generated module then take and return these types; `From<Vec<T>>` and the like convert.
+
+Done the same day. `quod_rt::Seq`, `Map` and `Set` hold an `Rc`; the runtime and both generators
+write them, and a change in place now computes its arguments before it borrows the collection (a
+`DerefMut` has no two-phase borrow: `m.insert(k, m[&k] + 1)` no longer compiles as it was). The
+corpus (2,450 modules) and the compiler's 16 modules are still identical between the two
+generators; the Rust tests pass. `prefix_sums` verifies in 0.96 s (Python: 6.6 s); the program of
+the bench that took 1,177 s, in 30 s (Python: 288 s), with the same report.

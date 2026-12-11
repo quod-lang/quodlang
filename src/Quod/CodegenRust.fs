@@ -92,6 +92,7 @@ let private runtimeHead =
 #[allow(dead_code)]
 pub mod quod_rt {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::rc::Rc;
 """
 
 /// Quod's int as a checked i64.
@@ -308,27 +309,80 @@ let private runtimeBig =
 /// The operations on sequences, maps and sets.
 let private runtimeTail =
     """
-    pub fn concat<T: Clone>(a: &[T], b: &[T]) -> Vec<T> {
+    /// A sequence, a map and a set of Quod: shared until one is changed, so that a copy costs a pointer.
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct Seq<T>(Rc<Vec<T>>);
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct Map<K, V>(Rc<BTreeMap<K, V>>);
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct Set<T>(Rc<BTreeSet<T>>);
+
+    macro_rules! shared {
+        ($name:ident<$($p:ident),*>, $inner:ty) => {
+            impl<$($p),*> $name<$($p),*> {
+                pub fn new() -> Self { $name(Rc::new(<$inner>::new())) }
+            }
+            impl<$($p),*> std::ops::Deref for $name<$($p),*> {
+                type Target = $inner;
+                fn deref(&self) -> &$inner { &self.0 }
+            }
+            /// A change copies it first when another holds it too.
+            impl<$($p: Clone),*> std::ops::DerefMut for $name<$($p),*> {
+                fn deref_mut(&mut self) -> &mut $inner { Rc::make_mut(&mut self.0) }
+            }
+            impl<$($p),*> From<$inner> for $name<$($p),*> {
+                fn from(x: $inner) -> Self { $name(Rc::new(x)) }
+            }
+            impl<$($p: std::fmt::Debug),*> std::fmt::Debug for $name<$($p),*> {
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.0.fmt(f) }
+            }
+        };
+    }
+    shared!(Seq<T>, Vec<T>);
+    shared!(Map<K, V>, BTreeMap<K, V>);
+    shared!(Set<T>, BTreeSet<T>);
+    impl<T> FromIterator<T> for Seq<T> {
+        fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self { Seq(Rc::new(items.into_iter().collect())) }
+    }
+    impl<K: Ord, V> FromIterator<(K, V)> for Map<K, V> {
+        fn from_iter<I: IntoIterator<Item = (K, V)>>(items: I) -> Self { Map(Rc::new(items.into_iter().collect())) }
+    }
+    impl<T: Ord> FromIterator<T> for Set<T> {
+        fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self { Set(Rc::new(items.into_iter().collect())) }
+    }
+    impl<'a, T> IntoIterator for &'a Seq<T> {
+        type Item = &'a T;
+        type IntoIter = std::slice::Iter<'a, T>;
+        fn into_iter(self) -> Self::IntoIter { self.0.iter() }
+    }
+    impl<T: Clone> IntoIterator for Seq<T> {
+        type Item = T;
+        type IntoIter = std::vec::IntoIter<T>;
+        fn into_iter(self) -> Self::IntoIter { Rc::try_unwrap(self.0).unwrap_or_else(|v| (*v).clone()).into_iter() }
+    }
+    pub fn seq<T>(items: Vec<T>) -> Seq<T> { Seq(Rc::new(items)) }
+
+    pub fn concat<T: Clone>(a: &[T], b: &[T]) -> Seq<T> {
         let mut r = Vec::with_capacity(a.len() + b.len());
         r.extend_from_slice(a);
         r.extend_from_slice(b);
-        r
+        seq(r)
     }
-    pub fn slice<T: Clone>(a: &[T], lo: usize, hi: usize) -> Vec<T> { a[lo..hi].to_vec() }
-    pub fn text(s: &str) -> Vec<char> { s.chars().collect() }
+    pub fn slice<T: Clone>(a: &[T], lo: usize, hi: usize) -> Seq<T> { seq(a[lo..hi].to_vec()) }
+    pub fn text(s: &str) -> Seq<char> { s.chars().collect() }
 
     /// Later entries win, as in Quod.
-    pub fn map_of<K: Ord, V>(items: Vec<(K, V)>) -> BTreeMap<K, V> { items.into_iter().collect() }
-    pub fn set_of<T: Ord>(items: Vec<T>) -> BTreeSet<T> { items.into_iter().collect() }
-    pub fn put<K: Ord + Clone, V: Clone>(m: &BTreeMap<K, V>, k: K, v: V) -> BTreeMap<K, V> { let mut r = m.clone(); r.insert(k, v); r }
-    pub fn map_remove<K: Ord + Clone, V: Clone>(m: &BTreeMap<K, V>, k: &K) -> BTreeMap<K, V> { let mut r = m.clone(); r.remove(k); r }
-    pub fn set_add<T: Ord + Clone>(s: &BTreeSet<T>, x: T) -> BTreeSet<T> { let mut r = s.clone(); r.insert(x); r }
-    pub fn set_remove<T: Ord + Clone>(s: &BTreeSet<T>, x: &T) -> BTreeSet<T> { let mut r = s.clone(); r.remove(x); r }
-    pub fn keys<K: Ord + Clone, V>(m: &BTreeMap<K, V>) -> BTreeSet<K> { m.keys().cloned().collect() }
-    pub fn union<T: Ord + Clone>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> { a.union(b).cloned().collect() }
-    pub fn inter<T: Ord + Clone>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> { a.intersection(b).cloned().collect() }
-    pub fn diff<T: Ord + Clone>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> { a.difference(b).cloned().collect() }
-    pub fn sorted<T: Ord + Clone>(s: &BTreeSet<T>) -> Vec<T> { s.iter().cloned().collect() }
+    pub fn map_of<K: Ord + Clone, V: Clone>(items: Seq<(K, V)>) -> Map<K, V> { items.iter().cloned().collect() }
+    pub fn set_of<T: Ord + Clone>(items: Seq<T>) -> Set<T> { items.iter().cloned().collect() }
+    pub fn put<K: Ord + Clone, V: Clone>(m: &Map<K, V>, k: K, v: V) -> Map<K, V> { let mut r = m.clone(); r.insert(k, v); r }
+    pub fn map_remove<K: Ord + Clone, V: Clone>(m: &Map<K, V>, k: &K) -> Map<K, V> { let mut r = m.clone(); r.remove(k); r }
+    pub fn set_add<T: Ord + Clone>(s: &Set<T>, x: T) -> Set<T> { let mut r = s.clone(); r.insert(x); r }
+    pub fn set_remove<T: Ord + Clone>(s: &Set<T>, x: &T) -> Set<T> { let mut r = s.clone(); r.remove(x); r }
+    pub fn keys<K: Ord + Clone, V>(m: &Map<K, V>) -> Set<K> { m.keys().cloned().collect() }
+    pub fn union<T: Ord + Clone>(a: &Set<T>, b: &Set<T>) -> Set<T> { a.union(b).cloned().collect() }
+    pub fn inter<T: Ord + Clone>(a: &Set<T>, b: &Set<T>) -> Set<T> { a.intersection(b).cloned().collect() }
+    pub fn diff<T: Ord + Clone>(a: &Set<T>, b: &Set<T>) -> Set<T> { a.difference(b).cloned().collect() }
+    pub fn sorted<T: Ord + Clone>(s: &Set<T>) -> Seq<T> { s.iter().cloned().collect() }
 }
 """
 
@@ -352,9 +406,9 @@ let private dropSame (f: TFn) : TFn =
 
 /// A code generator for one module.
 type private Gen(std: bool, signatures: Map<string, Ty list>) =
-    let vec = if std then "Vec" else "::std::vec::Vec"
-    let map = if std then "BTreeMap" else "::std::collections::BTreeMap"
-    let set = if std then "BTreeSet" else "::std::collections::BTreeSet"
+    let vec = "quod_rt::Seq"
+    let map = "quod_rt::Map"
+    let set = "quod_rt::Set"
     let box = if std then "Box" else "::std::boxed::Box"
     /// The variables in scope that hold a reference (`&T`): the parameters and the names a match binds.
     let mutable refs: Set<string> = Set.empty
@@ -499,7 +553,7 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
         | ESeq [] -> vec + "::new()"
         | ESeq xs ->
             let elem = match e.Ty with TySeq t -> t | _ -> TyError
-            "vec![" + (xs |> List.map (fun x -> g.As(x, elem)) |> String.concat ", ") + "]"
+            "quod_rt::seq(vec![" + (xs |> List.map (fun x -> g.As(x, elem)) |> String.concat ", ") + "])"
         | ETuple xs ->
             let ts = match e.Ty with TyTuple ts when ts.Length = xs.Length -> ts | _ -> xs |> List.map (fun x -> x.Ty)
             let parts = List.map2 (fun x t -> g.As(x, t)) xs ts
@@ -663,17 +717,17 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
         // a local is its own: it changes in place where Quod builds a new value from it
         | SAssign(n, { Kind = EConcat({ Kind = EVar n2 }, tail) }) when n2 = n && not (refs.Contains n) ->
             match tail.Kind with
-            | ESeq [ x ] -> line (rsName n + ".push(" + g.As(x, (match tail.Ty with TySeq t -> t | _ -> x.Ty)) + ");")
-            | _ -> line (rsName n + ".extend(" + g.Own tail + ");")
+            | ESeq [ x ] -> line ("{ let _quod_a = " + g.As(x, (match tail.Ty with TySeq t -> t | _ -> x.Ty)) + "; " + rsName n + ".push(_quod_a); }")
+            | _ -> line ("{ let _quod_a = " + g.Own tail + "; " + rsName n + ".extend(_quod_a); }")
         | SAssign(n, { Kind = ECol(Put, [ { Kind = EVar n2 } as m; k; x ]) }) when n2 = n && not (refs.Contains n) ->
             let kt, vt = match m.Ty with TyMap(kt, vt) -> kt, vt | _ -> k.Ty, x.Ty
-            line (rsName n + ".insert(" + g.As(k, kt) + ", " + g.As(x, vt) + ");")
+            line ("{ let _quod_k = " + g.As(k, kt) + "; let _quod_v = " + g.As(x, vt) + "; " + rsName n + ".insert(_quod_k, _quod_v); }")
         | SAssign(n, { Kind = ECol(MapRemove, [ { Kind = EVar n2 }; k ]) }) when n2 = n && not (refs.Contains n) ->
-            line (rsName n + ".remove(" + g.Ref k + ");")
+            line ("{ let _quod_k = (" + g.Ref k + ").clone(); " + rsName n + ".remove(&_quod_k); }")
         | SAssign(n, { Kind = ECol(SetAdd, [ { Kind = EVar n2 }; x ]) }) when n2 = n && not (refs.Contains n) ->
-            line (rsName n + ".insert(" + g.Own x + ");")
+            line ("{ let _quod_a = " + g.Own x + "; " + rsName n + ".insert(_quod_a); }")
         | SAssign(n, { Kind = ECol(SetRemove, [ { Kind = EVar n2 }; x ]) }) when n2 = n && not (refs.Contains n) ->
-            line (rsName n + ".remove(" + g.Ref x + ");")
+            line ("{ let _quod_k = (" + g.Ref x + ").clone(); " + rsName n + ".remove(&_quod_k); }")
         | SLet(isMutable, n, t, v) ->
             let value = g.As(v, t)
             refs <- refs.Remove n
@@ -801,9 +855,6 @@ let generateIn (sourceFile: string) (prog: TProgram) (whole: TProgram) (checks: 
         if not lemmas.IsEmpty then
             sb.Append("// Lemmas are proofs, not code, and are not generated: ").Append(String.Join(", ", lemmas)).Append("\n") |> ignore
         sb.Append("#![allow(unused, non_snake_case, non_camel_case_types, unused_parens, unreachable_code, clippy::all)]\n") |> ignore
-        if g.Std && (prog.Fns |> List.exists (fun f -> f.Params |> List.exists (fun p -> holdsType (function TyMap _ | TySet _ -> true | _ -> false) p.Ty) || holdsType (function TyMap _ | TySet _ -> true | _ -> false) f.Ret)
-           || prog.Types |> List.exists (fun d -> holdsType (function TyMap _ | TySet _ -> true | _ -> false) (TyData d))) then
-            sb.Append("use std::collections::{BTreeMap, BTreeSet};\n") |> ignore
         // one runtime for the program, in the module of the root file: an Int of one module is an Int of the others
         match m with
         | None ->
@@ -1027,7 +1078,7 @@ fn scheme_host(url: &str) -> Option<(&str, String)> {
 fn header_name(line: &str) -> String { line.split(':').next().unwrap_or("").trim().to_lowercase() }
 
 /// The lines of a request: the program's, without those that the host sets itself, then the host's.
-fn lines(n: &Net, url: &str, headers: &[Vec<char>]) -> Vec<String> {
+fn lines(n: &Net, url: &str, headers: &[quod_rt::Seq<char>]) -> Vec<String> {
     let mine: Vec<String> = headers.iter().map(|l| l.iter().collect()).collect();
     let (scheme, host) = match scheme_host(url) {
         Some(x) => x,
@@ -1067,7 +1118,7 @@ fn send(method: &str, url: &str, headers: &[String], body: Option<&str>) -> (i64
 }
 
 /// The proofs rely on a status that is 0 or an HTTP status, whatever the function given returns.
-fn reply(r: (i64, String)) -> (i64, Vec<char>) {
+fn reply(r: (i64, String)) -> (i64, quod_rt::Seq<char>) {
     if r.0 != 0 && (r.0 < 100 || r.0 > 599) { return (0, format!("status {} is not an HTTP status", r.0).chars().collect()); }
     (r.0, r.1.chars().collect())
 }
