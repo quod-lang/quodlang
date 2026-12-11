@@ -28,7 +28,11 @@ fn seq_of<T: Clone>(xs: &[T]) -> Seq<T> { xs.iter().cloned().collect() }
 pub fn text(v: &[char]) -> String { v.iter().collect() }
 
 /// z3 as text: the commands sent to session `id`, and what z3 printed for them.
-pub trait Z3 { fn eval(&mut self, id: usize, commands: &str) -> String; }
+pub trait Z3 {
+    fn eval(&mut self, id: usize, commands: &str) -> String;
+    /// A new context for the session `id` (z3.wasm: one a resource limit stopped stays canceled).
+    fn fresh(&mut self, _id: usize) {}
+}
 
 pub type Shared = Rc<RefCell<dyn Z3>>;
 
@@ -43,12 +47,13 @@ pub struct Session {
     timeout: i64,
     frames: Seq<Seq<String>>,
     dirty: bool,
+    again: bool,
     pub timed_out: bool,
 }
 
 impl Session {
     pub fn new(z3: Shared, id: usize, timeout: i64) -> Session {
-        Session { z3, id, pending: String::new(), output: String::new(), timeout, frames: vec![Seq::new()].into(), dirty: false, timed_out: false }
+        Session { z3, id, pending: String::new(), output: String::new(), timeout, frames: vec![Seq::new()].into(), dirty: false, again: false, timed_out: false }
     }
     fn raw(&mut self, c: &str) { self.pending.push_str(c); self.pending.push('\n'); }
     fn limits(ms: i64) -> Seq<String> {
@@ -111,6 +116,16 @@ impl Session {
             self.raw("(get-info :reason-unknown)");
             let why = self.answer();
             "unknown ".to_string() + if why.contains("timeout") || why.contains("canceled") || why.contains("resource limit") { "timeout" } else { &why }
+        } else if cfg!(target_arch = "wasm32") && a.starts_with("(error") && a.contains("canceled") && !self.again {
+            // z3.wasm has no timer: once a resource limit stops it, its context cancels the next
+            // commands, even after a (reset). Start again in a new context and ask once more.
+            self.output.clear();
+            self.z3.borrow_mut().fresh(self.id);
+            self.dirty = true;
+            self.again = true;
+            let r = self.check();
+            self.again = false;
+            return r;
         } else { panic!("unexpected answer from z3: {}", a) };
         self.timed_out = r == "unknown timeout";
         r

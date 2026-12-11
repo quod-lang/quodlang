@@ -72,6 +72,8 @@ extern "C" {
     /// z3_eval(id, commands) of z3.wasm: the page reads the commands here, puts z3's answer in the
     /// buffer `reply` returns, and gives its length.
     fn z3_eval(id: u32, ptr: *const u8, len: usize) -> usize;
+    /// z3_reset(id) of z3.wasm: a new context for the session.
+    fn z3_reset(id: u32);
 }
 
 static mut REPLY: Vec<u8> = Vec::new();
@@ -93,6 +95,7 @@ impl super::driver::Z3 for Page {
             String::from_utf8_lossy(&REPLY[..n]).into_owned()
         }
     }
+    fn fresh(&mut self, id: usize) { unsafe { z3_reset(id as u32) } }
 }
 
 /// The bundle as for `run`; the report (what `selfquod.py check` prints) is in output/output_len.
@@ -100,10 +103,11 @@ impl super::driver::Z3 for Page {
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]
 pub extern "C" fn check(timeout_ms: i64) -> i32 {
+    std::panic::set_hook(Box::new(|info| unsafe { OUTPUT = format!("PANIC {}", info).into_bytes(); }));
     let bundle = unsafe { String::from_utf8_lossy(&BUF).into_owned() };
     let fields: Seq<&str> = bundle.split('\u{1}').collect();
-    let mut local = Map::new();
-    let mut library = Map::new();
+    let mut local = std::collections::BTreeMap::new();
+    let mut library = std::collections::BTreeMap::new();
     for c in fields[1..].chunks(2) {
         if c.len() < 2 { continue; }
         if let Some(n) = c[0].strip_prefix("local/") { local.insert(n.to_string(), (format!("{}.quod", n), c[1].to_string())); }

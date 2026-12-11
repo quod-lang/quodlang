@@ -1,10 +1,10 @@
 <!DOCTYPE html><html><head><meta charset="utf-8"><title>quod check in the browser</title></head><body><pre id="o">...</pre>
-<script src="z3.js?v=3"></script>
+<script src="z3.js?v=8"></script>
 <script>
 // The compiler in Quod (quodself.wasm) checks each program of list.txt; z3.wasm answers its queries.
 (async () => {
-  const Z = await initZ3({locateFile: f => f + "?v=3"});
-  const mod = await WebAssembly.compile(await (await fetch("quodself.wasm?v=3")).arrayBuffer());
+  const Z = await initZ3({locateFile: f => f + "?v=8"});
+  const mod = await WebAssembly.compile(await (await fetch("quodself.wasm?v=8")).arrayBuffer());
   const enc = new TextEncoder(), dec = new TextDecoder();
   let inst;
   const imports = { quod: { z3_eval: (id, ptr, len) => {
@@ -14,7 +14,7 @@
     const q = inst.exports.reply(out.length);
     new Uint8Array(inst.exports.memory.buffer, q, out.length).set(out);
     return out.length;
-  } } };
+  }, z3_reset: id => Z._z3_reset(id) } };
   const lines = (await (await fetch("list.txt")).text()).trim().split("\n");
   const only = new URLSearchParams(location.search).get("only");
   window.reports = {};

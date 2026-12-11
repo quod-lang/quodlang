@@ -688,3 +688,13 @@ write them, and a change in place now computes its arguments before it borrows t
 corpus (2,450 modules) and the compiler's 16 modules are still identical between the two
 generators; the Rust tests pass. `prefix_sums` verifies in 0.96 s (Python: 6.6 s); the program of
 the bench that took 1,177 s, in 30 s (Python: 288 s), with the same report.
+
+The same comparisons once more (11 December 2026, afternoon). Natively, the 44 programs give the
+report of `selfquod.py check`, line for line; on the programs of the bench the Rust host takes 7 s
+to 98 s where Python takes 46 s to 945 s. In Chromium (z3.wasm), of 41 programs: 36 give the native
+report (three with the path of an imported module written relative), 3 differ by one obligation
+at the time limit (z3.wasm has no timer: only the resource limit stops it), and 2 stop on the
+browser's limit of the call stack (`Maximum call stack size exceeded`), to look into. One defect
+found on the way: once a resource limit stops z3.wasm, its context cancels the next commands, even
+after a `(reset)` (`push canceled`); the host in the browser now starts a new context
+(`z3_reset`) and asks once more.
