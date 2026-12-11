@@ -613,3 +613,31 @@ place of `CodegenCSharp.generate`, modes `proved`, `checked`, `big`, `big+checke
   message on lists of names. A sample of these files (`i64` and `big`, three programs) compiles
   with `rustc` as a library crate without an error. Verified: 2,407 obligations (931 of its own).
   The C# host (`host/cs/gen`) was not regenerated: it does not need the Rust generator.
+
+## Towards a playground in the browser (11 December 2026)
+
+The compiler in Quod, built to Rust (`quod build quod.quod --target rust --skip-proofs`, 16 modules,
+4 MB of Rust), compiles with `cargo` for the native target and for `wasm32-unknown-unknown`
+(2.5 MB of WebAssembly). Building it found three defects of the Rust generator that no program of
+the corpus had shown, fixed in `CodegenRust.fs` and in `rust.quod` alike: a `match` on a struct
+was written `R::R { .. }` (it is `R { .. }`); a Copy field of a case, read after a tail call made a
+loop, was a `&i64` where an `i64` was wanted; a field bound to its own name was written `a: a`,
+which `-D warnings` refuses. A test covers the three. The two generators still agree: the 2,450
+modules of the corpus and the 16 of the compiler are identical.
+
+A host of 80 lines of Rust (`host.rs`, in the scratchpad) runs the front end: parse, load the
+imports from a bundle of texts, type-check, then write the Python and the Rust of the program. In
+Chromium (the browser pane of the desktop app), on the 41 programs measured for the C# host,
+standard library and modules of their own included: all run, on the main thread and in a worker,
+the largest (12 KB) in 1.6 s. The stack was the fear (see "The compiler's stack grows with the
+program"): Rust frames are far smaller than those of C#, and a program a person writes stays far
+from the limit. Synthetic programs: 13 KB of statements in one function, 33 KB of functions, 1,024
+terms in one sum all run; what breaks is nesting, past 768 parentheses on the main thread and 400
+in a worker, as a `RangeError` the page can catch and report. Two costs grow faster than the
+length: the functions of a program and the statements of a function (about four times the time
+for twice the length: 16 KB of functions take 4.5 s), and the terms of one expression (seven
+times: 2,048 terms take 6.8 s).
+
+What a playground still lacks is the proof: `selfquod.py` drives z3 as a process (the frames, a
+second solver for isolated obligations, the counterexamples asked back). In a browser z3 is a
+WebAssembly module of its own, and the driving written in Python has to move into the page.

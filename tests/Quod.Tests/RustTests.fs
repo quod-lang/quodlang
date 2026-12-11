@@ -393,6 +393,24 @@ let ``with big integers, an int is exact beyond an i64`` () =
         Assert.Equal(label + " = " + value, label + " = " + (match got.TryFind label with Some v -> v | None -> "<missing>"))
 
 [<Fact>]
+let ``a match on a struct, and the fields a tail call reads, compile in Rust`` () =
+    // two defects found by building the compiler in Quod to Rust (11 December 2026): `P::P { .. }`
+    // for a struct, and `&i64` where a Copy field of a case was read
+    let src =
+        "struct P {\n  a: int,\n  b: bool,\n}\n\nenum Walk {\n  Stop(int),\n  Step(Walk, int, bool),\n}\n\n"
+        + "fn pick(p: P) -> int {\n  match p {\n    P(a, b) => if b { a } else { 0 - a },\n  }\n}\n\n"
+        + "fn last(w: Walk, acc: int) -> int\n  decreases w\n{\n  match w {\n    Stop(n) => acc + n,\n"
+        + "    Step(next, k, on) => if on { last(next, acc + k) } else { last(next, acc) },\n  }\n}\n"
+    let typed = typedOf src
+    let code = match Quod.CodegenRust.generateWith "p.quod" typed Set.empty false with Ok c -> c | Result.Error why -> failwith why
+    let calls =
+        [ "        case(\"pick\", || p0::pick(&p0::P { a: 7, b: false }).to_string());"
+          "        case(\"last\", || p0::last(&p0::Walk::Step { f0: Box::new(p0::Walk::Step { f0: Box::new(p0::Walk::Stop { f0: 100 }), f1: 20, f2: false }), f1: 3, f2: true }, 0).to_string());" ]
+    let got = buildAndRun [ "p0", code ] [] calls
+    Assert.Equal("-7", got.["pick"])
+    Assert.Equal("103", got.["last"])
+
+[<Fact>]
 let ``what Rust cannot build yet is refused by Quod, with the reason`` () =
     let refused (src: string) =
         match Quod.CodegenRust.generate "p.quod" (typedOf src) Set.empty with

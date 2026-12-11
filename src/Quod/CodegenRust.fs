@@ -439,7 +439,7 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
                 // a field of a case of an enum (a tail call made a loop reads them so): the case is known
                 let b = g.Fresh "f"
                 let fname, ft = d.DataCases.[k].Fields.[i]
-                let read = if holdsByValue d.DataName ft then "&**" + b else b
+                let read = if holdsByValue d.DataName ft then "&**" + b elif isCopy ft then "*" + b else b
                 "(match " + g.Ref a + " { " + typeName d + "::" + rsName (shortName d.DataCases.[k].CaseName) + " { "
                 + rsName fname + ": " + b + ", .. } => " + read + ", _ => unreachable!() })"
             | _ -> failwith "a field of no data type"
@@ -510,9 +510,10 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
                     let saved = refs
                     let bound = List.zip names c.Fields |> List.filter (fun (n, _) -> n <> "_")
                     let pattern =
-                        typeName d + "::" + rsName (shortName c.CaseName)
-                        + (if bound.IsEmpty then (if c.Fields.IsEmpty then "" else " { .. }")
-                           else " { " + (bound |> List.map (fun (n, (fname, _)) -> rsName fname + ": " + rsName n) |> String.concat ", ") + ", .. }")
+                        // a struct is matched by its name alone
+                        (if d.IsStruct then typeName d else typeName d + "::" + rsName (shortName c.CaseName))
+                        + (if bound.IsEmpty then (if c.Fields.IsEmpty && not d.IsStruct then "" else " { .. }")
+                           else " { " + (bound |> List.map (fun (n, (fname, _)) -> (if rsName fname = rsName n then "" else rsName fname + ": ") + rsName n) |> String.concat ", ") + ", .. }")
                     // a Copy field is read, a boxed one seen through its box, the rest borrowed
                     let lets =
                         bound |> List.map (fun (n, (_, ft)) ->
