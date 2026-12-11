@@ -1,0 +1,38 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>quod check in the browser</title></head><body><pre id="o">...</pre>
+<script src="z3.js?v=3"></script>
+<script>
+// The compiler in Quod (quodself.wasm) checks each program of list.txt; z3.wasm answers its queries.
+(async () => {
+  const Z = await initZ3({locateFile: f => f + "?v=3"});
+  const mod = await WebAssembly.compile(await (await fetch("quodself.wasm?v=3")).arrayBuffer());
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  let inst;
+  const imports = { quod: { z3_eval: (id, ptr, len) => {
+    const cmds = new Uint8Array(inst.exports.memory.buffer, ptr, len);
+    const p = Z._z3_buffer(len); Z.HEAPU8.set(cmds, p);
+    const out = enc.encode(Z.UTF8ToString(Z._z3_eval(id, p)));
+    const q = inst.exports.reply(out.length);
+    new Uint8Array(inst.exports.memory.buffer, q, out.length).set(out);
+    return out.length;
+  } } };
+  const lines = (await (await fetch("list.txt")).text()).trim().split("\n");
+  const only = new URLSearchParams(location.search).get("only");
+  window.reports = {};
+  for (const line of lines) {
+    const [id, size, path] = line.split(" ");
+    if (only && !only.split(",").includes(id)) continue;
+    const src = new Uint8Array(await (await fetch("src/" + id + ".quod")).arrayBuffer());
+    inst = await WebAssembly.instantiate(mod, imports);
+    Z._z3_reset(0); Z._z3_reset(1);
+    const p = inst.exports.input(src.length);
+    new Uint8Array(inst.exports.memory.buffer, p, src.length).set(src);
+    const t = performance.now();
+    let rep;
+    try { inst.exports.check(10000n); rep = dec.decode(new Uint8Array(inst.exports.memory.buffer, inst.exports.output(), inst.exports.output_len())); }
+    catch (e) { rep = "FAILED " + e; }
+    window.reports[id] = { path, ms: Math.round(performance.now() - t), rep };
+    document.getElementById("o").textContent += "\n" + id + " " + window.reports[id].ms + "ms " + rep.trim().split("\n").pop().slice(0, 60);
+  }
+  window.done = true;
+})();
+</script></body></html>

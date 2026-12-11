@@ -332,6 +332,24 @@ let private runtimeTail =
 }
 """
 
+/// A tail call made a loop passes each argument through a temporary: `let t = a; ... p = t;`. Where the
+/// argument is the parameter itself, the two statements change nothing; in Rust they would make the
+/// parameter a local of its own, copied whole at every call. They go.
+let private dropSame (f: TFn) : TFn =
+    let rec block (items: TStmt list) : TStmt list =
+        let assigns p t = items |> List.exists (fun s -> match s.Kind with SAssign(x, { Kind = EVar y }) -> x = p && y = t | _ -> false)
+        let lets t p = items |> List.exists (fun s -> match s.Kind with SLet(false, y, _, { Kind = EVar x }) -> y = t && x = p | _ -> false)
+        items |> List.choose (fun s ->
+            match s.Kind with
+            | SLet(false, t, _, { Kind = EVar p }) when t.StartsWith "_quod_tail" && assigns p t -> None
+            | SAssign(p, { Kind = EVar t }) when t.StartsWith "_quod_tail" && lets t p -> None
+            | SIf(c, a, b) -> Some { s with Kind = SIf(c, block a, block b) }
+            | SWhile(c, i, m, b) -> Some { s with Kind = SWhile(c, i, m, block b) }
+            | _ -> Some s)
+    match f.Body with
+    | TStmtBody items -> { f with Body = TStmtBody(block items) }
+    | TExprBody _ -> f
+
 /// A code generator for one module.
 type private Gen(std: bool, signatures: Map<string, Ty list>) =
     let vec = if std then "Vec" else "::std::vec::Vec"
@@ -701,7 +719,7 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
     member g.Function(sb: StringBuilder, f: TFn, d: TFn, checks: Set<string>) =
         // a function checked at run time runs as written; and a run_by whose loop is checked would call itself
         let isChecked = checks.Contains f.Name
-        let f = if isChecked || (match f.RunBy with Some r -> checks.Contains r | None -> false) then f else Codegen.tailToLoop f
+        let f = if isChecked || (match f.RunBy with Some r -> checks.Contains r | None -> false) then f else dropSame (Codegen.tailToLoop f)
         let assigned =
             let names = HashSet<string>()
             let rec walk (items: TStmt list) =

@@ -1302,7 +1302,75 @@ fn stmts_end(items: seq<typed.TStmt>, o: Out) -> Out {
 // How the function runs: as written if it is checked at run time (or run by a checked function),
 // otherwise with its tail calls made a loop.
 fn runs_as(cx: Cx, f: typed.TFn, checks: set<string>) -> typed.TFn {
-  if f.name in checks || (match f.run_by { Some(r) => r in checks, None => false }) { f } else { codegen.tail_to_loop(cx.data, f) }
+  if f.name in checks || (match f.run_by { Some(r) => r in checks, None => false }) { f } else { drop_same(codegen.tail_to_loop(cx.data, f)) }
+}
+
+// A tail call made a loop passes each argument through a temporary: `let t = a; ... p = t;`. Where the
+// argument is the parameter itself, the two statements change nothing; in Rust they would make the
+// parameter a local of its own, copied whole at every call. They go.
+fn drop_same(f: typed.TFn) -> typed.TFn {
+  match f.body {
+    TStmtBody(items) => f with { body: typed.TStmtBody(same_dropped(codegen.holder(items), 0, 0)) },
+    TExprBody(_) => f,
+  }
+}
+
+// Is s `p = t`?
+fn assigns_from(s: typed.TStmt, p: string, t: string) -> bool {
+  match s.kind {
+    TAssign(x, v) => x == p && (match v.kind { KVar(y) => y == t, _ => false }),
+    _ => false,
+  }
+}
+
+// Is s `let t = p` (not mutable)?
+fn lets_from(s: typed.TStmt, t: string, p: string) -> bool {
+  match s.kind {
+    TLet(m, y, _, v) => !m && y == t && (match v.kind { KVar(x) => x == p, _ => false }),
+    _ => false,
+  }
+}
+
+// Does the block `which` of s hold `p = t`, from k?
+fn has_assign(s: typed.TStmt, which: nat, p: string, t: string, k: nat) -> bool
+  decreases codegen.block_len(s, which) - k
+{
+  k < codegen.block_len(s, which) && (assigns_from(codegen.block_at(s, which, k), p, t) || has_assign(s, which, p, t, k + 1))
+}
+
+// Does the block `which` of s hold `let t = p`, from k?
+fn has_let(s: typed.TStmt, which: nat, t: string, p: string, k: nat) -> bool
+  decreases codegen.block_len(s, which) - k
+{
+  k < codegen.block_len(s, which) && (lets_from(codegen.block_at(s, which, k), t, p) || has_let(s, which, t, p, k + 1))
+}
+
+// Is x, a statement of the block `which` of s, one of a pair that changes nothing?
+fn is_same(s: typed.TStmt, which: nat, x: typed.TStmt) -> bool {
+  match x.kind {
+    TLet(m, t, _, v) => !m && strings.starts_with(t, "_quod_tail") && (match v.kind { KVar(p) => has_assign(s, which, p, t, 0), _ => false }),
+    TAssign(p, v) => match v.kind { KVar(t) => strings.starts_with(t, "_quod_tail") && has_let(s, which, t, p, 0), _ => false },
+    _ => false,
+  }
+}
+
+// The block `which` of s from k, without those pairs, at any depth.
+fn same_dropped(s: typed.TStmt, which: nat, k: nat) -> seq<typed.TStmt>
+  decreases s, 1, codegen.block_len(s, which) - k
+{
+  if k >= codegen.block_len(s, which) { [] }
+  else if is_same(s, which, codegen.block_at(s, which, k)) { same_dropped(s, which, k + 1) }
+  else { [same_rewritten(codegen.block_at(s, which, k))] + same_dropped(s, which, k + 1) }
+}
+
+fn same_rewritten(x: typed.TStmt) -> typed.TStmt
+  decreases x, 2
+{
+  match x.kind {
+    TIf(c, _, _) => typed.TStmt(typed.TIf(c, same_dropped(x, 0, 0), same_dropped(x, 1, 0)), x.start, x.stop),
+    TWhile(c, i, m, _) => typed.TStmt(typed.TWhile(c, i, m, same_dropped(x, 0, 0)), x.start, x.stop),
+    _ => x,
+  }
 }
 
 // The implementation, `quod_f_name`, which Quod code calls with proved arguments.

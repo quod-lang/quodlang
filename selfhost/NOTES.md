@@ -657,3 +657,27 @@ takes 10.0 s in the browser, 8.5 s natively.
 
 Next: the driving of z3 that `selfquod.py` does (the frames, the second solver, the
 counterexamples), moved into the host in Rust, which calls z3 through the page; then the page.
+
+**Driving z3 from the host in Rust (11 December 2026, in progress).** `selfquod.py`'s Session, Run,
+verify and summary, ported line for line to Rust (`driver.rs`, in the scratchpad for now), with z3
+behind one function of text: a process natively (an `echo` marks the end of each answer), z3.wasm
+through an import in a page. The report is identical to `selfquod.py check` on the programs tried,
+natively and in Chromium. The compiler must be built with `--int big`: an `int` of Quod has no
+bound, and the runs of a program with large numbers overflowed 64 bits. It was slower than Python,
+from two copies Python does not make:
+
+- A tail call made a loop copied every parameter at each call, the program (`cx`) included, even
+  those the call passes unchanged (`let t = p; ... p = t;`). Those pairs now go (`dropSame` in
+  `CodegenRust.fs`, `drop_same` in `rust.quod`): `prefix_sums` 40.7 s -> 3.6 s (Python: 6.6 s).
+- `cx with { depth: ... }` in `eval.run` copies the context of the evaluator, which holds the
+  whole program, at every call of a function run: 675 s of the 1,054 s a program of the bench
+  spends running `price` (Python: 288 s in all). Python shares what a `with` does not change.
+
+The plan for the second, chosen over splitting `eval.Cx` because it holds for every program built
+to Rust: sequences, maps and sets become `quod_rt::Seq<T>`, `Map<K, V>` and `Set<T>`, an `Rc` of
+`Vec`, `BTreeMap` and `BTreeSet`. A copy copies a pointer; reading goes through `Deref` (indexing,
+`len`, `iter` unchanged); writing through `DerefMut` with `Rc::make_mut`, which copies only what
+is shared. The generator changes the names of the three types (`vec`, `map`, `set` in `Gen`, the
+same names in `rust.quod`), the literals (`vec![...]` and the collected maps and sets), and the
+runtime's signatures (what it returns is a `Seq`, a `Map`, a `Set`). The public functions of a
+generated module then take and return these types; `From<Vec<T>>` and the like convert.
