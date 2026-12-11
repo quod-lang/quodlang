@@ -876,14 +876,14 @@ fn run_all(data: map<string, typed.Data>, fns: map<string, typed.TFn>, consts: s
 // --- what the runs say --------------------------------------------------------------------------
 
 fn line_of(text: string, offset: nat) -> nat {
-  1 + newlines(text, if offset < len(text) { offset } else { len(text) }, 0)
+  1 + newlines(text, if offset < len(text) { offset } else { len(text) }, 0, 0)
 }
 
-fn newlines(text: string, upto: nat, k: nat) -> nat
+fn newlines(text: string, upto: nat, k: nat, acc: nat) -> nat
   requires upto <= len(text)
   decreases upto - k
 {
-  if k >= upto { 0 } else { (if text[k] == '\n' { 1 } else { 0 }) + newlines(text, upto, k + 1) }
+  if k >= upto { acc } else { newlines(text, upto, k + 1, acc + (if text[k] == '\n' { 1 } else { 0 })) }
 }
 
 // The branches of f that no valid run took (at most three), from the source of its module.
