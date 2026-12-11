@@ -131,6 +131,11 @@ impl Session {
         r
     }
     pub fn check(&mut self) -> String { self.restore(); self.raw("(check-sat)"); self.result() }
+    /// The limit of the next checks, in milliseconds (what is left of the budget, then the usual one again)
+    pub fn set_limit(&mut self, ms: i64) {
+        self.timeout = ms;
+        for c in Session::limits(ms) { self.raw(&c); }
+    }
     pub fn check_both(&mut self) -> String {
         let first = self.check();
         if !first.starts_with("unknown") || first == "unknown timeout" { return first; }
@@ -178,13 +183,19 @@ pub struct Run {
     f: Option<typed::TFn>,
     pub determined: i64,
     pub with_contract: i64,
+    /// the time budget of the whole check, in milliseconds (0: none), and the obligations past it
+    budget: i64,
+    clock: std::time::Instant,
+    skipped_here: i64,
+    pub not_attempted: i64,
 }
 
 impl Run {
     pub fn new(shared: Shared, data: Map<Seq<char>, typed::Data>, fns: Map<Seq<char>, typed::TFn>, timeout: i64) -> Run {
         let mut z3 = Session::new(shared.clone(), 0, timeout);
         z3.init();
-        Run { z3, arith: None, shared, data, fns, timeout, li: 0, qi: 0, proved: 0, diags: Seq::new(), f: None, determined: 0, with_contract: 0 }
+        Run { z3, arith: None, shared, data, fns, timeout, li: 0, qi: 0, proved: 0, diags: Seq::new(), f: None, determined: 0, with_contract: 0,
+            budget: 0, clock: std::time::Instant::now(), skipped_here: 0, not_attempted: 0 }
     }
 
     /// Vcgen.Isolated: the obligation on a second z3, without the axioms.
@@ -213,6 +224,31 @@ impl Run {
         out
     }
 
+    /// Milliseconds left in the budget (None: no budget)
+    fn remaining(&self) -> Option<i64> {
+        if self.budget <= 0 { None } else { Some(self.budget - self.clock.elapsed().as_millis() as i64) }
+    }
+    pub fn over_budget(&self) -> bool { matches!(self.remaining(), Some(r) if r <= 0) }
+
+    /// Vcgen.ReportSkipped: one diagnostic for the obligations of f past the budget
+    pub fn report_skipped(&mut self, f: &typed::TFn) {
+        if self.skipped_here > 0 {
+            self.diags.push(smt::Diag { start: f.start.clone(), stop: f.stop.clone(), fn_name: f.name.clone(), label: chars("time budget"),
+                status: chars("not-attempted"), cex: Seq::new(), reason: chars("budget"), evidence: Seq::new(),
+                message: chars(&format!("{} proof obligation(s) not attempted: the time budget of the check ({} s) was used up before them. \
+Check this function in a file of its own, or raise the budget (the budget argument of quod_check through MCP, --budget on the command line)",
+                    self.skipped_here, self.budget / 1000)) });
+            self.skipped_here = 0;
+        }
+    }
+
+    /// Vcgen.Completeness past the budget: not checked, a warning
+    pub fn completeness_skipped(&mut self, f: &typed::TFn) {
+        self.diags.push(smt::Diag { start: f.start.clone(), stop: f.stop.clone(), fn_name: f.name.clone(),
+            label: chars(COMPLETENESS[0]), status: chars("not-attempted"), cex: Seq::new(), reason: chars("budget"), evidence: Seq::new(),
+            message: chars("completeness not checked: the time budget of the check was used up (raise it with the budget argument of quod_check through MCP, --budget on the command line)") });
+    }
+
     pub fn drain(&mut self, v: &smt::V) {
         while self.li < v.lines.len() {
             let line = text(&v.lines[self.li]);
@@ -234,13 +270,20 @@ impl Run {
                 let q = v.queries[self.qi].clone();
                 self.qi += 1;
                 let kind = text(&q.kind);
+                // past the budget, a goal is not sent to the solver
+                if kind == "goal" && self.over_budget() { self.skipped_here += 1; self.not_attempted += 1; continue; }
                 let iso = if kind == "goal" { self.isolated(&q, true) } else { None };
+                let mut cut = false;
                 let mut state: Option<Seq<smt::Pair>> = None;
                 let a: String;
                 let mut cex: Seq<smt::Pair> = Seq::new();
                 if let Some((a1, c1, s1)) = iso { a = a1; cex = c1; state = Some(s1); }
                 else {
+                    // the time limit cut to what is left of the budget
+                    let t = self.timeout;
+                    if let Some(left) = self.remaining() { if kind == "goal" && left < t { cut = true; self.z3.set_limit(std::cmp::max(1, left)); } }
                     let mut a1 = if kind == "requires" { self.z3.check() } else { self.z3.check_both() };
+                    if cut { self.z3.set_limit(t); }
                     if kind == "goal" && a1.starts_with("unknown") && a1 != "unknown timeout" {
                         if let Some((a2, c2, s2)) = self.isolated(&q, false) { a1 = a2; cex = c2; state = Some(s2); }
                     }
@@ -249,6 +292,7 @@ impl Run {
                         cex = if kind == "goal" && a != "unsat" { counterexample(&mut self.z3, &self.data, &q) } else { Seq::new() };
                     }
                 }
+                if cut && a.starts_with("unknown") { self.skipped_here += 1; self.not_attempted += 1; continue; }
                 if kind == "goal" && a == "unsat" { self.proved += 1; }
                 let rep = if a == "sat" && kind == "goal" && self.f.is_some() {
                     let names: Seq<Seq<char>> = cex.iter().map(|p| p.name.clone()).collect();
@@ -409,7 +453,11 @@ pub struct Diagnostic {
 
 pub struct Report { pub loaded: bool, pub proved: i64, pub determined: i64, pub with_contract: i64, pub lemmas: i64, pub diags: Vec<Diagnostic>,
     /// the typed program, when it loads (what `build` generates code from)
-    pub program: Option<typed::TProgram> }
+    pub program: Option<typed::TProgram>,
+    /// obligations not sent to the solver (time budget used up); proved ones taken from the proof cache
+    pub not_attempted: i64, pub from_cache: i64,
+    /// the check could not be made (an unknown --function): the message
+    pub failure: Option<String> }
 
 fn linecol(src: &[char], k: &Int) -> (i64, i64) { linecol_at(src, k.to_i64()) }
 fn linecol_at(src: &[char], k: i64) -> (i64, i64) {
@@ -467,8 +515,18 @@ fn plain_error(file: &str, src: &[char], start: &Int, kind: &str, message: Strin
 }
 
 /// selfquod.py's verify: parse, load the imports, type-check, prove; the report.
+/// What the command line adds to selfquod.py's check (Pipeline.Settings): the time budget of the whole
+/// check in seconds (0: none), the one function to prove (--function), the folder of the proof cache.
+#[derive(Default)]
+pub struct Settings { pub budget: i64, pub only: Option<String>, pub cache: Option<String>, pub version: String }
+
 pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) -> Report {
-    let failed = |ds: Vec<Diagnostic>| Report { loaded: false, proved: 0, determined: 0, with_contract: 0, lemmas: 0, diags: ds, program: None };
+    verify_with(src, z3, timeout, require_contracts, &Settings::default())
+}
+
+pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool, settings: &Settings) -> Report {
+    let failed = |ds: Vec<Diagnostic>| Report { loaded: false, proved: 0, determined: 0, with_contract: 0, lemmas: 0, diags: ds, program: None,
+        not_attempted: 0, from_cache: 0, failure: None };
     let root_text = chars(&src.root_text);
     mark("start");
     let root = match parser::parse(&root_text) {
@@ -535,20 +593,72 @@ pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) 
     mark("before_proofs");
     let consts = concrete::program_constants(&fns_list);
     let source_of = |f: &typed::TFn| -> Seq<char> { texts.of_fn(&text(&f.name)).1.clone() };
+    // --function: one function proved, the others taken as proved
+    if let Some(only) = &settings.only {
+        if !fns_list.iter().any(|f| text(&f.name) == *only) {
+            let mut rep = failed(Vec::new());
+            rep.failure = Some(format!("--function: the program has no function '{}' (a function of an imported module is named with its module: lib.f)", only));
+            return rep;
+        }
+    }
+    let omitted: Set<String> = match &settings.only {
+        Some(only) => fns_list.iter().map(|f| text(&f.name)).filter(|n| n != only).collect(),
+        None => Set::new(),
+    };
+    // the proof cache: the functions written in an imported module (not the copies of its generics), by module;
+    // a module whose entry is in the cache (same text, same imports, same version) is not proved again
+    let written: Set<String> = ld.program.fns.iter().filter(|f| f.generics.is_empty()).map(|f| text(&f.name)).collect();
+    let mut by_module: Vec<(String, Vec<String>)> = Vec::new();
+    for f in &fns_list {
+        let n = text(&f.name);
+        if !written.contains(&n) { continue; }
+        let m = match n.find('.') { Some(k) => n[..k].to_string(), None => continue };
+        if !texts.by_mod.contains_key(&m) { continue; }
+        match by_module.iter_mut().find(|(x, _)| *x == m) { Some(e) => e.1.push(n), None => by_module.push((m, vec![n])) }
+    }
+    let imports_of = |m: &str| -> Vec<String> {
+        mods.get(&chars(m)).map(|s| s.program.imports.iter().map(|i| text(&i.name)).collect()).unwrap_or_default()
+    };
+    let entry = |dir: &str, m: &str| -> String {
+        // the module and every module it imports, by name and text
+        let mut closure: Set<String> = Set::new();
+        let mut todo = vec![m.to_string()];
+        while let Some(x) = todo.pop() {
+            if texts.by_mod.contains_key(&x) && closure.insert(x.clone()) { todo.extend(imports_of(&x)); }
+        }
+        let mut whole = format!("{}\u{0}{}", settings.version, if require_contracts { "True" } else { "False" });
+        for x in closure.iter() { whole += &format!("\u{0}{}\n{}", x, text(&texts.by_mod.get(x).unwrap().1)); }
+        format!("{}/{}.{}.proved", dir, m, &sha256_hex(whole.as_bytes())[..32])
+    };
+    let mut from_cache: Vec<(String, i64)> = Vec::new();
+    if let (Some(dir), None) = (&settings.cache, &settings.only) {
+        for (m, _) in &by_module {
+            if let Ok(t) = std::fs::read_to_string(entry(dir, m)) {
+                if let Ok(n) = t.trim().parse::<i64>() { from_cache.push((m.clone(), n)); }
+            }
+        }
+    }
+    let cached: Set<String> = by_module.iter().filter(|(m, _)| from_cache.iter().any(|(x, _)| x == m)).flat_map(|(_, fs)| fs.iter().cloned()).collect();
+    let skip = |f: &typed::TFn| { let n = text(&f.name); cached.contains(&n) || omitted.contains(&n) };
+    let mut proved_by: Map<String, i64> = Map::new();
     // run_program
     let mut r = Run::new(z3, data.clone(), fns, timeout);
+    r.budget = settings.budget * 1000;
     let b = smt::begin(&data, &fns_list);
     mark("smt.begin");
     let cx = b.cx;
     let mut v = b.v;
     r.drain(&v);
     for f in &fns_list {
-        if smt::terminating(f) {
+        if smt::terminating(f) && !skip(f) {
+            let before = r.proved;
             let ps = smt::head(&cx, &v, f); r.drain(&ps.v);
             mark(&format!("head {}", text(&f.name)));
-            let ran = r.runs(&ps, f, &consts, &source_of(f));
+            let ran = if r.over_budget() { ps.clone() } else { r.runs(&ps, f, &consts, &source_of(f)) };
             mark(&format!("runs {}", text(&f.name)));
             v = smt::termination_from(&cx, &ran, f); r.drain(&v);
+            r.report_skipped(f);
+            *proved_by.entry(text(&f.name)).or_insert(0) += r.proved - before;
             mark(&format!("termination {}", text(&f.name)));
         }
     }
@@ -556,18 +666,29 @@ pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) 
     v = smt::recursive_defs(&cx, &v, &fns_list, &int(0)); r.drain(&v);
     mark("recursive_defs");
     for f in &fns_list {
+        if skip(f) { continue; }
+        let before = r.proved;
         let ps = smt::head(&cx, &v, f); r.drain(&ps.v);
         mark(&format!("head {}", text(&f.name)));
-        let ran = r.runs(&ps, f, &consts, &source_of(f));
+        let ran = if r.over_budget() { ps.clone() } else { r.runs(&ps, f, &consts, &source_of(f)) };
         mark(&format!("runs {}", text(&f.name)));
         v = smt::function_from(&cx, &ran, f, &int(timeout)); r.drain(&v);
+        r.report_skipped(f);
+        *proved_by.entry(text(&f.name)).or_insert(0) += r.proved - before;
         mark(&format!("function {}", text(&f.name)));
     }
     for f in &fns_list {
-        if !f.post.is_empty() && !f.is_lemma {
-            let (v2, det) = r.completeness(&cx, &v, f);
-            mark(&format!("completeness {}", text(&f.name)));
-            v = v2;
+        if !f.post.is_empty() && !f.is_lemma && !omitted.contains(&text(&f.name)) {
+            let det = if cached.contains(&text(&f.name)) { true }
+                else if r.over_budget() { r.completeness_skipped(f); false }
+                else {
+                    let before = r.proved;
+                    let (v2, det) = r.completeness(&cx, &v, f);
+                    mark(&format!("completeness {}", text(&f.name)));
+                    v = v2;
+                    *proved_by.entry(text(&f.name)).or_insert(0) += r.proved - before;
+                    det
+                };
             let name = text(&f.name);
             let m = name.split('.').next().unwrap_or("").to_string();
             if !["console", "files", "clock", "rand", "net", "strings", "option"].contains(&m.as_str()) || !name.contains('.') {
@@ -577,7 +698,25 @@ pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) 
         }
     }
     if require_contracts {
-        for f in &fns_list { if !f.is_lemma { v = r.pinned(&cx, &v, f); } }
+        for f in &fns_list { if !f.is_lemma && !skip(f) && !r.over_budget() { v = r.pinned(&cx, &v, f); } }
+    }
+    let from_cache_total: i64 = from_cache.iter().map(|(_, n)| n).sum();
+    // a module is remembered when all its functions were proved, with nothing to say about any of them;
+    // the cache is only a speed-up: a file that cannot be written is left out
+    if let (Some(dir), None, 0) = (&settings.cache, &settings.only, r.not_attempted) {
+        let spoken: Set<String> = r.diags.iter().map(|d| text(&d.fn_name)).collect();
+        for (m, fs) in &by_module {
+            if from_cache.iter().any(|(x, _)| x == m) || fs.iter().any(|f| spoken.contains(f)) { continue; }
+            let _ = std::fs::create_dir_all(dir);
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                for e in rd.filter_map(|e| e.ok()) {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    if n.starts_with(&format!("{}.", m)) && n.ends_with(".proved") { let _ = std::fs::remove_file(e.path()); }
+                }
+            }
+            let n: i64 = fs.iter().map(|f| proved_by.get(f).cloned().unwrap_or(0)).sum();
+            let _ = std::fs::write(entry(dir, m), format!("{}\n", n));
+        }
     }
     // the diagnostics, as selfquod.py lists them
     let mut ds: Vec<Diagnostic> = Vec::new();
@@ -592,12 +731,31 @@ pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) 
             property: label, pairs: d.cex.iter().map(|p| (text(&p.name), text(&p.value))).collect(), witness: kd == "completeness",
             evidence: text(&d.evidence), reason: text(&d.reason), message: text(&d.message), end_line, end_col, form: 2 });
     }
-    ds.extend(style::diagnostics(&data, &fns_list).iter().map(|n| note(&texts, n)));
+    // one function proved is not a program proved: said in the report, as a warning
+    if let Some(only) = &settings.only {
+        let f = fns_list.iter().find(|f| text(&f.name) == *only).unwrap();
+        let (file, line, col) = texts.place(only, &f.start);
+        let (end_line, end_col) = texts.end(only, &f.stop);
+        ds.push(Diagnostic { file, fn_name: only.clone(), line, col, kind: "proof".to_string(), status: "partial".to_string(),
+            severity: "warning".to_string(), property: String::new(), pairs: Seq::new(), witness: false, evidence: String::new(), reason: String::new(),
+            message: format!("only '{}' was proved (--function): the {} other function(s) were not, and their contracts were taken as true", only, omitted.len()),
+            end_line, end_col, form: 1 });
+    }
+    // with --function, what is said of the contracts is said of that function only
+    let of_only = |n: &style::Note| -> bool {
+        match &settings.only {
+            None => true,
+            Some(only) => text(&n.fn_name) == *only || (text(&n.kind) == "review" && text(&n.property).strip_prefix(REVIEW)
+                .map(|l| l.split(", ").any(|u| u == only)).unwrap_or(false)),
+        }
+    };
+    ds.extend(style::diagnostics(&data, &fns_list).iter().filter(|n| of_only(n)).map(|n| note(&texts, n)));
     if require_contracts { ds.extend(style::required(&fns_list).iter().map(|n| note(&texts, n))); }
-    ds.extend(style::review(&data, &fns_list).iter().map(|n| note(&texts, n)));
+    ds.extend(style::review(&data, &fns_list).iter().filter(|n| of_only(n)).map(|n| note(&texts, n)));
     mark("style");
-    let lemmas = fns_list.iter().filter(|f| f.is_lemma).count() as i64;
-    let mut rep = Report { loaded: true, proved: r.proved, determined: r.determined, with_contract: r.with_contract, lemmas, diags: ds, program: Some(whole) };
+    let lemmas = fns_list.iter().filter(|f| f.is_lemma && !omitted.contains(&text(&f.name))).count() as i64;
+    let mut rep = Report { loaded: true, proved: r.proved + from_cache_total, determined: r.determined, with_contract: r.with_contract, lemmas, diags: ds,
+        program: Some(whole), not_attempted: r.not_attempted, from_cache: from_cache_total, failure: None };
     // what the summary needs to know of the standard library travels in the report
     STANDARD.with(|s| *s.borrow_mut() = texts.library.clone());
     rep
@@ -625,7 +783,7 @@ pub fn text_of_diag(j: &Diagnostic) -> String {
 pub fn summary(r: &Report) -> String {
     let ds = &r.diags;
     let errors: Seq<&Diagnostic> = ds.iter().filter(|d| d.severity == "error").collect();
-    let failed = errors.iter().filter(|d| d.kind == "proof" && d.status != "inconclusive").count();
+    let failed = errors.iter().filter(|d| d.kind == "proof" && d.status != "inconclusive" && d.status != "not-attempted").count();
     let unproved = errors.iter().filter(|d| d.kind == "proof" && d.status == "inconclusive").count();
     let under = errors.iter().filter(|d| d.kind == "completeness").count();
     let loose_all = ds.iter().filter(|d| d.status == "loose-accepts-all").count();
@@ -651,13 +809,16 @@ pub fn summary(r: &Report) -> String {
         models.push(format!("{} ({})", d.fn_name, if standard(&d.fn_name) { users.join(", ") } else { listed.clone() }));
     }
     let mut s = format!("{} proof obligation(s) proved", r.proved);
+    if r.from_cache > 0 { s += &format!(" ({} of them by an earlier check, in imported modules that have not changed)", r.from_cache); }
     if failed > 0 { s += &format!(", {} failed", failed); }
     if unproved > 0 { s += &format!(", {} not proved (inconclusive: no counterexample either)", unproved); }
+    if r.not_attempted > 0 { s += &format!(", {} not attempted (time budget used up)", r.not_attempted); }
     s += &format!("; {} of {} contract(s) determine their result", r.determined, r.with_contract);
     if under > 0 { s += &format!(", {} underspecified", under); }
     if loose_all > 0 { s += &format!(", {} with a 'loose' that accepts every result", loose_all); }
     if !styles.is_empty() { s += &format!("; contracts: {}", styles.join(", ")); }
     if r.lemmas > 0 { s += &format!("; {} lemma(s)", r.lemmas); }
+    if let Some(d) = ds.iter().find(|d| d.status == "partial") { s += &format!("; only {} was proved (--function)", d.fn_name); }
     if !loose.is_empty() { s += &format!("; loose: {}", loose.join(", ")); }
     if !models.is_empty() { s += &format!("; to review with the contracts: {}", models.join(", ")); }
     s
@@ -673,4 +834,43 @@ pub fn check_text(r: &Report) -> String {
     let ok = !r.diags.iter().any(|d| d.severity == "error");
     out += &format!("{}: {}\n", if ok { "verified" } else { "rejected" }, summary(r));
     out
+}
+
+/// SHA-256 of the bytes, in upper-case hexadecimal (the key of a proof cache entry)
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2];
+    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let mut m = data.to_vec();
+    m.push(0x80);
+    while m.len() % 64 != 56 { m.push(0); }
+    m.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+    for block in m.chunks(64) {
+        let mut w = [0u32; 64];
+        for t in 0..16 { w[t] = u32::from_be_bytes([block[4 * t], block[4 * t + 1], block[4 * t + 2], block[4 * t + 3]]); }
+        for t in 16..64 {
+            let s0 = w[t - 15].rotate_right(7) ^ w[t - 15].rotate_right(18) ^ (w[t - 15] >> 3);
+            let s1 = w[t - 2].rotate_right(17) ^ w[t - 2].rotate_right(19) ^ (w[t - 2] >> 10);
+            w[t] = w[t - 16].wrapping_add(s0).wrapping_add(w[t - 7]).wrapping_add(s1);
+        }
+        let mut v = h;
+        for t in 0..64 {
+            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+            let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[t]).wrapping_add(w[t]);
+            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            let t2 = s0.wrapping_add(maj);
+            v = [t1.wrapping_add(t2), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
+        }
+        for k in 0..8 { h[k] = h[k].wrapping_add(v[k]); }
+    }
+    h.iter().map(|x| format!("{:08X}", x)).collect()
 }

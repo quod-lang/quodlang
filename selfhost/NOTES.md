@@ -736,3 +736,16 @@ Step 1 is done: `selfhost/rust` holds the crate, and `cargo build --release --bi
 `selfquod.py check` printed, line for line, in 0 to 98 s; `--json` is the same on five cases
 (witness, counterexample, `loose`, a parse error, a type error), and `quod build` writes the same
 files for Python, C# and Rust on two examples, and the same refusals.
+
+Step 3 begun: `--function`, `--budget` and the proof cache (`driver::Settings`; `verify` keeps
+selfquod.py's behaviour for the playground and the comparisons). As in Pipeline.fs and Vcgen.fs:
+the functions not asked for (`--function`) and those of an imported module whose entry is in
+`.quod-cache/proofs` are neither proved nor run, their contracts taken as true; past the budget
+(300 s by default), an obligation is not sent to the solver, a function is not run, its
+completeness not checked, and each function says how many of its obligations were not attempted.
+`--reverify` leaves the cache out. Compared with the F# `quod` 1.1.0: `--function` gives the same
+output on the functions of trees.quod and of a rejected program, and for an unknown name; the
+cache the same counts (49 obligations from an earlier check on a program with two local modules),
+a changed module proved again; a budget of 5 s ends a check of 98 s in 9 s (a run already started
+is not stopped). The entry of a module is named by a SHA-256 of its text and of the modules it
+imports (written here: the crate has no dependency), so the two compilers do not share entries.

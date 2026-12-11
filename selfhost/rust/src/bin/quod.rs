@@ -13,8 +13,9 @@ mod stdlib { include!(concat!(env!("OUT_DIR"), "/stdlib.rs")); }
 
 const VERSION: &str = "1.1.0";
 const CAPABILITIES: [&str; 5] = ["console", "files", "clock", "rand", "net"];
-const USAGE: &str = "usage: quod check FILE [--json] [--timeout S] [--z3 PATH] [--require-contracts] [--smt-log FILE]
-       quod build FILE [-o DIR] [--timeout S] [--z3 PATH]
+const USAGE: &str = "usage: quod check FILE [--json] [--timeout S] [--budget S] [--function NAME] [--reverify] [--z3 PATH]
+           [--require-contracts] [--smt-log FILE]
+       quod build FILE [-o DIR] [--timeout S] [--budget S] [--reverify] [--z3 PATH]
            [--target python|csharp|rust] [--namespace NAME] [--csharp-version V] [--check-requires all] [--int big]
 ";
 
@@ -81,6 +82,16 @@ fn sources(path: &str) -> Sources {
     }
     let library = stdlib::STDLIB.iter().map(|(n, t)| (n.to_string(), t.replace("\r\n", "\n"))).collect();
     Sources { root_path: path.to_string(), root_text: read(path), local, library }
+}
+
+/// Pipeline.proofCacheOf: `.quod-cache/proofs` beside the program, the folder kept out of version control
+fn proof_cache(path: &str) -> Option<String> {
+    let dir = std::path::absolute(path).ok()?.parent()?.join(".quod-cache");
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let ignore = dir.join(".gitignore");
+        if !ignore.exists() { let _ = std::fs::write(&ignore, "*\n"); }
+    }
+    Some(dir.join("proofs").display().to_string())
 }
 
 // ---------- JSON, as Python's json.dumps(indent=1, ensure_ascii=False) ----------
@@ -199,7 +210,14 @@ fn run(a: Vec<String>) -> i32 {
     if !std::path::Path::new(&path).is_file() { eprintln!("error: no file {}", path); return 2; }
     let json = flag("--json");
     let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native { exe, sessions: BTreeMap::new(), log }));
-    let r = driver::verify(&sources(&path), z3, timeout, flag("--require-contracts"));
+    let budget: i64 = match opt("--budget").unwrap_or("300".to_string()).parse::<i64>() {
+        Ok(b) => b,
+        Err(_) => { eprintln!("error: --budget takes a number of seconds"); return 2; }
+    };
+    let settings = driver::Settings { budget, only: if command == "check" { opt("--function") } else { None },
+        cache: if flag("--reverify") { None } else { proof_cache(&path) }, version: VERSION.to_string() };
+    let r = driver::verify_with(&sources(&path), z3, timeout, flag("--require-contracts"), &settings);
+    if let Some(why) = &r.failure { eprintln!("error: {}", why); return 2; }
     let ok = r.loaded && !r.diags.iter().any(|d| d.severity == "error");
     if json {
         let mut out = vec![("file".to_string(), J::S(path.clone())), ("verified".to_string(), J::B(ok)),

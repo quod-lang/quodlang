@@ -14,8 +14,12 @@ then a `lib.rs` declaring each module (`pub mod driver; pub mod host;` and those
 `.cargo/config.toml`: a stack of 64 MB in the module's memory). `../../playground/build.sh` does
 the latter and gathers the playground.
 
-    quod check FILE [--json] [--timeout S] [--z3 PATH] [--require-contracts] [--smt-log FILE]
-    quod build FILE [-o DIR] [--target python|csharp|rust] [--int big] [--namespace NAME]
-               [--csharp-version V] [--check-requires all]
+    quod check FILE [--json] [--timeout S] [--budget S] [--function NAME] [--reverify] [--z3 PATH]
+               [--require-contracts] [--smt-log FILE]
+    quod build FILE [-o DIR] [--budget S] [--reverify] [--target python|csharp|rust] [--int big]
+               [--namespace NAME] [--csharp-version V] [--check-requires all]
+
+The proofs of the imported modules are kept in `.quod-cache/proofs` beside the program
+(`--reverify`: prove them again).
 
 z3 is taken from `--z3`, beside the binary, `$QUOD_Z3`, then the PATH.
