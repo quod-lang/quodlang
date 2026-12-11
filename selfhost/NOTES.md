@@ -775,6 +775,14 @@ What is left before the native `quod` can replace the F# one, as found on 11 Dec
   On the examples (console, stdin, rand and clock, files, net with --allow-host and --header, the
   errors) the output is the F# one. Slower than the F# on long loops: a loop of 3 million turns
   takes 11 s, 1.5 s in the F# (each turn copies the environment and sorts its names, `restricted`).
+- `quod parse`: done. printer.quod prints the tree back (Printer.fs: the functions only, a named
+  type without its arguments, the fewest parentheses); it is proved (369 obligations). On the 60+
+  sources of examples, selfhost and stdlib, and on syntax errors, text and --json, the output is the
+  F# one. `--json` on check and build writes the F# diagnostics array.
+- Not yet in the native quod: sealed contracts (contracts.lock is not read by check, and there is
+  no `quod seal`); the habit hints the F# adds after a syntax error (`|s|`, `:=`, `forall ::`...);
+  and z3 is looked for before the program is read (the F# needs it only to prove: a syntax error is
+  reported without it).
 - `quod build` of a program that uses a capability: done. The runtimes are texts of
   selfhost/runtimes.quod (taken from what the F# quod writes: Python, C# 7.3 made modern by
   csharp.modernize, Rust with marks for 64-bit or big integers); 36 builds (5 programs, 6 targets

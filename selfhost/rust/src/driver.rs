@@ -512,13 +512,16 @@ fn severity(d: &smt::Diag) -> &'static str {
     "error"
 }
 
-fn plain_error(file: &str, src: &[char], start: &Int, kind: &str, message: String, fn_name: String) -> Diagnostic {
+pub fn plain_error(file: &str, src: &[char], start: &Int, kind: &str, message: String, fn_name: String) -> Diagnostic {
     let (line, col) = linecol(src, start);
     // where it ends: the parser and the type checker give where an error starts only; the F# span is the token
     // there for a name or a character (an expression longer than its first token ends sooner here)
     let k = std::cmp::max(0, std::cmp::min(start.to_i64(), src.len() as i64)) as usize;
     let word = src[k..].iter().take_while(|c| c.is_alphanumeric() || **c == '_').count();
-    let (end_line, end_col) = linecol_at(src, (k + std::cmp::max(word, 1)) as i64);
+    // a string or a character not closed: up to the end of its line, where the lexer stopped
+    let stop = if message.contains("is not closed on its line") { k + src[k..].iter().take_while(|c| **c != '\n').count() }
+        else { k + std::cmp::max(word, 1) };
+    let (end_line, end_col) = linecol_at(src, stop as i64);
     Diagnostic { file: file.to_string(), fn_name, line, col, kind: kind.to_string(), status: String::new(), severity: "error".to_string(),
         property: String::new(), pairs: Seq::new(), witness: false, evidence: String::new(), reason: String::new(), message,
         end_line, end_col, form: 0 }

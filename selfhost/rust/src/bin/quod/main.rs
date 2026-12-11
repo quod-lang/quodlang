@@ -215,9 +215,26 @@ fn parse_options(args: &[String]) -> (Opts, Vec<String>) {
     (o, positional)
 }
 
+/// `quod parse FILE`: the program printed back from its tree (only the functions), or its syntax error
+fn parse_command(path: &str, o: &Opts) -> i32 {
+    if !std::path::Path::new(path).is_file() { eprintln!("error: {} not found", path); return 2; }
+    let src = chars(read(path).trim_start_matches('\u{feff}'));
+    let ds = match quodself::parser::parse(&src) {
+        quodself::parser::Outcome::Done { f0 } => {
+            if o.json { print!("[]{}", if cfg!(windows) { "\r\n" } else { "\n" }); } else { print!("{}", text(&quodself::printer::program_text(&f0))); }
+            return 0;
+        }
+        quodself::parser::Outcome::Rejected { f0, f1 } => vec![driver::plain_error(path, &src, &f1, "parse", text(&f0), String::new())],
+    };
+    if o.json { print!("{}{}", json::pretty(&json::Json::Arr(ds.iter().map(mcp::diagnostic).collect())), if cfg!(windows) { "\r\n" } else { "\n" }); }
+    else { for d in &ds { eprintln!("{}", if o.msbuild { driver::build_text_of_diag(d) } else { driver::text_of_diag(d) }); } }
+    1
+}
+
 fn run(a: Vec<String>) -> i32 {
     let (o, args) = parse_options(&a);
     let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    if let ["parse", file] = args.as_slice() { return parse_command(file, &o); }
     if o.skip_proofs && args.first() != Some(&"build") {
         eprintln!("error: --skip-proofs is for build only: a check that proves nothing would say nothing"); return 2;
     }

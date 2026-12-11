@@ -12,6 +12,7 @@ import style
 import csharp
 import rust
 import runtimes
+import printer
 
 fn version() -> string
   ensures result == "1.1.0"

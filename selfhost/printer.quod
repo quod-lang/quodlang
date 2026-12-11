@@ -1,0 +1,280 @@
+// The tree of a program printed back as Quod source, with the fewest parentheses that keep its
+// meaning (Printer.fs of the F# quod): what `quod parse` shows, and how a sealed contract is
+// written in contracts.lock. Only the functions are printed, and a named type without its
+// arguments, as the F# does. The tree is walked with fuel, far more than any program needs.
+
+import option
+import strings
+import tree
+
+fn ty_text(fuel: nat, t: tree.Ty) -> string
+  decreases fuel, 0
+{
+  if fuel == 0 { "?" }
+  else {
+    match t {
+      TyInt => "int",
+      TyNat => "nat",
+      TyBool => "bool",
+      TyChar => "char",
+      TyI32 => "i32",
+      TyI64 => "i64",
+      TyNamed(n, _) => n,
+      TySeq(e) => "seq<" + ty_text(fuel - 1, e) + ">",
+      TyMap(k, v) => "map<" + ty_text(fuel - 1, k) + ", " + ty_text(fuel - 1, v) + ">",
+      TySet(e) => "set<" + ty_text(fuel - 1, e) + ">",
+      TyTuple(ts) => "(" + tys_text(fuel - 1, ts, 0) + ")",
+    }
+  }
+}
+
+fn tys_text(fuel: nat, ts: seq<tree.Ty>, k: nat) -> string
+  decreases fuel, 1, len(ts) - k
+{
+  if k >= len(ts) { "" } else { (if k > 0 { ", " } else { "" }) + ty_text(fuel, ts[k]) + tys_text(fuel, ts, k + 1) }
+}
+
+// Binding strength, as in the parser: higher binds tighter.
+fn op_prec(op: string) -> nat {
+  if op == "<==>" { 1 }
+  else if op == "==>" { 2 }
+  else if op == "||" { 3 }
+  else if op == "&&" { 4 }
+  else if op == "+" || op == "-" { 6 }
+  else if op == "*" || op == "/" || op == "%" { 7 }
+  else { 5 }
+}
+
+fn is_comparison(op: string) -> bool {
+  op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">="
+}
+
+fn prec_of(e: tree.Expr) -> nat {
+  match e.kind {
+    EBinary(op, _, _) => op_prec(op),
+    EUnary(_, _) => 8,
+    EQuant(_, _, _, _, _) => 0,
+    EQuantIn(_, _, _, _) => 0,
+    EIf(_, _, _) => 0,
+    EMatch(_, _) => 0,
+    // printed as -v: it behaves like a unary minus
+    EInt(v) => if v < 0 { 8 } else { 10 },
+    _ => 10,
+  }
+}
+
+// A Unicode scalar value as it is written in a literal quoted by `quote` (as codegen.scalar_text)
+fn scalar_text(quote: int, v: int) -> string {
+  if v == 10 { "\\n" }
+  else if v == 9 { "\\t" }
+  else if v == 13 { "\\r" }
+  else if v == 0 { "\\0" }
+  else if v == 92 { "\\\\" }
+  else if v == quote { "\\" + char_text(quote) }
+  else if v < 32 || v == 127 { if v >= 0 { "\\u{" + hex(v) + "}" } else { "?" } }
+  else { char_text(v) }
+}
+
+fn char_text(v: int) -> string {
+  if 0 <= v && v <= 1114111 && !(55296 <= v && v <= 57343) { [char_of(v)] } else { "?" }
+}
+
+fn hex(v: nat) -> string
+  decreases v
+{
+  if v < 16 { [hex_digit(v)] } else { hex(v / 16) + [hex_digit(v % 16)] }
+}
+
+fn hex_digit(v: nat) -> char
+  requires v < 16
+{
+  if v < 10 { char_of(48 + v) } else { char_of(55 + v) }
+}
+
+fn chars_text(s: string, k: nat) -> string
+  decreases len(s) - k
+{
+  if k >= len(s) { "" } else { scalar_text(34, code(s[k])) + chars_text(s, k + 1) }
+}
+
+fn names_text(xs: seq<string>) -> string {
+  if len(xs) == 0 { "" } else { "(" + strings.join(xs, ", ") + ")" }
+}
+
+fn quant_word(all: bool) -> string {
+  if all { "forall" } else { "exists" }
+}
+
+// e, in parentheses when it binds less tightly than min
+fn wrap(fuel: nat, min: nat, e: tree.Expr) -> string
+  decreases fuel, 1
+{
+  if prec_of(e) < min { "(" + expr_text(fuel, e) + ")" } else { expr_text(fuel, e) }
+}
+
+fn expr_text(fuel: nat, e: tree.Expr) -> string
+  decreases fuel, 0
+{
+  if fuel == 0 { "?" }
+  else {
+    let f = fuel - 1;
+    match e.kind {
+      EInt(v) => strings.int_to_string(v),
+      EBool(b) => if b { "true" } else { "false" },
+      EChar(c) => "'" + scalar_text(39, code(c)) + "'",
+      EStr(s) => "\"" + chars_text(s, 0) + "\"",
+      EVar(n) => n,
+      EResult => "result",
+      ESeq(items) => "[" + exprs_text(f, items, 0) + "]",
+      ETuple(items) => "(" + exprs_text(f, items, 0) + ")",
+      EIndex(s, i) => wrap(f, 9, s) + "[" + expr_text(f, i) + "]",
+      ESlice(s, lo, hi) => wrap(f, 9, s) + "[" + bound_text(f, lo) + ".." + bound_text(f, hi) + "]",
+      EProj(t, k) => wrap(f, 9, t) + "." + strings.int_to_string(k),
+      EField(a, n) => wrap(f, 10, a) + "." + n,
+      EWith(a, names, values) => wrap(f, 10, a) + " with { " + fields_text(f, names, values, 0) + " }",
+      EMatch(s, arms) => "match " + expr_text(f, s) + " { " + arms_text(f, arms, 0) + " }",
+      ECall(g, args) => g + "(" + exprs_text(f, args, 0) + ")",
+      EUnary(op, x) => op + wrap(f, 8, x),
+      EBinary(op, l, r) => binary_text(f, op, l, r),
+      EIf(c, a, b) => "if " + expr_text(f, c) + " { " + expr_text(f, a) + " } else { " + expr_text(f, b) + " }",
+      EQuant(all, v, lo, hi, body) => quant_word(all) + " " + v + " in " + wrap(f, 6, lo) + ".." + wrap(f, 6, hi) + ": " + expr_text(f, body),
+      EMember(k, c) => wrap(f, 6, k) + " in " + wrap(f, 6, c),
+      EQuantIn(all, v, c, body) => quant_word(all) + " " + v + " in " + wrap(f, 6, c) + ": " + expr_text(f, body),
+    }
+  }
+}
+
+// ==> is right-associative, a comparison does not chain (a chain is printed as && of links), the
+// others are left-associative
+fn binary_text(fuel: nat, op: string, l: tree.Expr, r: tree.Expr) -> string
+  decreases fuel, 2
+{
+  let p = op_prec(op);
+  let lmin = if op == "==>" || is_comparison(op) { p + 1 } else { p };
+  let rmin = if op == "==>" { p } else { p + 1 };
+  wrap(fuel, lmin, l) + " " + op + " " + wrap(fuel, rmin, r)
+}
+
+fn bound_text(fuel: nat, b: option.Option<tree.Expr>) -> string
+  decreases fuel, 1
+{
+  match b {
+    Some(x) => expr_text(fuel, x),
+    None => "",
+  }
+}
+
+fn exprs_text(fuel: nat, xs: seq<tree.Expr>, k: nat) -> string
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { "" } else { (if k > 0 { ", " } else { "" }) + expr_text(fuel, xs[k]) + exprs_text(fuel, xs, k + 1) }
+}
+
+fn fields_text(fuel: nat, names: seq<string>, values: seq<tree.Expr>, k: nat) -> string
+  decreases fuel, 1, len(names) - k
+{
+  if k >= len(names) || k >= len(values) { "" }
+  else { (if k > 0 { ", " } else { "" }) + names[k] + ": " + expr_text(fuel, values[k]) + fields_text(fuel, names, values, k + 1) }
+}
+
+fn arms_text(fuel: nat, arms: seq<tree.Arm>, k: nat) -> string
+  decreases fuel, 1, len(arms) - k
+{
+  if k >= len(arms) { "" }
+  else {
+    (if k > 0 { ", " } else { "" }) + arms[k].case + names_text(arms[k].binders) + " => " + expr_text(fuel, arms[k].body)
+      + arms_text(fuel, arms, k + 1)
+  }
+}
+
+// --- statements: each line starts with the indent and ends with a new line ----------------------
+
+fn stmts_text(fuel: nat, indent: string, xs: seq<tree.Stmt>, k: nat) -> string
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { "" } else { stmt_text(fuel, indent, xs[k]) + stmts_text(fuel, indent, xs, k + 1) }
+}
+
+fn lines_of(fuel: nat, indent: string, word: string, xs: seq<tree.Expr>, k: nat) -> string
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { "" } else { indent + word + expr_text(fuel, xs[k]) + "\n" + lines_of(fuel, indent, word, xs, k + 1) }
+}
+
+fn sarms_text(fuel: nat, indent: string, arms: seq<tree.SArm>, k: nat) -> string
+  decreases fuel, 2, len(arms) - k
+{
+  if k >= len(arms) { "" }
+  else {
+    indent + "  " + arms[k].case + names_text(arms[k].binders) + " => {\n" + stmts_text(fuel, indent + "    ", arms[k].body, 0)
+      + indent + "  }\n" + sarms_text(fuel, indent, arms, k + 1)
+  }
+}
+
+fn else_text(fuel: nat, indent: string, has_else: bool, els: seq<tree.Stmt>) -> string
+  decreases fuel, 2
+{
+  if !has_else { "\n" }
+  else if len(els) == 1 && (match els[0].kind { SIf(_, _, _, _) => true, _ => false }) {
+    // else if: the inner if on the same line
+    " else " + strings.trim(stmt_text(fuel, indent, els[0]))  + "\n"
+  }
+  else { " else {\n" + stmts_text(fuel, indent + "  ", els, 0) + indent + "}\n" }
+}
+
+fn stmt_text(fuel: nat, indent: string, s: tree.Stmt) -> string
+  decreases fuel, 0
+{
+  if fuel == 0 { "" }
+  else {
+    let f = fuel - 1;
+    indent + (match s.kind {
+      SLet(m, n, ty, v) =>
+        "let " + (if m { "mut " } else { "" }) + n + (match ty { Some(t) => ": " + ty_text(f, t), None => "" }) + " = " + expr_text(f, v) + ";\n",
+      SAssign(n, v) => n + " = " + expr_text(f, v) + ";\n",
+      SIf(c, t, has_else, els) =>
+        "if " + expr_text(f, c) + " {\n" + stmts_text(f, indent + "  ", t, 0) + indent + "}" + else_text(f, indent, has_else, els),
+      SWhile(c, invs, dec, body) =>
+        "while " + expr_text(f, c) + "\n" + lines_of(f, indent, "  invariant ", invs, 0)
+          + (match dec { Some(d) => indent + "  decreases " + expr_text(f, d) + "\n", None => "" })
+          + indent + "{\n" + stmts_text(f, indent + "  ", body, 0) + indent + "}\n",
+      SAssert(x) => "assert " + expr_text(f, x) + ";\n",
+      SReturn(x) => "return " + expr_text(f, x) + ";\n",
+      SFinal(x) => expr_text(f, x) + "\n",
+      SUse(n, args) => n + "(" + exprs_text(f, args, 0) + ");\n",
+      SMatch(x, arms) => "match " + expr_text(f, x) + " {\n" + sarms_text(f, indent, arms, 0) + indent + "}\n",
+    })
+  }
+}
+
+// --- functions ---------------------------------------------------------------------------------
+
+fn params_text(ps: seq<tree.Param>, k: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { "" } else { (if k > 0 { ", " } else { "" }) + ps[k].name + ": " + ty_text(1000000, ps[k].ty) + params_text(ps, k + 1) }
+}
+
+fn fn_text(f: tree.FnDecl) -> string {
+  let fuel = 1000000;
+  (if f.is_lemma { "lemma " } else { "fn " }) + f.name + "(" + params_text(f.params, 0) + ")"
+    + (if f.is_lemma { "" } else { " -> " + ty_text(fuel, f.ret) }) + "\n"
+    + lines_of(fuel, "  ", "requires ", f.pre, 0)
+    + lines_of(fuel, "  ", "ensures ", f.post, 0)
+    + lines_of(fuel, "  ", "property ", f.props, 0)
+    + (match f.relax { Some(l) => "  loose (" + l.left + ", " + l.right + ") => " + expr_text(fuel, l.relation) + "\n", None => "" })
+    + (match f.measure { Some(d) => "  decreases " + expr_text(fuel, d) + "\n", None => "" })
+    + "{\n"
+    + (match f.body { ExprBody(e) => "  " + expr_text(fuel, e) + "\n", StmtBody(items) => stmts_text(fuel, "  ", items, 0) })
+    + "}\n"
+}
+
+fn fns_text(fs: seq<tree.FnDecl>, k: nat) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { "" } else { (if k > 0 { "\n" } else { "" }) + fn_text(fs[k]) + fns_text(fs, k + 1) }
+}
+
+fn program_text(p: tree.Program) -> string {
+  fns_text(p.fns, 0)
+}
