@@ -561,3 +561,23 @@ place of `CodegenCSharp.generate`, modes `proved`, `checked`, `big`, `big+checke
   for two programs written to reach the full paths (`struct Vec`), raw names, boxes inside tuples
   and the order of the cases. Verified with `--timeout 60 --budget 30000`: 1,551 obligations with
   the modules it imports, in 6 min 30 s; no function needed a contract of its own.
+- **Step 2 (11 December 2026).** The expressions, about 560 lines: `value`, `place`, `own`,
+  `borrowed`, `index_text`, `as_ty`, `ref_as`, the operands of a comparison, the values of cases,
+  `match`, the quantifiers, the calls (the types of the parameters from `Cx.sigs`) and the
+  operations on maps and sets. The names in scope are a `Sc { refs, types, checking }` given to
+  each function; a match arm or a quantifier gives its own to what it holds, so nothing is
+  restored. The only state of the compiler that an expression changes is the counter of the
+  `quod_f<n>` names (the field of an enum read by a loop made of a tail call): here each part
+  gets the counter before it, computed from what the parts written before it take
+  (`fresh_count`, in the compiler's order, the sequence of a slice without an upper bound counted
+  twice). So the text is a function of the expression, with no state threaded through it. The
+  refusal (a literal past 64 bits without `--int big`) is the first one in the same order
+  (`refusal`). Compared with the F# generator (`Gen.Value`, and `Gen.As` for an expression body,
+  one `Gen` per expression, by reflection): the same text for the 60,906 expressions of the 614
+  programs (requires, ensures, expression bodies, the expressions of the statements, also after
+  `tail_to_loop`; `i64` or `big`, proved or checked at run time) and the same 6 refusals, then
+  for a program written to reach what the corpus does not (`checked_neg`, `div_euclid`, full
+  paths, raw names, `'\''`). Proofs: the measures had to be ranked so that a field read goes down
+  from `place_path`, and the slice counted twice went through `fresh_before`: the solver could not
+  show that the direct recursive value was a `nat`. Verified: 2,074 obligations with the modules
+  it imports (598 of its own), in 4 min 40 s.

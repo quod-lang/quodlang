@@ -4,8 +4,8 @@
 // module, the names of modules, the loops of the functions that end by calling themselves) comes
 // from codegen.quod.
 //
-// This first part holds the names, the paths between modules, the Rust types, the boxed fields, the
-// literals, the declarations of the data types and the runtime text.
+// It holds the names, the paths between modules, the Rust types, the boxed fields, the literals,
+// the declarations of the data types, the expressions and the runtime text.
 //
 // The compiler keeps the module being generated, the root module and --int big in thread-local
 // variables; here they are a `Cx` value given to the functions that need them.
@@ -48,13 +48,15 @@ fn std_name(n: string) -> bool {
 
 // The module being generated ("" for the root file), the Rust module of the root file, --int big,
 // whether the plain names of the standard library can be used (no type or case of the module hides
-// one), and the data types of the whole program, by name.
+// one), the data types of the whole program, by name, and the types of the parameters of each of its
+// functions, by full name.
 struct Cx {
   current: string,
   root: string,
   big: bool,
   std: bool,
   data: map<string, typed.Data>,
+  sigs: map<string, seq<typed.Ty>>,
 }
 
 // The module of a name ("" for the root file): `lib.Option__int` is in `lib`.
@@ -275,6 +277,580 @@ fn data_decl(cx: Cx, d: typed.Data) -> string {
        + (if len(d.cases) > 0 { field_lines(cx, d.name, d.cases[0].fields, "    pub ", 0) } else { "" }) + "}\n"
      }
      else { "pub enum " + type_name(cx, d.name) + " {\n" + case_lines(cx, d.name, sorted_cases(d.cases, 0, []), 0) + "}\n" })
+}
+
+// --- expressions -------------------------------------------------------------------------------
+
+// What a function's generation knows of the names in scope: those that hold a reference (`&T`: the
+// parameters that are not `Copy` and the names a match binds), the type of each, and whether the
+// function is checked at run time (--runtime-checks).
+struct Sc {
+  refs: set<string>,
+  types: map<string, typed.Ty>,
+  checking: bool,
+}
+
+// The compiler names the field of an enum that a tail call made a loop reads `quod_f<n>`, with a
+// counter that grows as the text is written and is never reset within a module. Here each function
+// gets `n`, the counter before the expression, and the counter of each part is computed from the
+// parts written before it (`fresh_count`): the text is a function of the expression alone.
+
+// The data type of a type, if it is one of the program.
+fn data_name(cx: Cx, t: typed.Ty) -> string {
+  match t { TData(n) => if n in cx.data { n } else { "" }, _ => "" }
+}
+
+fn is_struct_ty(cx: Cx, t: typed.Ty) -> bool {
+  data_name(cx, t) != "" && cx.data[data_name(cx, t)].is_struct
+}
+
+// The names the expression itself takes: one for a field of an enum.
+fn own_fresh(cx: Cx, e: typed.TExpr) -> nat {
+  match e.kind {
+    KField(a, _, _) => if data_name(cx, a.ty) != "" && !is_struct_ty(cx, a.ty) { 1 } else { 0 },
+    _ => 0,
+  }
+}
+
+// The names e takes, all of its parts included: the sequence of a slice without an upper bound is
+// read twice (its length).
+fn fresh_count(cx: Cx, e: typed.TExpr) -> nat
+  decreases e, 3
+{
+  own_fresh(cx, e) + fresh_before(cx, e, 0, codegen.parts(e)) + fresh_again(cx, e)
+}
+
+fn fresh_again(cx: Cx, e: typed.TExpr) -> nat
+  decreases e, 2
+{
+  if open_slice(e) { fresh_before(cx, e, 0, 1) } else { 0 }
+}
+
+// A slice without an upper bound: its sequence (its first part) is read again, for its length.
+fn open_slice(e: typed.TExpr) -> bool {
+  match e.kind { KSlice(_, _, hi) => !option.is_some(hi), _ => false }
+}
+
+// The names taken by the parts j to k - 1 of e.
+fn fresh_before(cx: Cx, e: typed.TExpr, j: nat, k: nat) -> nat
+  decreases e, 1, k - j
+{
+  if j >= k || j >= codegen.parts(e) { 0 } else { fresh_count(cx, codegen.part(e, j)) + fresh_before(cx, e, j + 1, k) }
+}
+
+// The counter before part k of e, when the counter before e is n.
+fn n_at(cx: Cx, e: typed.TExpr, n: nat, k: nat) -> nat {
+  n + own_fresh(cx, e) + fresh_before(cx, e, 0, k)
+}
+
+// --- refusals ----------------------------------------------------------------------------------
+
+fn fits_64(v: int) -> bool {
+  -9223372036854775808 <= v && v <= 9223372036854775807
+}
+
+// Is this operation on a map or a set one the generator writes, with its number of operands?
+fn col_known(op: string, n: nat) -> bool {
+  if op == "MapOf" || op == "SetOf" || op == "Keys" || op == "Sorted" { n == 1 }
+  else if op == "Put" { n == 3 }
+  else if op == "MapRemove" || op == "SetAdd" || op == "SetRemove" || op == "Has" || op == "Get" || op == "Union"
+          || op == "Inter" || op == "Diff" || op == "Subset" { n == 2 }
+  else { false }
+}
+
+// What the compiler refuses in e, the first in the order it writes the text, or "".
+fn refusal(cx: Cx, e: typed.TExpr) -> string
+  decreases e, 1
+{
+  match e.kind {
+    KInt(v) => if e.ty != typed.TChar && !(cx.big && is_integer(e.ty)) && !fits_64(v) {
+                 "the literal " + codegen.num(v) + " does not fit in 64 bits: build with --int big"
+               }
+               else { "" },
+    KCol(op, xs) => if col_known(op, len(xs)) { refusal_from(cx, e, 0) } else { "internal: an operation on a map or a set that does not fit" },
+    _ => refusal_from(cx, e, 0),
+  }
+}
+
+fn refusal_from(cx: Cx, e: typed.TExpr, k: nat) -> string
+  decreases e, 0, codegen.parts(e) - k
+{
+  if k >= codegen.parts(e) { "" }
+  else if refusal(cx, codegen.part(e, k)) != "" { refusal(cx, codegen.part(e, k)) }
+  else { refusal_from(cx, e, k + 1) }
+}
+
+// --- reading a value ---------------------------------------------------------------------------
+
+// The kinds of expressions that are places: a variable, an element, a field.
+fn is_path(e: typed.TExpr) -> bool {
+  match e.kind {
+    KVar(_) => true,
+    KResult => true,
+    KIndex(_, _) => true,
+    KProj(_, _) => true,
+    KField(_, _, _) => true,
+    _ => false,
+  }
+}
+
+// How a part is written: its value, as a place, owned, as a reference, as an index, owned as a value
+// of type t, or as a reference to one.
+fn sub(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, k: nat, how: nat, t: typed.Ty) -> string
+  requires k < codegen.parts(e)
+  decreases e, 0
+{
+  if how == 0 { value(cx, sc, n_at(cx, e, n, k), codegen.part(e, k)) }
+  else if how == 1 { place(cx, sc, n_at(cx, e, n, k), codegen.part(e, k)) }
+  else if how == 2 { own(cx, sc, n_at(cx, e, n, k), codegen.part(e, k)) }
+  else if how == 3 { borrowed(cx, sc, n_at(cx, e, n, k), codegen.part(e, k)) }
+  else if how == 4 { index_text(cx, sc, n_at(cx, e, n, k), codegen.part(e, k)) }
+  else if how == 5 { as_ty(cx, sc, n_at(cx, e, n, k), codegen.part(e, k), t) }
+  else { ref_as(cx, sc, n_at(cx, e, n, k), codegen.part(e, k), t) }
+}
+
+// Part k of e, or "" if it has none (the operands of an operation that the refusals caught).
+fn sub_or(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, k: nat, how: nat, t: typed.Ty) -> string
+  decreases e, 1
+{
+  if k < codegen.parts(e) { sub(cx, sc, n, e, k, how, t) } else { "" }
+}
+
+fn part_ty(e: typed.TExpr, k: nat) -> typed.Ty {
+  if k < codegen.parts(e) { codegen.part(e, k).ty } else { typed.TError }
+}
+
+// A place to read: a variable, an element, a field.
+fn place_path(cx: Cx, sc: Sc, n: nat, e: typed.TExpr) -> string
+  decreases e, 3
+{
+  match e.kind {
+    KVar(x) => rs_name(x),
+    KResult => "quod_result",
+    KIndex(_, _) => sub_or(cx, sc, n, e, 0, 1, typed.TError) + "[" + sub_or(cx, sc, n, e, 1, 4, typed.TError) + "]",
+    KProj(_, k) => sub_or(cx, sc, n, e, 0, 1, typed.TError) + "." + codegen.num(k),
+    KField(a, c, i) => field_text(cx, sc, n, e, data_name(cx, a.ty), c, i),
+    _ => "",
+  }
+}
+
+fn case_of(cx: Cx, d: string, c: nat) -> typed.DCase {
+  if d in cx.data && c < len(cx.data[d].cases) { cx.data[d].cases[c] } else { typed.DCase("", []) }
+}
+
+fn field_of(cx: Cx, d: string, c: nat, i: nat) -> typed.DField {
+  if i < len(case_of(cx, d, c).fields) { case_of(cx, d, c).fields[i] } else { typed.DField("", typed.TError) }
+}
+
+// A field of a struct; or of a case of an enum, which a tail call made a loop reads so: the case is known.
+fn field_text(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, d: string, c: nat, i: nat) -> string
+  decreases e, 2
+{
+  if !(d in cx.data) { "" }
+  else if cx.data[d].is_struct {
+    if holds_by_value(cx, d, field_of(cx, d, c, i).ty) { "(*" + sub_or(cx, sc, n, e, 0, 1, typed.TError) + "." + rs_name(field_of(cx, d, c, i).name) + ")" }
+    else { sub_or(cx, sc, n, e, 0, 1, typed.TError) + "." + rs_name(field_of(cx, d, c, i).name) }
+  }
+  else {
+    "(match " + sub_or(cx, sc, n, e, 0, 3, typed.TError) + " { " + type_name(cx, d) + "::" + rs_name(codegen.short_name(case_of(cx, d, c).name))
+    + " { " + rs_name(field_of(cx, d, c, i).name) + ": quod_f" + codegen.num(n + 1) + ", .. } => "
+    + (if holds_by_value(cx, d, field_of(cx, d, c, i).ty) { "&**" } else { "" }) + "quod_f" + codegen.num(n + 1) + ", _ => unreachable!() })"
+  }
+}
+
+// The value as a place to read; anything else is a temporary.
+fn place(cx: Cx, sc: Sc, n: nat, e: typed.TExpr) -> string
+  decreases e, 5
+{
+  if is_path(e) { place_path(cx, sc, n, e) } else { "(" + value(cx, sc, n, e) + ")" }
+}
+
+// The value, owned: a variable or an element that is not `Copy` is cloned.
+fn own(cx: Cx, sc: Sc, n: nat, e: typed.TExpr) -> string
+  decreases e, 6
+{
+  if is_copy(cx, e.ty) { value(cx, sc, n, e) }
+  else if is_path(e) { place(cx, sc, n, e) + ".clone()" }
+  else { value(cx, sc, n, e) }
+}
+
+// The value as a reference, `&T`.
+fn borrowed(cx: Cx, sc: Sc, n: nat, e: typed.TExpr) -> string
+  decreases e, 7
+{
+  match e.kind {
+    KVar(x) => if x in sc.refs { rs_name(x) } else { "&" + rs_name(x) },
+    KIndex(_, _) => "&" + place(cx, sc, n, e),
+    KProj(_, _) => "&" + place(cx, sc, n, e),
+    KField(_, _, _) => "&" + place(cx, sc, n, e),
+    _ => "&" + own(cx, sc, n, e),
+  }
+}
+
+// An index, as Rust wants it.
+fn index_text(cx: Cx, sc: Sc, n: nat, e: typed.TExpr) -> string
+  decreases e, 6
+{
+  if cx.big && is_integer(e.ty) { place(cx, sc, n, e) + ".to_usize()" } else { "(" + value(cx, sc, n, e) + ") as usize" }
+}
+
+fn is_bounded_int(t: typed.Ty) -> bool {
+  t == typed.TI32 || t == typed.TI64
+}
+
+// The value of e, owned, as a value of type t: Quod widens an integer where a wider one is expected
+// (i32 to i64, a bounded integer to int) without a node; Rust does not.
+fn as_ty(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, t: typed.Ty) -> string
+  decreases e, 7
+{
+  if rs_type(cx, e.ty) == rs_type(cx, t) { own(cx, sc, n, e) }
+  else if is_bounded_int(e.ty) && is_integer(t) && cx.big { "quod_rt::Int::from((" + value(cx, sc, n, e) + ") as i64)" }
+  else if (is_bounded_int(e.ty) || is_integer(e.ty)) && (is_integer(t) || t == typed.TI64) { "((" + value(cx, sc, n, e) + ") as i64)" }
+  else { own(cx, sc, n, e) }
+}
+
+// The same, as a reference.
+fn ref_as(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, t: typed.Ty) -> string
+  decreases e, 8
+{
+  if rs_type(cx, e.ty) == rs_type(cx, t) { borrowed(cx, sc, n, e) } else { "&" + as_ty(cx, sc, n, e, t) }
+}
+
+// Two operands compared, as values of the same type.
+fn common_ty(cx: Cx, a: typed.Ty, b: typed.Ty) -> typed.Ty {
+  if rs_type(cx, a) == rs_type(cx, b) { a } else if is_integer(a) || is_integer(b) { typed.TInt } else { typed.TI64 }
+}
+
+fn operand(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, k: nat) -> string
+  decreases e, 2
+{
+  if is_copy(cx, common_ty(cx, part_ty(e, 0), part_ty(e, 1))) { sub_or(cx, sc, n, e, k, 5, common_ty(cx, part_ty(e, 0), part_ty(e, 1))) }
+  else { sub_or(cx, sc, n, e, k, 6, common_ty(cx, part_ty(e, 0), part_ty(e, 1))) }
+}
+
+// --- values ------------------------------------------------------------------------------------
+
+fn is_text_literal(e: typed.TExpr) -> bool {
+  match e.kind {
+    KSeq(xs) => e.ty == typed.TSeq(typed.TChar) && len(xs) > 0 && all_ints(xs, 0),
+    _ => false,
+  }
+}
+
+fn all_ints(xs: seq<typed.TExpr>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k >= len(xs) || (match xs[k].kind { KInt(_) => true, _ => false } && all_ints(xs, k + 1))
+}
+
+fn scalars(xs: seq<typed.TExpr>, k: nat) -> seq<int>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [match xs[k].kind { KInt(v) => v, _ => 0 }] + scalars(xs, k + 1) }
+}
+
+// An integer literal: a char, an Int (--int big), or a primitive number.
+fn int_text(cx: Cx, t: typed.Ty, v: int) -> string {
+  if t == typed.TChar { "'" + escaped('\'', [v]) + "'" }
+  else if cx.big && is_integer(t) {
+    if fits_64(v) { "quod_rt::Int::from(" + codegen.num(v) + ")" } else { "quod_rt::Int::parse(\"" + codegen.num(v) + "\")" }
+  }
+  else if v < 0 { "(" + codegen.num(v) + ")" }
+  else { codegen.num(v) }
+}
+
+fn elem_of(t: typed.Ty) -> typed.Ty {
+  match t { TSeq(x) => x, _ => typed.TError }
+}
+
+// The type part k of e is written for, as a list of values: an element, a part of a tuple, a field,
+// an argument (the type of the parameter, when the function is known).
+fn want_at(cx: Cx, e: typed.TExpr, k: nat) -> typed.Ty {
+  match e.kind {
+    KSeq(_) => elem_of(e.ty),
+    KTuple(xs) => match e.ty { TTuple(ts) => if len(ts) == len(xs) && k < len(ts) { ts[k] } else { part_ty(e, k) }, _ => part_ty(e, k) },
+    KCons(c, _) => field_of(cx, data_name(cx, e.ty), c, k).ty,
+    KCall(f, xs) => if callee_full(cx, f) in cx.sigs && len(cx.sigs[callee_full(cx, f)]) == len(xs) && k < len(xs) { cx.sigs[callee_full(cx, f)][k] }
+                    else { part_ty(e, k) },
+    _ => part_ty(e, k),
+  }
+}
+
+// The module of a function called ("" for the root file), and its full name.
+fn callee_module(cx: Cx, f: string) -> string {
+  if codegen.has_module(f) { codegen.module_of(f) } else { cx.current }
+}
+
+fn callee_full(cx: Cx, f: string) -> string {
+  if !codegen.has_module(f) && cx.current != "" { cx.current + "." + f } else { f }
+}
+
+// Part k of a list of values: a field of a value of a case (boxed when it holds its own type), an
+// argument (borrowed unless `Copy`), or an element.
+fn item(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, k: nat) -> string
+  requires k < codegen.parts(e)
+  decreases e, 1, codegen.parts(e) - k, 0
+{
+  match e.kind {
+    KCons(c, _) => rs_name(field_of(cx, data_name(cx, e.ty), c, k).name) + ": "
+                   + (if holds_by_value(cx, data_name(cx, e.ty), want_at(cx, e, k)) { box_name(cx) + "::new(" + sub(cx, sc, n, e, k, 5, want_at(cx, e, k)) + ")" }
+                      else { sub(cx, sc, n, e, k, 5, want_at(cx, e, k)) }),
+    KCall(_, _) => if is_copy(cx, want_at(cx, e, k)) { sub(cx, sc, n, e, k, 5, want_at(cx, e, k)) } else { sub(cx, sc, n, e, k, 6, want_at(cx, e, k)) },
+    _ => sub(cx, sc, n, e, k, 5, want_at(cx, e, k)),
+  }
+}
+
+fn items(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, k: nat) -> string
+  decreases e, 1, codegen.parts(e) - k, 1
+{
+  if k >= codegen.parts(e) { "" } else { codegen.comma(k) + item(cx, sc, n, e, k) + items(cx, sc, n, e, k + 1) }
+}
+
+// The value of a case: a struct, or a case of an enum, with its fields by name.
+fn cons_text(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, c: nat) -> string
+  decreases e, 2
+{
+  if data_name(cx, e.ty) == "" { "" }
+  else if cx.data[data_name(cx, e.ty)].is_struct { type_name(cx, data_name(cx, e.ty)) + " { " + items(cx, sc, n, e, 0) + " }" }
+  else if len(case_of(cx, data_name(cx, e.ty), c).fields) == 0 {
+    type_name(cx, data_name(cx, e.ty)) + "::" + rs_name(codegen.short_name(case_of(cx, data_name(cx, e.ty), c).name))
+  }
+  else {
+    type_name(cx, data_name(cx, e.ty)) + "::" + rs_name(codegen.short_name(case_of(cx, data_name(cx, e.ty), c).name)) + " { " + items(cx, sc, n, e, 0) + " }"
+  }
+}
+
+fn arith_name(op: string) -> string {
+  if op == "+" { "add" } else if op == "-" { "sub" } else if op == "*" { "mul" } else if op == "/" { "div" } else { "rem" }
+}
+
+fn checked_name(op: string) -> string {
+  if op == "+" { "checked_add" } else if op == "-" { "checked_sub" } else if op == "*" { "checked_mul" }
+  else if op == "/" { "checked_div_euclid" } else { "checked_rem_euclid" }
+}
+
+// a + b: Quod's int through the runtime (checked, or exact); a bounded type in bounds by the proof, or
+// checked at run time.
+fn arith_text(cx: Cx, sc: Sc, op: string, t: typed.Ty, x: string, y: string) -> string {
+  if is_integer(t) { "quod_rt::" + arith_name(op) + "(" + x + ", " + y + ")" }
+  else if sc.checking {
+    "(" + x + ")." + checked_name(op) + "(" + y + ").expect(\"" + rs_type(cx, t) + " overflow, or a division by zero (not proved by quod: checked at run time)\")"
+  }
+  else if op == "/" { "(" + x + ").div_euclid(" + y + ")" }
+  else if op == "%" { "(" + x + ").rem_euclid(" + y + ")" }
+  else { "(" + x + " " + op + " " + y + ")" }
+}
+
+fn logic_text(op: string, x: string, y: string) -> string {
+  if op == "&&" { "(" + x + " && " + y + ")" }
+  else if op == "||" { "(" + x + " || " + y + ")" }
+  else if op == "==>" { "(!" + x + " || " + y + ")" }
+  else { "(" + x + " == " + y + ")" }
+}
+
+fn convert_text(cx: Cx, sc: Sc, t: typed.Ty, from: typed.Ty, number: string) -> string {
+  if t == typed.TChar { "char::from_u32(" + number + " as u32).unwrap()" }
+  else if is_integer(t) && cx.big { "quod_rt::Int::from(" + number + " as i64)" }
+  else if is_bounded_int(t) && sc.checking && from != typed.TI32 {
+    rs_type(cx, t) + "::try_from(" + number + ").unwrap_or_else(|_| panic!(\"the value does not fit " + rs_type(cx, t) + " (not proved by quod: checked at run time)\"))"
+  }
+  else { "(" + number + " as " + rs_type(cx, t) + ")" }
+}
+
+fn quant_word(q: bool) -> string {
+  if q { ".all" } else { ".any" }
+}
+
+// The names in scope with v bound to a value of type t: a reference unless `Copy`.
+fn with_bound(cx: Cx, sc: Sc, v: string, t: typed.Ty) -> Sc {
+  if is_copy(cx, t) { sc with { refs: remove(sc.refs, v) } } else { sc with { refs: add(sc.refs, v) } }
+}
+
+fn key_of(t: typed.Ty) -> typed.Ty {
+  match t { TSet(x) => x, TMap(k, _) => k, _ => typed.TError }
+}
+
+// The value of an expression; a variable or an element is read where it is (see own).
+fn value(cx: Cx, sc: Sc, n: nat, e: typed.TExpr) -> string
+  decreases e, 4
+{
+  match e.kind {
+    KInt(v) => int_text(cx, e.ty, v),
+    KBool(b) => if b { "true" } else { "false" },
+    KVar(x) => if x in sc.refs && is_copy(cx, e.ty) { "*" + rs_name(x) } else { rs_name(x) },
+    KResult => "quod_result",
+    KSeq(xs) => if is_text_literal(e) { text(scalars(xs, 0)) }
+                else if len(xs) == 0 { vec_name(cx) + "::new()" }
+                else { "vec![" + items(cx, sc, n, e, 0) + "]" },
+    KTuple(xs) => if len(xs) == 1 { "(" + items(cx, sc, n, e, 0) + ",)" } else { "(" + items(cx, sc, n, e, 0) + ")" },
+    KIndex(_, _) => place_path(cx, sc, n, e),
+    KProj(_, _) => place_path(cx, sc, n, e),
+    KField(_, _, _) => place_path(cx, sc, n, e),
+    KSlice(s, lo, hi) =>
+      "quod_rt::slice(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", "
+      + (if option.is_some(lo) { sub_or(cx, sc, n, e, 1, 4, typed.TError) } else { "0" }) + ", "
+      + (if option.is_some(hi) { sub_or(cx, sc, n, e, codegen.parts(e) - 1, 4, typed.TError) }
+         else { place(cx, sc, n + fresh_count(cx, s) + (if option.is_some(lo) { fresh_count(cx, codegen.part(e, 1)) } else { 0 }), s) + ".len()" })
+      + ")",
+    KCons(c, _) => cons_text(cx, sc, n, e, c),
+    KMatch(s, _) => "(match " + borrowed(cx, sc, n, s) + " { " + arms(cx, sc, n, e, 0) + " })",
+    KLen(s) => if cx.big { "quod_rt::Int::from(" + place(cx, sc, n, s) + ".len() as i64)" } else { "(" + place(cx, sc, n, s) + ".len() as i64)" },
+    KCol(op, _) => collection(cx, sc, n, e, op),
+    KQuantIn(q, v, c, b) =>
+      "(" + place(cx, with_bound(cx, sc, v, key_of(c.ty)), n, c) + (match c.ty { TMap(_, _) => ".keys()", _ => ".iter()" }) + quant_word(q)
+      + "(|" + (if is_copy(cx, key_of(c.ty)) { "&" } else { "" }) + rs_name(v) + "| "
+      + value(cx, with_bound(cx, sc, v, key_of(c.ty)), n_at(cx, e, n, 1), b) + "))",
+    KQuant(q, v, lo, hi, b) =>
+      (if cx.big {
+         "quod_rt::Int::range(" + ref_as(cx, sc with { refs: remove(sc.refs, v) }, n, lo, typed.TInt) + ", "
+         + ref_as(cx, sc with { refs: remove(sc.refs, v) }, n_at(cx, e, n, 1), hi, typed.TInt) + ")"
+       }
+       else {
+         "((" + as_ty(cx, sc with { refs: remove(sc.refs, v) }, n, lo, typed.TInt) + ")..("
+         + as_ty(cx, sc with { refs: remove(sc.refs, v) }, n_at(cx, e, n, 1), hi, typed.TInt) + "))"
+       })
+      + quant_word(q) + "(|" + rs_name(v) + "| " + value(cx, sc with { refs: remove(sc.refs, v) }, n_at(cx, e, n, 2), b) + ")",
+    KCall(f, _) => path_of(cx, callee_module(cx, f), "quod_f_" + codegen.short_name(f)) + "(" + items(cx, sc, n, e, 0) + ")",
+    KNeg(x) =>
+      if is_integer(e.ty) && cx.big { "quod_rt::neg(" + ref_as(cx, sc, n, x, e.ty) + ")" }
+      else if !is_integer(e.ty) && sc.checking {
+        "(" + value(cx, sc, n, x) + ").checked_neg().expect(\"" + rs_type(cx, e.ty) + " overflow (not proved by quod: checked at run time)\")"
+      }
+      else if is_integer(e.ty) { "quod_rt::neg(" + as_ty(cx, sc, n, x, e.ty) + ")" }
+      else { "(-" + value(cx, sc, n, x) + ")" },
+    KNot(x) => "(!" + value(cx, sc, n, x) + ")",
+    KArith(op, _, _) =>
+      if is_copy(cx, e.ty) { arith_text(cx, sc, op, e.ty, sub_or(cx, sc, n, e, 0, 5, e.ty), sub_or(cx, sc, n, e, 1, 5, e.ty)) }
+      else { arith_text(cx, sc, op, e.ty, sub_or(cx, sc, n, e, 0, 6, e.ty), sub_or(cx, sc, n, e, 1, 6, e.ty)) },
+    KConcat(_, _) => "quod_rt::concat(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")",
+    KCmp(op, _, _) => "(" + operand(cx, sc, n, e, 0) + " " + op + " " + operand(cx, sc, n, e, 1) + ")",
+    KEq(_, _) => "(" + operand(cx, sc, n, e, 0) + " == " + operand(cx, sc, n, e, 1) + ")",
+    KLogic(op, _, _) => logic_text(op, sub_or(cx, sc, n, e, 0, 0, typed.TError), sub_or(cx, sc, n, e, 1, 0, typed.TError)),
+    KIf(_, _, _) => "(if " + sub_or(cx, sc, n, e, 0, 0, typed.TError) + " { " + sub_or(cx, sc, n, e, 1, 5, e.ty) + " } else { " + sub_or(cx, sc, n, e, 2, 5, e.ty) + " })",
+    KToNat(x) =>
+      if sc.checking {
+        "{ let quod_n = " + as_ty(cx, sc, n, x, typed.TNat) + "; if !(" + (if cx.big { "!quod_n.is_negative()" } else { "quod_n >= 0" })
+        + ") { panic!(\"{:?} is not a nat (not proved by quod: checked at run time)\", quod_n) } quod_n }"
+      }
+      else { as_ty(cx, sc, n, x, typed.TNat) },
+    KConvert(x) =>
+      convert_text(cx, sc, e.ty, x.ty, if cx.big && is_integer(x.ty) { place(cx, sc, n, x) + ".to_i64()" } else { "(" + value(cx, sc, n, x) + ")" }),
+  }
+}
+
+// --- match -------------------------------------------------------------------------------------
+
+fn arm_at(e: typed.TExpr, k: nat) -> typed.TArm {
+  match e.kind {
+    KMatch(_, xs) => if k < len(xs) { xs[k] } else { typed.TArm(0, [], e) },
+    _ => typed.TArm(0, [], e),
+  }
+}
+
+fn match_data(cx: Cx, e: typed.TExpr) -> string {
+  match e.kind { KMatch(s, _) => data_name(cx, s.ty), _ => "" }
+}
+
+// The arms of a match from k, separated by commas.
+fn arms(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, k: nat) -> string
+  decreases e, 1, codegen.parts(e) - k, 1
+{
+  if k + 1 >= codegen.parts(e) { "" }
+  else { codegen.comma(k) + arm(cx, sc, n, e, k) + arms(cx, sc, n, e, k + 1) }
+}
+
+// One arm: the case with the fields it names, those that are `Copy` read, a boxed one seen through
+// its box, the rest borrowed; then its value, with these names in scope.
+fn arm(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, k: nat) -> string
+  requires k + 1 < codegen.parts(e)
+  decreases e, 1, codegen.parts(e) - k, 0
+{
+  type_name(cx, match_data(cx, e)) + "::" + rs_name(codegen.short_name(case_of(cx, match_data(cx, e), arm_at(e, k).case).name))
+  + (if !any_bound(arm_at(e, k).names, 0) {
+       if len(case_of(cx, match_data(cx, e), arm_at(e, k).case).fields) == 0 { "" } else { " { .. }" }
+     }
+     else { " { " + pattern_fields(cx, match_data(cx, e), arm_at(e, k).case, arm_at(e, k).names, 0, true) + ", .. }" })
+  + " => { " + arm_lets(cx, match_data(cx, e), arm_at(e, k).case, arm_at(e, k).names, 0)
+  + as_ty(cx, arm_scope(cx, sc, match_data(cx, e), arm_at(e, k).case, arm_at(e, k).names, 0), n_at(cx, e, n, k + 1), codegen.part(e, k + 1), e.ty) + " }"
+}
+
+fn any_bound(ns: seq<string>, i: nat) -> bool
+  decreases len(ns) - i
+{
+  i < len(ns) && (ns[i] != "_" || any_bound(ns, i + 1))
+}
+
+// `field: name` for each name bound, from i.
+fn pattern_fields(cx: Cx, d: string, c: nat, ns: seq<string>, i: nat, first: bool) -> string
+  decreases len(ns) - i
+{
+  if i >= len(ns) || i >= len(case_of(cx, d, c).fields) { "" }
+  else if ns[i] == "_" { pattern_fields(cx, d, c, ns, i + 1, first) }
+  else {
+    (if first { "" } else { ", " }) + rs_name(field_of(cx, d, c, i).name) + ": " + rs_name(ns[i]) + pattern_fields(cx, d, c, ns, i + 1, false)
+  }
+}
+
+fn arm_lets(cx: Cx, d: string, c: nat, ns: seq<string>, i: nat) -> string
+  decreases len(ns) - i
+{
+  if i >= len(ns) || i >= len(case_of(cx, d, c).fields) { "" }
+  else if ns[i] == "_" { arm_lets(cx, d, c, ns, i + 1) }
+  else if is_copy(cx, field_of(cx, d, c, i).ty) { "let " + rs_name(ns[i]) + " = *" + rs_name(ns[i]) + "; " + arm_lets(cx, d, c, ns, i + 1) }
+  else if holds_by_value(cx, d, field_of(cx, d, c, i).ty) {
+    "let " + rs_name(ns[i]) + ": &" + rs_type(cx, field_of(cx, d, c, i).ty) + " = &**" + rs_name(ns[i]) + "; " + arm_lets(cx, d, c, ns, i + 1)
+  }
+  else { arm_lets(cx, d, c, ns, i + 1) }
+}
+
+// The names in scope in an arm: each name bound is a reference unless its field is `Copy`.
+fn arm_scope(cx: Cx, sc: Sc, d: string, c: nat, ns: seq<string>, i: nat) -> Sc
+  decreases len(ns) - i
+{
+  if i >= len(ns) || i >= len(case_of(cx, d, c).fields) { sc }
+  else if ns[i] == "_" { arm_scope(cx, sc, d, c, ns, i + 1) }
+  else {
+    arm_scope(cx, with_bound(cx, sc, ns[i], field_of(cx, d, c, i).ty) with { types: put(sc.types, ns[i], field_of(cx, d, c, i).ty) }, d, c, ns, i + 1)
+  }
+}
+
+// --- maps and sets -----------------------------------------------------------------------------
+
+// An operation on a map (a BTreeMap) or a set (a BTreeSet): each gives a new one.
+fn collection(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, op: string) -> string
+  decreases e, 2
+{
+  if op == "MapOf" { "quod_rt::map_of(" + sub_or(cx, sc, n, e, 0, 2, typed.TError) + ")" }
+  else if op == "SetOf" { "quod_rt::set_of(" + sub_or(cx, sc, n, e, 0, 2, typed.TError) + ")" }
+  else if op == "Put" {
+    "quod_rt::put(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 5, put_key(e)) + ", " + sub_or(cx, sc, n, e, 2, 5, put_value(e)) + ")"
+  }
+  else if op == "MapRemove" { "quod_rt::map_remove(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")" }
+  else if op == "SetAdd" { "quod_rt::set_add(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 2, typed.TError) + ")" }
+  else if op == "SetRemove" { "quod_rt::set_remove(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")" }
+  else if op == "Keys" { "quod_rt::keys(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ")" }
+  else if op == "Sorted" { "quod_rt::sorted(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ")" }
+  else if op == "Has" {
+    sub_or(cx, sc, n, e, 0, 1, typed.TError) + (match part_ty(e, 0) { TMap(_, _) => ".contains_key(", _ => ".contains(" }) + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")"
+  }
+  else if op == "Get" {
+    sub_or(cx, sc, n, e, 0, 1, typed.TError) + "[" + sub_or(cx, sc, n, e, 1, 3, typed.TError) + "]"
+    + (match part_ty(e, 0) { TMap(_, v) => if is_copy(cx, v) { "" } else { ".clone()" }, _ => "" })
+  }
+  else if op == "Union" || op == "Inter" || op == "Diff" {
+    "quod_rt::" + (if op == "Union" { "union" } else if op == "Inter" { "inter" } else { "diff" }) + "(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", "
+    + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")"
+  }
+  else if op == "Subset" { sub_or(cx, sc, n, e, 0, 1, typed.TError) + ".is_subset(" + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")" }
+  else { "" }
+}
+
+fn put_key(e: typed.TExpr) -> typed.Ty {
+  match part_ty(e, 0) { TMap(k, _) => k, _ => part_ty(e, 1) }
+}
+
+fn put_value(e: typed.TExpr) -> typed.Ty {
+  match part_ty(e, 0) { TMap(_, v) => v, _ => part_ty(e, 2) }
 }
 
 // --- the runtime -------------------------------------------------------------------------------
