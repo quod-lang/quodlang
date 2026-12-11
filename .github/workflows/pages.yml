@@ -1,11 +1,12 @@
 name: pages
 
 # Publishes site/ to https://quod-lang.github.io/quodlang/
-# (Settings > Pages > Source: GitHub Actions).
+# (Settings > Pages > Source: GitHub Actions), with the playground built into site/playground: the
+# compiler in Quod as WebAssembly, and z3.wasm from the release z3-wasm-4.12.1 (playground/z3/build.sh).
 on:
   push:
     branches: [main]
-    paths: ['site/**', '.github/workflows/pages.yml']
+    paths: ['site/**', 'playground/**', 'selfhost/**', 'stdlib/**', 'src/Quod/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -25,6 +26,17 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Build the playground
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dotnet build src/Quod -c Release
+          rustup target add wasm32-unknown-unknown
+          gh release download z3-wasm-4.12.1 --pattern 'z3.*' --dir z3wasm
+          bash playground/build.sh z3wasm site/playground
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
