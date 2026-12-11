@@ -1,0 +1,65 @@
+diff -ru lp.orig/column_info.h z3-z3-4.12.1/src/math/lp/column_info.h
+--- lp.orig/column_info.h	2026-12-11 10:03:08.281901900 +0100
++++ z3-z3-4.12.1/src/math/lp/column_info.h	2026-12-11 10:03:08.427161300 +0100
+@@ -47,7 +47,7 @@
+             m_lower_bound_is_strict == c.m_lower_bound_is_strict &&
+             m_upper_bound_is_set == c.m_upper_bound_is_set&&
+             m_upper_bound_is_strict == c.m_upper_bound_is_strict&&
+-            (!m_lower_bound_is_set || m_lower_bound == c.m_low_bound) &&
++            (!m_lower_bound_is_set || m_lower_bound == c.m_lower_bound) &&
+             (!m_upper_bound_is_set || m_upper_bound == c.m_upper_bound) &&
+             m_cost == c.m_cost &&
+             m_is_fixed == c.m_is_fixed &&
+diff -ru lp.orig/static_matrix.h z3-z3-4.12.1/src/math/lp/static_matrix.h
+--- lp.orig/static_matrix.h	2026-12-11 10:03:08.363954500 +0100
++++ z3-z3-4.12.1/src/math/lp/static_matrix.h	2026-12-11 10:03:08.461887400 +0100
+@@ -80,7 +80,7 @@
+         ref(static_matrix & m, unsigned row, unsigned col):m_matrix(m), m_row(row), m_col(col) {}
+         ref & operator=(T const & v) { m_matrix.set( m_row, m_col, v); return *this; }
+ 
+-        ref operator=(ref & v) { m_matrix.set(m_row, m_col, v.m_matrix.get(v.m_row, v.m_col)); return *this; }
++        ref operator=(ref & v) { m_matrix.set(m_row, m_col, v.m_matrix.get_elem(v.m_row, v.m_col)); return *this; }
+ 
+         operator T () const { return m_matrix.get_elem(m_row, m_col); }
+     };
+diff -ru lp.orig/static_matrix_def.h z3-z3-4.12.1/src/math/lp/static_matrix_def.h
+--- lp.orig/static_matrix_def.h	2026-12-11 10:03:08.353292400 +0100
++++ z3-z3-4.12.1/src/math/lp/static_matrix_def.h	2026-12-11 10:03:08.496583600 +0100
+@@ -92,7 +92,7 @@
+     init_row_columns(m, m);
+     for (; m-- > 0; ) 
+         for (auto & col : A.m_columns[m]) 
+-            set(col.var(), m, A.get_value_of_column_cell(col));
++            set(col.var(), m, A.get_val(col));
+ }
+ 
+ template <typename T, typename X> void static_matrix<T, X>::clear() {
+diff -ru lp.orig/tail_matrix.h z3-z3-4.12.1/src/math/lp/tail_matrix.h
+--- lp.orig/tail_matrix.h	2026-12-11 10:03:08.309247200 +0100
++++ z3-z3-4.12.1/src/math/lp/tail_matrix.h	2026-12-11 10:03:08.529449200 +0100
+@@ -39,12 +39,5 @@
+     virtual void apply_from_right(indexed_vector<T> & w) = 0;
+     virtual ~tail_matrix() = default;
+     virtual bool is_dense() const = 0;
+-    struct ref_row {
+-        const tail_matrix & m_A;
+-        unsigned m_row;
+-        ref_row(const tail_matrix& m, unsigned row): m_A(m), m_row(row) {}
+-        T operator[](unsigned j) const { return m_A.get_elem(m_row, j);}
+-    };
+-    ref_row operator[](unsigned i) const { return ref_row(*this, i);}
+ };
+ }
+--- z3-z3-4.12.1/src/util/scoped_timer.cpp.orig	2026-12-11 10:09:27.417951900 +0100
++++ z3-z3-4.12.1/src/util/scoped_timer.cpp	2026-12-11 10:09:27.550676600 +0100
+@@ -78,6 +78,10 @@
+ scoped_timer::scoped_timer(unsigned ms, event_handler * eh) {
+     if (ms == 0 || ms == UINT_MAX)
+         return;
++#ifdef __EMSCRIPTEN__
++    // no threads in this build: no timer, the resource limit (rlimit) bounds the work
++    return;
++#endif
+ 
+     workers.lock();
+     if (available_workers.empty()) {

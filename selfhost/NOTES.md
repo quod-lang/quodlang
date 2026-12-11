@@ -641,3 +641,19 @@ times: 2,048 terms take 6.8 s).
 What a playground still lacks is the proof: `selfquod.py` drives z3 as a process (the frames, a
 second solver for isolated obligations, the counterexamples asked back). In a browser z3 is a
 WebAssembly module of its own, and the driving written in Python has to move into the page.
+
+**z3 in WebAssembly (11 December 2026).** Built by us from the sources of z3 4.12.1, the version
+Quod drives natively, single-threaded, with Emscripten (`playground/z3`: the build script, the
+patch, a wrapper of 40 lines). `z3_eval(text)` takes SMT-LIB commands and returns z3's answers,
+as `z3 -in` does; one context between calls. 14.6 MB, 4.6 MB compressed; it loads in 80 ms. Two
+things to change in the sources: four latent errors in templates never instantiated, which a
+recent clang refuses (later versions of z3 fixed them), and the timer of a query, which starts a
+thread: without threads there is no timer, and the resource limit Quod sets on each query
+(`rlimit`, deterministic) is the only bound. The test: the commands Quod sent to z3 for five
+programs (six sessions, 403 answers), replayed in the browser and by the native z3. Every
+verdict is the same; the only difference is the values of one model (a witness that a contract
+lets two results through: both models are valid). Speed: the longest session (168 obligations)
+takes 10.0 s in the browser, 8.5 s natively.
+
+Next: the driving of z3 that `selfquod.py` does (the frames, the second solver, the
+counterexamples), moved into the host in Rust, which calls z3 through the page; then the page.
