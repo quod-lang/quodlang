@@ -11,6 +11,7 @@ import concrete
 import style
 import csharp
 import rust
+import runtimes
 
 fn version() -> string
   ensures result == "1.1.0"

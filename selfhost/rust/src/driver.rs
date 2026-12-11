@@ -640,16 +640,51 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
     let imports_of = |m: &str| -> Vec<String> {
         mods.get(&chars(m)).map(|s| s.program.imports.iter().map(|i| text(&i.name)).collect()).unwrap_or_default()
     };
-    let entry = |dir: &str, m: &str| -> String {
-        // the module and every module it imports, by name and text
-        let mut closure: Set<String> = Set::new();
-        let mut todo = vec![m.to_string()];
-        while let Some(x) = todo.pop() {
-            if texts.by_mod.contains_key(&x) && closure.insert(x.clone()) { todo.extend(imports_of(&x)); }
+    // the key of a module, as Modules.load makes it: its name, its file as the F# quod names it (beside the
+    // program, or stdlib/), its text as written, and the keys of the modules it imports; so that the native
+    // quod and the F# one share a cache
+    let root_dir = {
+        let p = &src.root_path;
+        let d = match p.rfind(|c| c == '/' || c == '\\') { Some(k) => p[..k].to_string(), None => String::new() };
+        if cfg!(windows) { d.replace('/', "\\") } else { d }
+    };
+    let sep = if cfg!(windows) { "\\" } else { "/" };
+    let mut keys: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    fn key_of(m: &str, keys: &mut std::collections::BTreeMap<String, String>, stack: &mut Vec<String>,
+              info: &dyn Fn(&str) -> Option<(String, String, Vec<String>)>) -> Option<String> {
+        if let Some(k) = keys.get(m) { return Some(k.clone()); }
+        if stack.iter().any(|x| x == m) { return None; }
+        let (target, raw, imports) = info(m)?;
+        stack.push(m.to_string());
+        let mut below: Vec<String> = imports;
+        below.sort(); below.dedup();
+        let below: Vec<String> = below.iter().map(|i| format!("{}={}", i, key_of(i, keys, stack, info).unwrap_or("?".to_string()))).collect();
+        stack.pop();
+        let whole = [vec![m.to_string(), target, raw], below].concat().join("\u{0}");
+        let k = sha256_hex(whole.as_bytes());
+        keys.insert(m.to_string(), k.clone());
+        Some(k)
+    }
+    let info = |m: &str| -> Option<(String, String, Vec<String>)> {
+        let s = mods.get(&chars(m))?;
+        let wanted = format!("{}.quod", m);
+        let (target, raw) = if s.local {
+            let path = texts.by_mod.get(m)?.0.clone();
+            // File.ReadAllText: as written, without a byte order mark
+            let raw = std::fs::read_to_string(&path).map(|t| t.trim_start_matches('\u{feff}').to_string()).unwrap_or_else(|_| text(&texts.by_mod.get(m).unwrap().1));
+            (if root_dir.is_empty() { wanted } else if root_dir.ends_with(sep) { format!("{}{}", root_dir, wanted) } else { format!("{}{}{}", root_dir, sep, wanted) }, raw)
+        } else { (format!("stdlib/{}", wanted), text(&texts.by_mod.get(m)?.1)) };
+        Some((target, raw, imports_of(m)))
+    };
+    let mut entry_of: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for (m, _) in &by_module {
+        if let Some(k) = key_of(m, &mut keys, &mut Vec::new(), &info) {
+            let whole = format!("{}\u{0}{}\u{0}{}", settings.version, if require_contracts { "True" } else { "False" }, k);
+            entry_of.insert(m.clone(), sha256_hex(whole.as_bytes())[..32].to_string());
         }
-        let mut whole = format!("{}\u{0}{}", settings.version, if require_contracts { "True" } else { "False" });
-        for x in closure.iter() { whole += &format!("\u{0}{}\n{}", x, text(&texts.by_mod.get(x).unwrap().1)); }
-        format!("{}/{}.{}.proved", dir, m, &sha256_hex(whole.as_bytes())[..32])
+    }
+    let entry = |dir: &str, m: &str| -> String {
+        format!("{}/{}.{}.proved", dir, m, entry_of.get(m).cloned().unwrap_or_default())
     };
     let mut from_cache: Vec<(String, i64)> = Vec::new();
     if let (Some(dir), None) = (&settings.cache, &settings.only) {

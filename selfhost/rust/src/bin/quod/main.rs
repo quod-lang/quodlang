@@ -8,7 +8,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use quodself::driver::{self, chars, text, Diagnostic, Report, Sources, Z3};
-use quodself::{codegen, csharp, option, rust};
+use quodself::{codegen, csharp, option, runtimes, rust};
 
 mod stdlib { include!(concat!(env!("OUT_DIR"), "/stdlib.rs")); }
 mod reference;
@@ -404,10 +404,6 @@ fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
 /// Pipeline.generate, for a program that may be built. Error: why it cannot be generated.
 fn generated(prog: &quodself::typed::TProgram, path: &str, target: &str, big: bool, cs: &csharp::Options) -> Result<Vec<(String, String, String)>, String> {
     let imported: Vec<String> = codegen::imported_modules(prog).iter().map(|m| text(m)).collect();
-    let caps: Vec<&str> = imported.iter().map(|m| m.as_str()).filter(|m| CAPABILITIES.contains(m)).collect();
-    if !caps.is_empty() {
-        return Err(format!("not built: the runtime of {} is not written in Quod; build it with the F# quod", caps.join(", ")));
-    }
     let base = std::path::Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
     let name = base.strip_suffix(".quod").unwrap_or(&base).to_string();
     let version = chars(VERSION);
@@ -416,7 +412,9 @@ fn generated(prog: &quodself::typed::TProgram, path: &str, target: &str, big: bo
         let mut mods = vec![(String::new(), base.clone())];
         mods.extend(imported.iter().map(|m| (m.clone(), format!("{}.quod", m))));
         for (m, source) in mods {
-            let code = codegen::module_code(prog, &chars(&m), &chars(&source), &version, &chars("proved"));
+            // a capability is not generated from its Quod text: in the code it is the host's
+            let code = if CAPABILITIES.contains(&m.as_str()) { runtimes::python(&chars(&m)) }
+                else { codegen::module_code(prog, &chars(&m), &chars(&source), &version, &chars("proved")) };
             files.push((format!("{}.py", if m.is_empty() { &name } else { &m }), m.clone(), text(&code)));
         }
     } else {
@@ -425,7 +423,11 @@ fn generated(prog: &quodself::typed::TProgram, path: &str, target: &str, big: bo
         let mut mods = vec![(String::new(), path.to_string())];
         mods.extend(imported.iter().map(|m| (m.clone(), format!("{}.quod", m))));
         for (m, source) in mods {
-            let built = if target == "csharp" { csharp::module_csharp(prog, &chars(path), &chars(&m), &chars(&source), cs, &version) }
+            let built = if CAPABILITIES.contains(&m.as_str()) {
+                option::Result__string__string::Ok { f0: if target == "csharp" { csharp::modernize(&cs.lang, &runtimes::csharp(&chars(&m), &cs.namespace)) }
+                    else { runtimes::rust(&chars(&m), &rust::rs_name(&chars(&name)), &version, big) } }
+            }
+            else if target == "csharp" { csharp::module_csharp(prog, &chars(path), &chars(&m), &chars(&source), cs, &version) }
                 else { rust::module_rust(prog, &chars(path), &chars(&m), &chars(&source), big, &version) };
             match built {
                 option::Result__string__string::Err { f0 } => return Err(text(&f0)),
@@ -460,6 +462,10 @@ fn build(r: &Report, path: &str, out: Option<String>, output_file: Option<String
     }
     if skip_proofs { println!("built {} WITHOUT PROOFS (--skip-proofs): nothing was proved this time", written); }
     else { println!("built {} ({})", written, summary); }
+    // the one runtime that is not std: an HTTP client over TLS
+    if target == "rust" && files.iter().any(|(_, m, _)| m == "net") {
+        println!("note: net.rs needs, in the Cargo.toml of the crate: ureq = \"2\" (https through rustls)");
+    }
     0
 }
 

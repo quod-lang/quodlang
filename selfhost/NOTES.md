@@ -771,10 +771,12 @@ What is left before the native `quod` can replace the F# one, as found on 11 Dec
   once, clock.ticks, clock.unix, rand.below, net.get, net.post with --allow-host and --header) need
   a way out of the pure evaluator: a module whose Quod bodies are the models and that the Rust
   host replaces by the real effects. Then the `.verified` cache of `quod run`.
-- `quod build` of a program that uses a capability: the runtimes of console, files, clock, rand
-  and net are texts of Capabilities.fs (Python, C#) and CodegenRust.capabilityModule, not in Quod
-  yet; and `--runtime-checks` (style.dependents and the generators' checks are there, the host
-  does not use them).
+- `quod build` of a program that uses a capability: done. The runtimes are texts of
+  selfhost/runtimes.quod (taken from what the F# quod writes: Python, C# 7.3 made modern by
+  csharp.modernize, Rust with marks for 64-bit or big integers); 36 builds (5 programs, 6 targets
+  and options) give the same files and lines as the F# quod. Left: `--runtime-checks`.
+- The proof cache has the F# key now (the module's name, its file as the F# names it, its text as
+  written, the keys of its imports): the native quod and the F# one read each other's entries.
 - `quod mcp`: done (src/bin/quod/mcp.rs). On a session of 33 messages (the protocol, every tool,
   errors of the caller) the responses are those of the F# `quod`, byte for byte, but two: quod_build
   of a program that uses a capability is refused (the runtimes above), and quod_build to Rust gets
