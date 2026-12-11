@@ -391,59 +391,87 @@ fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
         }
         return if ok { 0 } else { 1 };
     }
-    if !ok {
-        eprintln!("not built: {}. Fix the proofs, or build with quod build --runtime-checks", driver::summary(&r));
-        return 1;
-    }
-    build(&r, &path, o.out_dir.clone(), o.output_file.clone(), skip_proofs, &target, big, csharp::Options {
+    let unproved = match unproved_of(&r, o.runtime_checks) { Ok(u) => u, Err(why) => { eprintln!("{}", why); return 1; } };
+    let _ = ok;
+    build(&r, &path, o.out_dir.clone(), o.output_file.clone(), skip_proofs, &target, big, &unproved, csharp::Options {
         namespace: chars(&o.namespace.clone().unwrap_or("Quod.Generated".to_string())),
         all_requires: o.all_requires, lang, big })
 }
 
+/// Pipeline.generate's refusals of a checked program; else the functions whose contracts are checked at run
+/// time (--runtime-checks): those not proved, and those that rely on them
+fn unproved_of(r: &Report, runtime_checks: bool) -> Result<Vec<String>, String> {
+    let errs: Vec<&Diagnostic> = r.diags.iter().filter(|d| d.severity == "error").collect();
+    let failed: quodself::quod::quod_rt::Set<quodself::quod::quod_rt::Seq<char>> =
+        errs.iter().filter(|d| d.kind == "proof" && !d.fn_name.is_empty()).map(|d| chars(&d.fn_name)).collect();
+    let unproved: Vec<String> = if failed.is_empty() { Vec::new() }
+        else { quodself::style::dependents(&r.program.as_ref().unwrap().fns, &failed).iter().map(|f| text(f)).collect() };
+    if errs.iter().any(|d| d.kind == "contract") { return Err("not built: --require-contracts refuses a contract, as said above".to_string()); }
+    if errs.iter().any(|d| d.kind == "completeness") {
+        return Err("not built: an underspecified contract cannot be compiled (fix it, or declare the freedom with 'loose')".to_string());
+    }
+    if !unproved.is_empty() && !runtime_checks {
+        return Err(format!("not built: {}. Fix the proofs, or build with --runtime-checks", driver::summary(r)));
+    }
+    let mut unproved = unproved;
+    unproved.sort();
+    Ok(unproved)
+}
+
 /// The code of a program and of each module it imports, as (file, module, code), the program's first (module ""):
-/// Pipeline.generate, for a program that may be built. Error: why it cannot be generated.
-fn generated(prog: &quodself::typed::TProgram, path: &str, target: &str, big: bool, cs: &csharp::Options) -> Result<Vec<(String, String, String)>, String> {
+/// Pipeline.generate, for a program that may be built, the contracts of `unproved` checked as it runs. Error: why
+/// it cannot be generated.
+fn generated(prog: &quodself::typed::TProgram, path: &str, target: &str, big: bool, cs: &csharp::Options, unproved: &[String]) -> Result<Vec<(String, String, String)>, String> {
     let imported: Vec<String> = codegen::imported_modules(prog).iter().map(|m| text(m)).collect();
     let base = std::path::Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
     let name = base.strip_suffix(".quod").unwrap_or(&base).to_string();
     let version = chars(VERSION);
+    let why = if target == "csharp" { csharp::collision(&chars(path), prog) } else { rust::collision(&chars(path), prog) };
+    if !why.is_empty() { return Err(text(&why)); }
+    let data = codegen::data_map(&prog.types, &quodself::quod::quod_rt::Int::from(0), &quodself::quod::quod_rt::Map::new());
     let mut files: Vec<(String, String, String)> = Vec::new();
-    if target == "python" {
-        let mut mods = vec![(String::new(), base.clone())];
-        mods.extend(imported.iter().map(|m| (m.clone(), format!("{}.quod", m))));
-        for (m, source) in mods {
-            // a capability is not generated from its Quod text: in the code it is the host's
-            let code = if CAPABILITIES.contains(&m.as_str()) { runtimes::python(&chars(&m)) }
-                else { codegen::module_code(prog, &chars(&m), &chars(&source), &version, &chars("proved")) };
-            files.push((format!("{}.py", if m.is_empty() { &name } else { &m }), m.clone(), text(&code)));
-        }
-    } else {
-        let why = if target == "csharp" { csharp::collision(&chars(path), prog) } else { rust::collision(&chars(path), prog) };
-        if !why.is_empty() { return Err(text(&why)); }
-        let mut mods = vec![(String::new(), path.to_string())];
-        mods.extend(imported.iter().map(|m| (m.clone(), format!("{}.quod", m))));
-        for (m, source) in mods {
-            let built = if CAPABILITIES.contains(&m.as_str()) {
-                option::Result__string__string::Ok { f0: if target == "csharp" { csharp::modernize(&cs.lang, &runtimes::csharp(&chars(&m), &cs.namespace)) }
-                    else { runtimes::rust(&chars(&m), &rust::rs_name(&chars(&name)), &version, big) } }
-            }
-            else if target == "csharp" { csharp::module_csharp(prog, &chars(path), &chars(&m), &chars(&source), cs, &version) }
-                else { rust::module_rust(prog, &chars(path), &chars(&m), &chars(&source), big, &version) };
-            match built {
-                option::Result__string__string::Err { f0 } => return Err(text(&f0)),
-                option::Result__string__string::Ok { f0 } => {
-                    let file = if target == "csharp" { csharp::output_file(&chars(&source)) } else { rust::output_file(&chars(&source)) };
-                    files.push((text(&file), m.clone(), text(&f0)));
-                }
+    let mut mods = vec![(String::new(), if target == "python" { base.clone() } else { path.to_string() })];
+    mods.extend(imported.iter().map(|m| (m.clone(), format!("{}.quod", m))));
+    for (m, source) in mods {
+        // the functions of this module checked at run time, by the names its file writes
+        let short: quodself::quod::quod_rt::Set<quodself::quod::quod_rt::Seq<char>> = unproved.iter().filter_map(|f| match f.split_once('.') {
+            Some((x, rest)) if x == m => Some(chars(rest)),
+            None if m.is_empty() => Some(chars(f)),
+            _ => None,
+        }).collect();
+        // a private helper that only contracts call is not in the code (unless contracts are checked as it runs)
+        let view = codegen::module_view(prog, &chars(&m));
+        let view = if unproved.is_empty() { codegen::without_contract_only_helpers(&view) } else { view };
+        // a capability is not generated from its Quod text: in the code it is the host's
+        let built = if CAPABILITIES.contains(&m.as_str()) {
+            option::Result__string__string::Ok { f0: match target {
+                "python" => runtimes::python(&chars(&m)),
+                "csharp" => csharp::modernize(&cs.lang, &runtimes::csharp(&chars(&m), &cs.namespace)),
+                _ => runtimes::rust(&chars(&m), &rust::rs_name(&chars(&name)), &version, big),
+            } }
+        } else { match target {
+            "python" => option::Result__string__string::Ok { f0: codegen::generate(&data, &version, &chars(&source), &view, &short, cs.all_requires) },
+            "csharp" => csharp::generate_in(&chars(&source), &view, prog, &short, cs, &csharp::root_names(&chars(path), prog), &version),
+            _ => rust::generate_in(&chars(&source), &view, prog, &short, &chars(&m), &rust::stem(&chars(path)), big, &version),
+        } };
+        match built {
+            option::Result__string__string::Err { f0 } => return Err(text(&f0)),
+            option::Result__string__string::Ok { f0 } => {
+                let file = match target {
+                    "python" => format!("{}.py", if m.is_empty() { &name } else { &m }),
+                    "csharp" => text(&csharp::output_file(&chars(&source))),
+                    _ => text(&rust::output_file(&chars(&source))),
+                };
+                files.push((file, m.clone(), text(&f0)));
             }
         }
     }
     Ok(files)
 }
 
-fn build(r: &Report, path: &str, out: Option<String>, output_file: Option<String>, skip_proofs: bool, target: &str, big: bool, cs: csharp::Options) -> i32 {
+fn build(r: &Report, path: &str, out: Option<String>, output_file: Option<String>, skip_proofs: bool, target: &str, big: bool, unproved: &[String], cs: csharp::Options) -> i32 {
     let prog = r.program.as_ref().unwrap();
-    let files = match generated(prog, path, target, big, &cs) { Ok(f) => f, Err(why) => { eprintln!("{}", why); return 1; } };
+    let files = match generated(prog, path, target, big, &cs, unproved) { Ok(f) => f, Err(why) => { eprintln!("{}", why); return 1; } };
     let out_dir = out.unwrap_or_else(|| {
         let abs = std::path::absolute(path).unwrap();
         abs.parent().unwrap().display().to_string()
@@ -466,6 +494,7 @@ fn build(r: &Report, path: &str, out: Option<String>, output_file: Option<String
     if target == "rust" && files.iter().any(|(_, m, _)| m == "net") {
         println!("note: net.rs needs, in the Cargo.toml of the crate: ureq = \"2\" (https through rustls)");
     }
+    if !unproved.is_empty() { eprintln!("warning: not fully proved, contracts checked at run time in: {}", unproved.join(", ")); }
     0
 }
 

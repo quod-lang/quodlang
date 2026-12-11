@@ -171,23 +171,11 @@ fn build(server: &Server, call: &Call, args: &Json) -> Tool {
     };
     let r = verify(server, call, args, &file, &src, None, false)?;
     if !r.loaded { return not_built(&format!("not built: {} syntax or type error(s)", r.diags.len()), &r.diags); }
-    let errs = errors(&r);
-    // Pipeline.generate
-    if errs.iter().any(|d| d.kind == "contract") {
-        return not_built("not built: --require-contracts refuses a contract, as said above", &r.diags);
-    }
-    if errs.iter().any(|d| d.kind == "completeness") {
-        return not_built("not built: an underspecified contract cannot be compiled (fix it, or declare the freedom with 'loose')", &r.diags);
-    }
-    if errs.iter().any(|d| d.kind == "proof" && !d.fn_name.is_empty()) {
-        if bool_arg(args, "runtime_checks") {
-            return not_built("not built: runtime_checks is not available in the native quod yet", &r.diags);
-        }
-        return not_built(&format!("not built: {}. Fix the proofs, or build with --runtime-checks", driver::summary(&r)), &r.diags);
-    }
+    let unproved = match super::unproved_of(&r, bool_arg(args, "runtime_checks")) { Ok(u) => u, Err(why) => return not_built(&why, &r.diags) };
     let prog = r.program.as_ref().unwrap();
-    let files = match super::generated(prog, &file, &target, big, &cs) { Ok(f) => f, Err(why) => return not_built(&why, &r.diags) };
-    let line = stamped(&format!("built ({})", driver::summary(&r)));
+    let files = match super::generated(prog, &file, &target, big, &cs, &unproved) { Ok(f) => f, Err(why) => return not_built(&why, &r.diags) };
+    let line = stamped(&format!("built ({}){}", driver::summary(&r),
+        if unproved.is_empty() { String::new() } else { format!("; not fully proved, contracts checked at run time in: {}", unproved.join(", ")) }));
     let code = files[0].2.clone();
     let mut parts = vec![line.clone(), code.clone()];
     parts.extend(files.iter().skip(1).map(|(_, m, t)| format!("--- module {} ---\n\n{}", m, t)));
@@ -196,7 +184,7 @@ fn build(server: &Server, call: &Call, args: &Json) -> Tool {
         structured: obj(vec![("built", Json::Bool(true)), ("summary", s(&line)), ("language", s(&target)), ("code", s(&code)),
             ("modules", modules_json(&modules)),
             ("imported", Json::Obj(files.iter().skip(1).map(|(_, m, t)| (m.clone(), s(t))).collect())),
-            ("runtime_checked", Json::Arr(vec![])), ("diagnostics", diagnostics(&r.diags))]),
+            ("runtime_checked", Json::Arr(unproved.iter().map(|f| s(f)).collect())), ("diagnostics", diagnostics(&r.diags))]),
         is_error: false })
 }
 

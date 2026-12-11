@@ -774,7 +774,11 @@ What is left before the native `quod` can replace the F# one, as found on 11 Dec
 - `quod build` of a program that uses a capability: done. The runtimes are texts of
   selfhost/runtimes.quod (taken from what the F# quod writes: Python, C# 7.3 made modern by
   csharp.modernize, Rust with marks for 64-bit or big integers); 36 builds (5 programs, 6 targets
-  and options) give the same files and lines as the F# quod. Left: `--runtime-checks`.
+  and options) give the same files and lines as the F# quod. `--runtime-checks` (and
+  `runtime_checks` of quod_build) too, with the refusals of Pipeline.generate: 21 builds (refused,
+  checked at run time, a local module not proved, --check-requires all) identical to the F# quod;
+  before, the native build took an underspecified contract for a failed proof, and ignored
+  --check-requires all in Python.
 - The proof cache has the F# key now (the module's name, its file as the F# names it, its text as
   written, the keys of its imports): the native quod and the F# one read each other's entries.
 - `quod mcp`: done (src/bin/quod/mcp.rs). On a session of 33 messages (the protocol, every tool,
