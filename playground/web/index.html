@@ -12,6 +12,7 @@
   .bar { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; margin: 1rem 0 .6rem; }
   .bar button, .bar select { font: inherit; font-size: .95rem; border: 1px solid var(--accent); border-radius: 6px; padding: .3rem .9rem; background: var(--bg); color: var(--fg); }
   .bar button.primary { background: var(--accent); color: var(--bg); cursor: pointer; }
+  .bar button:not(.primary) { cursor: pointer; }
   .bar button:disabled { opacity: .5; cursor: default; }
   .bar .status { color: var(--muted); font-size: .95rem; }
   .panes { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1rem; }
@@ -42,14 +43,16 @@ Everything runs in your browser: the compiler, written in Quod, and the Z3 solve
 
 <div class="bar">
   <button id="check" class="primary" disabled>Check</button>
-  <label>Example <select id="example">
+  <button id="share">Share link</button>
+  <label>Example <select id="example" autocomplete="off">
+    <option value="">your program</option>
     <option value="binary_search.quod">binary search</option>
     <option value="prefix_sums.quod">prefix sums</option>
     <option value="trees.quod">trees</option>
     <option value="clamp_weak.quod">a contract that says too little</option>
     <option value="max_index_bug.quod">a bug</option>
   </select></label>
-  <span class="status" id="status">Loading the compiler and Z3 (about 5 MB)…</span>
+  <span class="status" id="status">Loading the compiler and Z3…</span>
 </div>
 
 <div class="panes">
@@ -58,7 +61,7 @@ Everything runs in your browser: the compiler, written in Quod, and the Z3 solve
 </div>
 
 <p class="note">Ctrl+Enter checks. Each proof obligation gets 10 seconds; the command line (<code>quod check</code>) is faster
-and runs the program's tests too. The program stays in this browser (it is kept for your next visit); the
+and runs the program's tests too. The program stays in this browser (it is kept for your next visit; Share link puts it in the link itself); the
 standard library (<code>option</code>, <code>strings</code>, <code>maps</code>…) can be imported, other files cannot.</p>
 </main>
 <footer>
@@ -71,14 +74,63 @@ const src = $("src"), report = $("report"), status = $("status"), button = $("ch
 const worker = new Worker("worker.js");
 let busy = false, timer = 0;
 
+// The program shown: an example as it is, or "your program" once edited, from a shared link, or kept
+// from the last visit (with the example it came from). The menu always says which.
+const menu = $("example");
+let loaded = "";
 async function example(name) {
-  src.value = await (await fetch("examples/" + name)).text();
-  report.textContent = "";
+  loaded = await (await fetch("examples/" + name)).text();
+  return loaded;
 }
-const kept = localStorage.getItem("quod-playground");
-if (kept) src.value = kept; else example($("example").value);
-src.addEventListener("input", () => localStorage.setItem("quod-playground", src.value));
-$("example").addEventListener("change", e => example(e.target.value).then(() => localStorage.setItem("quod-playground", src.value)));
+function keep() {
+  localStorage.setItem("quod-playground", src.value);
+  localStorage.setItem("quod-playground-example", menu.value);
+}
+function edited() {
+  if (src.value !== loaded) menu.value = "";
+  keep();
+}
+async function start() {
+  const shared = location.hash.startsWith("#code=") ? await unpack(location.hash.slice(6)).catch(() => null) : null;
+  const kept = localStorage.getItem("quod-playground");
+  const from = localStorage.getItem("quod-playground-example") || "";
+  if (shared !== null) { src.value = shared; menu.value = ""; keep(); return; }
+  if (kept !== null && from === "") { src.value = kept; menu.value = ""; return; }
+  const name = from || menu.options[1].value;
+  src.value = await example(name);
+  menu.value = name;
+  if (kept !== null && kept !== loaded) { src.value = kept; menu.value = ""; }
+}
+start();
+src.addEventListener("input", edited);
+menu.addEventListener("change", async () => {
+  if (menu.value === "") return;
+  src.value = await example(menu.value);
+  report.textContent = "";
+  history.replaceState(null, "", location.pathname);
+  keep();
+});
+
+// A link that holds the program: compressed, in the part of the URL the browser does not send.
+async function pack(text) {
+  const z = new Blob([text]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+  const bytes = new Uint8Array(await new Response(z).arrayBuffer());
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+async function unpack(code) {
+  const bin = atob(code.replaceAll("-", "+").replaceAll("_", "/"));
+  const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+  const z = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return await new Response(z).text();
+}
+$("share").addEventListener("click", async () => {
+  const url = location.origin + location.pathname + "#code=" + await pack(src.value);
+  history.replaceState(null, "", url);
+  try { await navigator.clipboard.writeText(url); status.textContent = "Link copied."; }
+  catch { status.textContent = "The link is in the address bar."; }
+});
 
 // Tab indents; Ctrl+Enter checks.
 src.addEventListener("keydown", e => {
@@ -86,7 +138,7 @@ src.addEventListener("keydown", e => {
     e.preventDefault();
     const a = src.selectionStart;
     src.setRangeText("  ", a, src.selectionEnd, "end");
-    src.dispatchEvent(new Event("input"));
+    edited();
   } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); check(); }
 });
 

@@ -8,3 +8,6 @@ crate-type = ["cdylib", "rlib"]
 
 [profile.release]
 opt-level = 3
+strip = true
+lto = true
+codegen-units = 1
