@@ -10,3 +10,5 @@ then a `lib.rs` declaring each module (`pub mod driver; pub mod host;` and those
 `cargo build --release --bin verify`, or `--lib --target wasm32-unknown-unknown` for the page
 (`cargo-config.toml` goes to `.cargo/config.toml`: a stack of 64 MB in the module's memory).
 `../web/check.html` loads `quodself.wasm` and z3 (`../z3`).
+
+`../build.sh` does all of this and gathers the playground in `../dist`.

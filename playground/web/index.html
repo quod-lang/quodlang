@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quod playground: prove a program in your browser</title>
+<meta name="description" content="Write a Quod program and check it in your browser: the compiler, written in Quod, and the Z3 solver run as WebAssembly, with nothing to install and nothing sent to a server.">
+<link rel="canonical" href="https://quod-lang.github.io/quodlang/playground/">
+<link rel="stylesheet" href="../style.css">
+<style>
+  main.wide { max-width: 76rem; }
+  .bar { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; margin: 1rem 0 .6rem; }
+  .bar button, .bar select { font: inherit; font-size: .95rem; border: 1px solid var(--accent); border-radius: 6px; padding: .3rem .9rem; background: var(--bg); color: var(--fg); }
+  .bar button.primary { background: var(--accent); color: var(--bg); cursor: pointer; }
+  .bar button:disabled { opacity: .5; cursor: default; }
+  .bar .status { color: var(--muted); font-size: .95rem; }
+  .panes { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1rem; }
+  @media (max-width: 900px) { .panes { grid-template-columns: minmax(0, 1fr); } }
+  textarea#src { width: 100%; height: 34rem; resize: vertical; font-family: Consolas, "SFMono-Regular", Menlo, monospace; font-size: .86rem; line-height: 1.45;
+    background: var(--code-bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: .8rem 1rem; tab-size: 2; white-space: pre; }
+  #report { margin: 0; min-height: 34rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #report .line { display: block; margin-bottom: .35rem; }
+  #report .warn { color: var(--muted); }
+  #report a { cursor: pointer; }
+  .note { color: var(--muted); font-size: .95rem; }
+</style>
+</head>
+<body>
+<header>
+  <a class="name" href="../">Quod (quodlang)</a>
+  <nav>
+    <a href="../#install">Install</a>
+    <a href="../compare.html">How it differs</a>
+    <a href="https://github.com/quod-lang/quodlang/blob/main/spec/quod-0.1.md">Reference</a>
+    <a href="https://github.com/quod-lang/quodlang">GitHub</a>
+  </nav>
+</header>
+<main class="wide">
+<h1>Playground</h1>
+<p class="lead">Write a function and its contract; the checker proves it or shows the input that breaks it.
+Everything runs in your browser: the compiler, written in Quod, and the Z3 solver, as WebAssembly.</p>
+
+<div class="bar">
+  <button id="check" class="primary" disabled>Check</button>
+  <label>Example <select id="example">
+    <option value="binary_search.quod">binary search</option>
+    <option value="prefix_sums.quod">prefix sums</option>
+    <option value="trees.quod">trees</option>
+    <option value="clamp_weak.quod">a contract that says too little</option>
+    <option value="max_index_bug.quod">a bug</option>
+  </select></label>
+  <span class="status" id="status">Loading the compiler and Z3 (about 5 MB)…</span>
+</div>
+
+<div class="panes">
+  <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Quod program"></textarea>
+  <pre id="report" aria-live="polite"></pre>
+</div>
+
+<p class="note">Ctrl+Enter checks. Each proof obligation gets 10 seconds; the command line (<code>quod check</code>) is faster
+and runs the program's tests too. The program stays in this browser (it is kept for your next visit); the
+standard library (<code>option</code>, <code>strings</code>, <code>maps</code>…) can be imported, other files cannot.</p>
+</main>
+<footer>
+  Quod is free: compiler under Apache 2.0, specification under CC BY 4.0.
+  <a href="https://github.com/quod-lang/quodlang">github.com/quod-lang/quodlang</a>
+</footer>
+<script>
+const $ = id => document.getElementById(id);
+const src = $("src"), report = $("report"), status = $("status"), button = $("check");
+const worker = new Worker("worker.js");
+let busy = false, timer = 0;
+
+async function example(name) {
+  src.value = await (await fetch("examples/" + name)).text();
+  report.textContent = "";
+}
+const kept = localStorage.getItem("quod-playground");
+if (kept) src.value = kept; else example($("example").value);
+src.addEventListener("input", () => localStorage.setItem("quod-playground", src.value));
+$("example").addEventListener("change", e => example(e.target.value).then(() => localStorage.setItem("quod-playground", src.value)));
+
+// Tab indents; Ctrl+Enter checks.
+src.addEventListener("keydown", e => {
+  if (e.key === "Tab" && !e.shiftKey) {
+    e.preventDefault();
+    const a = src.selectionStart;
+    src.setRangeText("  ", a, src.selectionEnd, "end");
+    src.dispatchEvent(new Event("input"));
+  } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); check(); }
+});
+
+// The first message loads everything: an empty program answers once the worker is ready.
+worker.postMessage({ source: "", timeout: 1000 });
+worker.onmessage = ({ data }) => {
+  if (!busy) { button.disabled = false; status.textContent = "Ready."; return; }
+  busy = false; clearInterval(timer); button.disabled = false;
+  status.textContent = "Checked in " + (data.ms / 1000).toFixed(1) + " s.";
+  show(data.report);
+};
+
+function check() {
+  if (busy || button.disabled) return;
+  busy = true; button.disabled = true; report.textContent = "";
+  const t = Date.now();
+  status.textContent = "Checking…";
+  timer = setInterval(() => status.textContent = "Checking… " + Math.round((Date.now() - t) / 1000) + " s", 1000);
+  worker.postMessage({ source: src.value, timeout: 10000 });
+}
+button.addEventListener("click", check);
+
+// One line per diagnostic; main.quod(line,column) goes to that place in the program.
+function show(text) {
+  report.textContent = "";
+  for (const l of text.trim().split("\n")) {
+    const line = document.createElement("span");
+    line.className = "line " + (/^verified/.test(l) ? "out-ok" : /: error:|^rejected|^The checker/.test(l) ? "out-bad" : /: warning:/.test(l) ? "warn" : "");
+    const m = l.match(/^main\.quod\((\d+),(\d+)\)/);
+    if (m) {
+      const a = document.createElement("a");
+      a.textContent = "line " + m[1];
+      a.addEventListener("click", () => go(+m[1], +m[2]));
+      line.append(a, l.slice(m[0].length));
+    } else line.textContent = l;
+    report.append(line);
+  }
+}
+function go(line, col) {
+  const lines = src.value.split("\n");
+  let at = 0;
+  for (let k = 0; k < line - 1 && k < lines.length; k++) at += lines[k].length + 1;
+  src.focus();
+  src.setSelectionRange(at + col - 1, at + (lines[line - 1] || "").length);
+  src.scrollTop = Math.max(0, (line - 4) * parseFloat(getComputedStyle(src).lineHeight));
+}
+</script>
+</body>
+</html>

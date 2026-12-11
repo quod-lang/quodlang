@@ -700,3 +700,13 @@ every target), the two give the native report too: 38 of 41. One defect
 found on the way: once a resource limit stops z3.wasm, its context cancels the next commands, even
 after a `(reset)` (`push canceled`); the host in the browser now starts a new context
 (`z3_reset`) and asks once more.
+
+**The playground page (11 December 2026).** `playground/web/index.html` and `worker.js`: an editor, a
+Check button (Ctrl+Enter), the report with each `main.quod(line,col)` a link to that place; the
+standard library can be imported. The check runs in a worker, so the page stays usable; the
+program is kept in the browser (localStorage) and sent nowhere. `playground/build.sh` builds the
+compiler to WebAssembly and gathers the page, z3.wasm, the standard library and five examples
+into `playground/dist` (about 10 MB, not committed). Tried in Chromium: binary_search verified in
+0.3 s, the buggy max_index shows its three errors and their counterexamples, a program importing
+`strings` checks in 7.7 s. Not yet on the site: `pages.yml` publishes `site/` as it is in the
+repository, so the built files have to be committed there or built by the workflow.
