@@ -11,6 +11,8 @@ use quodself::{codegen, csharp, option, rust};
 
 mod stdlib { include!(concat!(env!("OUT_DIR"), "/stdlib.rs")); }
 mod reference;
+mod json;
+mod contract;
 
 const VERSION: &str = "1.1.0";
 const CAPABILITIES: [&str; 5] = ["console", "files", "clock", "rand", "net"];
@@ -279,6 +281,15 @@ fn run(a: Vec<String>) -> i32 {
     match args.as_slice() {
         ["check", file] => verify_command("check", file, &o),
         ["build", file] => verify_command("build", file, &o),
+        ["contract", file, cases] if o.function.is_some() => {
+            if !std::path::Path::new(file).is_file() { eprintln!("error: {} not found", file); return 2; }
+            let prog = match load_program(file) { Some(p) => p, None => { eprintln!("error: the program has type errors"); return 1; } };
+            let cases_text = match std::fs::read_to_string(cases) { Ok(t) => t, Err(e) => { eprintln!("error: {}: {}", cases, e); return 2; } };
+            match contract::cases(&prog, o.function.as_ref().unwrap(), &cases_text) {
+                Ok(t) => { println!("{}", t); 0 }
+                Err(why) => { eprintln!("error: {}", why); 1 }
+            }
+        }
         ["reference", title @ ..] => match reference::text(if title.is_empty() { None } else { Some(title.join(" ")) }) {
             Ok(t) => { print!("{}", t); 0 }
             Err(why) => { eprintln!("{}", why); 2 }
@@ -286,6 +297,13 @@ fn run(a: Vec<String>) -> i32 {
         ["--version"] => { println!("quod {}", VERSION); 0 }
         _ => { eprintln!("{}", USAGE); 2 }
     }
+}
+
+/// The program loaded and type-checked, not proved (None: it does not load or type-check)
+fn load_program(path: &str) -> Option<quodself::typed::TProgram> {
+    let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native { exe: String::new(), sessions: BTreeMap::new(), log: None }));
+    let settings = driver::Settings { skip_proofs: true, version: VERSION.to_string(), ..Default::default() };
+    driver::verify_with(&sources(path), z3, 10000, false, &settings).program
 }
 
 fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
@@ -310,13 +328,13 @@ fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
         Ok(t) => t * 1000,
         Err(_) => { eprintln!("error: --timeout takes a number of seconds"); return 2; }
     };
+    if !std::path::Path::new(&path).is_file() { eprintln!("error: {} not found", path); return 2; }
     // --skip-proofs proves nothing: no solver needed
     let exe = if skip_proofs { String::new() } else { match find_z3(o.z3.clone()) {
         Some(z) => z,
-        None => { eprintln!("error: z3 not found; set QUOD_Z3, put it on the PATH, or pass --z3 PATH"); return 2; }
+        None => { eprintln!("error: z3 not found; put it next to quod, set QUOD_Z3, or pass --z3 PATH"); return 2; }
     } };
     let log = o.smt_log.as_ref().map(|f| std::fs::File::create(f).unwrap());
-    if !std::path::Path::new(&path).is_file() { eprintln!("error: no file {}", path); return 2; }
     let json = o.json;
     let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native { exe, sessions: BTreeMap::new(), log }));
     let budget: i64 = match o.budget.clone().unwrap_or("300".to_string()).parse::<i64>() {
