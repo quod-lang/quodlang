@@ -758,3 +758,24 @@ files on three examples for the three targets with `--skip-proofs`, and with `--
 program with two local modules, proved or not. One difference remains, from selfquod.py: a program
 that does not load ends with `rejected: the program does not load or type-check`, where the F#
 `quod` writes nothing after the diagnostics; to settle when the native `quod` replaces the F# one.
+
+Then `quod reference`, `--version`, the usage and the reading of options of the F# `quod`, and
+`quod contract` (by eval.quod, with a JSON reader in the host): the same output as the F# `quod`.
+
+What is left before the native `quod` can replace the F# one, as found on 11 December:
+
+- `quod run`: eval.quod has no mode that runs statement functions without checking them (as
+  `Eval.Evaluator(fns, false, true)` does), does not take `run_by` loops, stops at 400 nested
+  calls, and runs a loop as a recursion that is not a loop in Rust (loop, loop_start,
+  loop_after): a long loop would exhaust the stack. The host's effects (console.say printed at
+  once, clock.ticks, clock.unix, rand.below, net.get, net.post with --allow-host and --header) need
+  a way out of the pure evaluator: a module whose Quod bodies are the models and that the Rust
+  host replaces by the real effects. Then the `.verified` cache of `quod run`.
+- `quod build` of a program that uses a capability: the runtimes of console, files, clock, rand
+  and net are texts of Capabilities.fs (Python, C#) and CodegenRust.capabilityModule, not in Quod
+  yet; and `--runtime-checks` (style.dependents and the generators' checks are there, the host
+  does not use them).
+- `quod mcp`: JSON-RPC on stdio, the tools quod_check, quod_build, quod_run (eval.quod in
+  checking mode, as now) and quod_reference, cancellation and progress.
+- `quod seal`, the lock read by check, build, run and mcp (proposals, refinement lemmas), and
+  `quod parse`: they print the program as source (Printer.fs), which has no counterpart in Quod.
