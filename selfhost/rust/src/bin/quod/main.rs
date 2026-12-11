@@ -10,14 +10,56 @@ use quodself::driver::{self, chars, text, Diagnostic, Report, Sources, Z3};
 use quodself::{codegen, csharp, option, rust};
 
 mod stdlib { include!(concat!(env!("OUT_DIR"), "/stdlib.rs")); }
+mod reference;
 
 const VERSION: &str = "1.1.0";
 const CAPABILITIES: [&str; 5] = ["console", "files", "clock", "rand", "net"];
-const USAGE: &str = "usage: quod check FILE [--json] [--timeout S] [--budget S] [--function NAME] [--reverify] [--z3 PATH]
-           [--require-contracts] [--smt-log FILE] [--format msbuild]
-       quod build FILE [-o DIR | --output-file FILE] [--skip-proofs] [--timeout S] [--budget S] [--reverify] [--z3 PATH]
-           [--target python|csharp|rust] [--namespace NAME] [--csharp-version V] [--check-requires all] [--int big]
-";
+/// The usage of the F# quod, word for word
+const USAGE: &str = r#"usage: quod <command> FILE [options]
+  parse   read FILE, report the first syntax error, or print the program back
+  check   type-check FILE, prove its contracts, check that they are complete (--function NAME: prove that one
+          function only, the others taken as proved)
+  build   check FILE, then generate code (only for a verified program)
+  seal    record the contracts of FILE in contracts.lock (a person runs it): check, build, run and mcp then refuse
+          a program whose sealed contract changed (--fn NAME to seal those only, --remove NAME, --lock FILE,
+          --accept to seal only the proposals that check proves: stronger contracts written in place of sealed ones)
+  run     check FILE, then run its main(c: console.Console) and print what it writes (--function NAME for another)
+  mcp     serve check, build, run and the language reference to an AI agent (MCP, stdio)
+  contract FILE CASES --function NAME   evaluate a contract on the arguments and results of a JSON file
+  reference [SECTION]   print the language reference (all there is to know to write Quod),
+          or one section of it, e.g. quod reference "Hints and lemmas"
+options:
+  --json              diagnostics as JSON
+  --z3 PATH           the z3 executable (default: next to quod, $QUOD_Z3, then PATH)
+  --timeout SECONDS   limit per proof obligation, in solver operations: 4000 per ms (default 10)
+  --budget SECONDS    time limit of the whole check (default 300, 60 for mcp, 0 for none): the obligations
+                      left when it is used up are reported as not attempted
+  --require-contracts a function without a contract, or a 'loose' that accepts every result, is an
+                      error (check, build, mcp); expression functions that another function calls
+                      are explained by their definition
+  --smt-log FILE      write every command sent to z3 to FILE
+  --target TARGET     code generation target (build): python (default), csharp or rust
+  --namespace NAME    namespace of the generated C# (default Quod.Generated)
+  --csharp-version V  the C# the generated code is written in: 7.3 (.NET Framework 4.7.2), 8 ... 14, or latest
+                      (default: latest, the newest the generator knows)
+  --int big           Quod's int exact at any size in the generated code (a BigInteger in C#, an Int of its own in Rust); --int 64,
+                      the default, is a checked 64-bit integer whose overflow throws (Python's are exact)
+  --skip-proofs       build without proving (a development aid, e.g. to regenerate code whose modules
+                      were checked one by one): the output says it was not proved, nothing is cached
+  --check-requires all  also check the quantified requires when a public function is called
+  -o DIR              output directory (build; default: next to FILE)
+  --output-file FILE  the generated file itself (build), instead of -o
+  --format msbuild    diagnostics as MSBuild reads them, each with a code QUOD0001...
+  --reverify          run: prove the program again (by default, a program that `quod check` or `quod run`
+                      verified, and that has not changed since, is run without a new proof); check, build, run: prove
+                      again the imported modules too (by default, those proved earlier and unchanged are not)
+  --allow-host HOST   run: a host that the program may send HTTP requests to (repeat for several): none by default
+  --header HOST LINE  run: a header added to every request to HOST, which the program never sees: "Authorization: Bearer ${TOKEN}"
+                      (${NAME} is read from the environment: no secret on the command line; HOST must be allowed; https only, or to a server of this machine)
+  --lock FILE         the lock of the sealed contracts (default: contracts.lock next to the program, if there is one)
+  --files DIR        the directory a program run by `quod run` reads and writes (a main that takes a Files)
+  --runtime-checks    build even if some proofs fail: their contracts become run-time
+                      assertions (an underspecified contract still blocks the build)"#;
 
 struct Process { _child: Child, stdin: ChildStdin, stdout: BufReader<ChildStdout> }
 struct Native { exe: String, sessions: BTreeMap<usize, Process>, log: Option<std::fs::File> }
@@ -178,51 +220,112 @@ fn shown(r: &Report) -> impl Iterator<Item = &Diagnostic> {
 
 // ---------- the commands ----------
 
+/// The options, as Program.parseOptions reads them: anywhere on the line, the rest positional
+#[derive(Default, Clone)]
+struct Opts {
+    json: bool, z3: Option<String>, timeout: Option<String>, budget: Option<String>, require_contracts: bool,
+    smt_log: Option<String>, target: Option<String>, namespace: Option<String>, all_requires: bool,
+    out_dir: Option<String>, output_file: Option<String>, function: Option<String>, reverify: bool,
+    csharp_version: Option<String>, big: bool, skip_proofs: bool, lock: Option<String>, seal_fns: Vec<String>,
+    seal_accept: bool, seal_remove: Vec<String>, headers: Vec<(String, String)>, allow_hosts: Vec<String>,
+    files_dir: Option<String>, msbuild: bool, runtime_checks: bool,
+}
+
+fn parse_options(args: &[String]) -> (Opts, Vec<String>) {
+    let mut o = Opts::default();
+    let mut positional = Vec::new();
+    let mut k = 0;
+    let at = |k: usize| args.get(k).cloned();
+    while k < args.len() {
+        let x = args[k].as_str();
+        let next = at(k + 1);
+        let two = |n: Option<String>, v: &str| n.as_deref() == Some(v);
+        match x {
+            "--json" => { o.json = true; k += 1; }
+            "--require-contracts" => { o.require_contracts = true; k += 1; }
+            "--reverify" => { o.reverify = true; k += 1; }
+            "--skip-proofs" => { o.skip_proofs = true; k += 1; }
+            "--accept" => { o.seal_accept = true; k += 1; }
+            "--runtime-checks" => { o.runtime_checks = true; k += 1; }
+            "--check-requires" if two(next.clone(), "all") => { o.all_requires = true; k += 2; }
+            "--int" if two(next.clone(), "big") => { o.big = true; k += 2; }
+            "--int" if two(next.clone(), "64") => { o.big = false; k += 2; }
+            "--format" if two(next.clone(), "msbuild") => { o.msbuild = true; k += 2; }
+            "--header" if k + 2 < args.len() => { o.headers.push((args[k + 1].to_lowercase(), args[k + 2].clone())); k += 3; }
+            "--z3" | "--timeout" | "--budget" | "--smt-log" | "--target" | "--namespace" | "-o" | "--output-file" | "--function"
+            | "--csharp-version" | "--lock" | "--fn" | "--remove" | "--allow-host" | "--files" if next.is_some() => {
+                let v = next.unwrap();
+                match x {
+                    "--z3" => o.z3 = Some(v), "--timeout" => o.timeout = Some(v), "--budget" => o.budget = Some(v),
+                    "--smt-log" => o.smt_log = Some(v), "--target" => o.target = Some(v), "--namespace" => o.namespace = Some(v),
+                    "-o" => o.out_dir = Some(v), "--output-file" => o.output_file = Some(v), "--function" => o.function = Some(v),
+                    "--csharp-version" => o.csharp_version = Some(v), "--lock" => o.lock = Some(v), "--fn" => o.seal_fns.push(v),
+                    "--remove" => o.seal_remove.push(v), "--allow-host" => o.allow_hosts.push(v.to_lowercase()), _ => o.files_dir = Some(v),
+                }
+                k += 2;
+            }
+            _ => { positional.push(args[k].clone()); k += 1; }
+        }
+    }
+    (o, positional)
+}
+
 fn run(a: Vec<String>) -> i32 {
-    if a.len() < 2 || (a[0] != "check" && a[0] != "build") { eprint!("{}", USAGE); return 2; }
-    let (command, path) = (a[0].clone(), a[1].clone());
-    let opts = &a[2..];
-    let opt = |name: &str| opts.iter().position(|x| x == name).and_then(|k| opts.get(k + 1)).cloned();
-    let flag = |name: &str| opts.iter().any(|x| x == name);
-    if flag("--skip-proofs") && command != "build" {
+    let (o, args) = parse_options(&a);
+    let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    if o.skip_proofs && args.first() != Some(&"build") {
         eprintln!("error: --skip-proofs is for build only: a check that proves nothing would say nothing"); return 2;
     }
-    let msbuild = opt("--format").as_deref() == Some("msbuild");
-    let skip_proofs = flag("--skip-proofs");
-    let target = opt("--target").unwrap_or("python".to_string());
+    match args.as_slice() {
+        ["check", file] => verify_command("check", file, &o),
+        ["build", file] => verify_command("build", file, &o),
+        ["reference", title @ ..] => match reference::text(if title.is_empty() { None } else { Some(title.join(" ")) }) {
+            Ok(t) => { print!("{}", t); 0 }
+            Err(why) => { eprintln!("{}", why); 2 }
+        },
+        ["--version"] => { println!("quod {}", VERSION); 0 }
+        _ => { eprintln!("{}", USAGE); 2 }
+    }
+}
+
+fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
+    let path = path.to_string();
+    let msbuild = o.msbuild;
+    let skip_proofs = o.skip_proofs;
+    let target = o.target.clone().unwrap_or("python".to_string());
     if !["python", "csharp", "rust"].contains(&target.as_str()) {
         eprintln!("error: unknown target '{}' (python, csharp or rust)", target); return 2;
     }
-    let big = opt("--int").as_deref() == Some("big");
+    let big = o.big;
     let mut lang = csharp::latest_lang_version();
     if target == "csharp" {
-        if let Some(v) = opt("--csharp-version") {
-            match csharp::parse_lang_version(&chars(&v)) {
+        if let Some(v) = &o.csharp_version {
+            match csharp::parse_lang_version(&chars(v)) {
                 option::Result__nat__string::Err { f0 } => { eprintln!("error: {}", text(&f0)); return 2; }
                 option::Result__nat__string::Ok { f0 } => lang = f0,
             }
         }
     }
-    let timeout: i64 = match opt("--timeout").unwrap_or("10".to_string()).parse::<i64>() {
+    let timeout: i64 = match o.timeout.clone().unwrap_or("10".to_string()).parse::<i64>() {
         Ok(t) => t * 1000,
         Err(_) => { eprintln!("error: --timeout takes a number of seconds"); return 2; }
     };
     // --skip-proofs proves nothing: no solver needed
-    let exe = if skip_proofs { String::new() } else { match find_z3(opt("--z3")) {
+    let exe = if skip_proofs { String::new() } else { match find_z3(o.z3.clone()) {
         Some(z) => z,
         None => { eprintln!("error: z3 not found; set QUOD_Z3, put it on the PATH, or pass --z3 PATH"); return 2; }
     } };
-    let log = opt("--smt-log").map(|f| std::fs::File::create(f).unwrap());
+    let log = o.smt_log.as_ref().map(|f| std::fs::File::create(f).unwrap());
     if !std::path::Path::new(&path).is_file() { eprintln!("error: no file {}", path); return 2; }
-    let json = flag("--json");
+    let json = o.json;
     let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native { exe, sessions: BTreeMap::new(), log }));
-    let budget: i64 = match opt("--budget").unwrap_or("300".to_string()).parse::<i64>() {
+    let budget: i64 = match o.budget.clone().unwrap_or("300".to_string()).parse::<i64>() {
         Ok(b) => b,
         Err(_) => { eprintln!("error: --budget takes a number of seconds"); return 2; }
     };
-    let settings = driver::Settings { budget, only: if command == "check" { opt("--function") } else { None },
-        cache: if flag("--reverify") { None } else { proof_cache(&path) }, version: VERSION.to_string(), skip_proofs };
-    let r = driver::verify_with(&sources(&path), z3, timeout, flag("--require-contracts"), &settings);
+    let settings = driver::Settings { budget, only: if command == "check" { o.function.clone() } else { None },
+        cache: if o.reverify { None } else { proof_cache(&path) }, version: VERSION.to_string(), skip_proofs };
+    let r = driver::verify_with(&sources(&path), z3, timeout, o.require_contracts, &settings);
     if let Some(why) = &r.failure { eprintln!("error: {}", why); return 2; }
     let ok = r.loaded && !r.diags.iter().any(|d| d.severity == "error");
     if json {
@@ -253,9 +356,9 @@ fn run(a: Vec<String>) -> i32 {
         eprintln!("not built: {}. Fix the proofs, or build with quod build --runtime-checks", driver::summary(&r));
         return 1;
     }
-    build(&r, &path, opt("-o"), opt("--output-file"), skip_proofs, &target, big, csharp::Options {
-        namespace: chars(&opt("--namespace").unwrap_or("Quod.Generated".to_string())),
-        all_requires: opt("--check-requires").as_deref() == Some("all"), lang, big })
+    build(&r, &path, o.out_dir.clone(), o.output_file.clone(), skip_proofs, &target, big, csharp::Options {
+        namespace: chars(&o.namespace.clone().unwrap_or("Quod.Generated".to_string())),
+        all_requires: o.all_requires, lang, big })
 }
 
 fn build(r: &Report, path: &str, out: Option<String>, output_file: Option<String>, skip_proofs: bool, target: &str, big: bool, cs: csharp::Options) -> i32 {
