@@ -597,3 +597,19 @@ place of `CodegenCSharp.generate`, modes `proved`, `checked`, `big`, `big+checke
   in four modes (`i64` or `big`, proved or every function checked) and the same 6 refusals.
   Not reached: the comment for a contract that reads the model of a capability (such programs are
   refused before). Verified the first time: 2,278 obligations (802 of its own), in 11 min 30 s.
+- **Step 4 (11 December 2026).** The module, about 250 lines: `generate_in` (the header, the
+  lemmas left out, `#![allow]`, `use std::collections` when a type or a signature holds a map or a
+  set, the runtime in the module of the root file or `use super::<root>::quod_rt` in the others,
+  the types, then the functions with the position passed from one to the next), `generate`,
+  `module_rust` (what `build` writes for a module of a verified program), `output_file` and
+  `collision` (two modules that would be one file where case is ignored). `quod.quod` imports
+  `rust`, and `selfquod.py build --target rust [--int big]` writes the `.rs` of the root file and
+  of each module it imports; a program that uses a capability is refused, as for the other
+  targets. Compared with `CodegenRust.generateIn` (as `Pipeline.generate` calls it): the same
+  module for the 614 programs in four modes (2,450 files, and the same 6 refusals), and for the
+  three written for the earlier steps. Then `selfquod.py build --target rust` against `quod build
+  --target rust` on 9 programs with modules (the standard library, modules of their own), in
+  `i64` and `big`: every file identical, 18 builds; the collision rule gives the compiler's
+  message on lists of names. A sample of these files (`i64` and `big`, three programs) compiles
+  with `rustc` as a library crate without an error. Verified: 2,407 obligations (931 of its own).
+  The C# host (`host/cs/gen`) was not regenerated: it does not need the Rust generator.

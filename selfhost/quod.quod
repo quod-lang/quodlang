@@ -10,6 +10,7 @@ import smt
 import concrete
 import style
 import csharp
+import rust
 
 fn version() -> string
   ensures result == "1.1.0"

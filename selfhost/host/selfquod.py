@@ -2,9 +2,9 @@
 
     python selfhost/host/selfquod.py check FILE [--json] [--timeout S] [--z3 PATH] [--require-contracts]
     python selfhost/host/selfquod.py build FILE [-o DIR] [--timeout S] [--z3 PATH]
-        [--target python|csharp] [--namespace NAME] [--csharp-version V] [--check-requires all] [--int big]
+        [--target python|csharp|rust] [--namespace NAME] [--csharp-version V] [--check-requires all] [--int big]
 
-The parser, the module loader, the type checker, the verifier and the Python and C# generators are the
+The parser, the module loader, the type checker, the verifier and the Python, C# and Rust generators are the
 Quod modules of selfhost/, built to Python in selfhost/host/py by
 
     quod build selfhost/quod.quod --target python --timeout 60 --budget 30000 -o selfhost/host/py
@@ -24,7 +24,7 @@ if not os.path.exists(os.path.join(PY, 'smt.py')):
                      '    quod build selfhost/quod.quod --target python --timeout 60 --budget 30000 -o selfhost/host/py\n')
     sys.exit(2)
 sys.path.insert(0, PY)
-import parser as quod_parser, typecheck, modules, tree, smt, concrete, codegen, style, csharp
+import parser as quod_parser, typecheck, modules, tree, smt, concrete, codegen, style, csharp, rust
 
 VERSION = '1.1.0'
 CAPABILITIES = ('console', 'files', 'clock', 'rand', 'net')
@@ -517,8 +517,8 @@ def main(argv):
     def opt(name, default=None):
         return opts[opts.index(name) + 1] if name in opts and opts.index(name) + 1 < len(opts) else default
     target = opt('--target', 'python')
-    if target not in ('python', 'csharp'):
-        sys.stderr.write("error: unknown target '" + target + "' (python or csharp)\n"); return 2
+    if target not in ('python', 'csharp', 'rust'):
+        sys.stderr.write("error: unknown target '" + target + "' (python, csharp or rust)\n"); return 2
     cs_options = None
     if target == 'csharp':
         lang = csharp.latest_lang_version()
@@ -576,6 +576,20 @@ def main(argv):
             if kind(built).endswith('_Err'):
                 sys.stderr.write(fields(built)[0] + '\n'); return 1
             codes.append((csharp.output_file(source), fields(built)[0]))
+        for file, code in codes:
+            open(os.path.join(out_dir, file), 'w', encoding='utf-8', newline='\n').write(code)
+        print('built ' + os.path.join(out_dir, codes[0][0]) + ' (' + summary(r, ds) + ')')
+        return 0
+    if target == 'rust':
+        why = rust.collision(path, prog)
+        if why != '':
+            sys.stderr.write(why + '\n'); return 1
+        codes = []
+        for m, source in [('', path)] + [(m, m + '.quod') for m in imported]:
+            built = rust.module_rust(prog, path, m, source, opt('--int') == 'big', VERSION)
+            if kind(built).endswith('_Err'):
+                sys.stderr.write(fields(built)[0] + '\n'); return 1
+            codes.append((rust.output_file(source), fields(built)[0]))
         for file, code in codes:
             open(os.path.join(out_dir, file), 'w', encoding='utf-8', newline='\n').write(code)
         print('built ' + os.path.join(out_dir, codes[0][0]) + ' (' + summary(r, ds) + ')')

@@ -5,8 +5,8 @@
 // from codegen.quod.
 //
 // It holds the names, the paths between modules, the Rust types, the boxed fields, the literals,
-// the declarations of the data types, the expressions, the statements, the functions and the
-// runtime text.
+// the declarations of the data types, the expressions, the statements, the functions, the module
+// and the runtime text.
 //
 // The compiler keeps the module being generated, the root module and --int big in thread-local
 // variables; here they are a `Cx` value given to the functions that need them.
@@ -1325,6 +1325,255 @@ fn fn_rest(cx: Cx, d: typed.TFn, checks: set<string>, pub_part: Out) -> Out {
 
 fn fn_end(o: Out) -> Out {
   Out(o.text + "}\n", o.sc, o.p)
+}
+
+// --- the module --------------------------------------------------------------------------------
+
+// The names a module declares: its types, their cases and its functions. If one of them is a name of
+// the standard library that the code writes (`Vec`, `Some`), the code writes the full paths.
+fn declared_types(ts: seq<typed.Data>, k: nat) -> seq<string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] } else { [codegen.short_name(ts[k].name)] + case_names(ts[k].cases, 0) + declared_types(ts, k + 1) }
+}
+
+fn case_names(cs: seq<typed.DCase>, k: nat) -> seq<string>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] } else { [codegen.short_name(cs[k].name)] + case_names(cs, k + 1) }
+}
+
+fn fn_names(fs: seq<typed.TFn>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k].name] + fn_names(fs, k + 1) }
+}
+
+fn any_std(ns: seq<string>, k: nat) -> bool
+  decreases len(ns) - k
+{
+  k < len(ns) && (std_name(ns[k]) || any_std(ns, k + 1))
+}
+
+fn plain_std(prog: typed.TProgram) -> bool {
+  !any_std(declared_types(prog.types, 0) + fn_names(prog.fns, 0), 0)
+}
+
+// The types of the parameters of each function, by name.
+fn param_tys(ps: seq<typed.TParam>, k: nat) -> seq<typed.Ty>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k].ty] + param_tys(ps, k + 1) }
+}
+
+fn sig_map(fs: seq<typed.TFn>, k: nat, acc: map<string, seq<typed.Ty>>) -> map<string, seq<typed.Ty>>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { sig_map(fs, k + 1, put(acc, fs[k].name, param_tys(fs[k].params, 0))) }
+}
+
+// Does a type hold a map or a set, anywhere in it (through the fields of the data types)?
+fn holds_col(d: map<string, typed.Data>, t: typed.Ty, depth: nat, seen: set<string>) -> bool
+  decreases depth, t
+{
+  match t {
+    TMap(_, _) => true,
+    TSet(_) => true,
+    TSeq(e) => holds_col(d, e, depth, seen),
+    TTuple(_) => col_parts(d, t, depth, seen, 0),
+    TData(n) =>
+      if n in seen || depth == 0 || !(n in d) { false }
+      else { col_fields(d, t, codegen.case_tys(d[n].cases, 0), 0, depth, add(seen, n)) },
+    _ => false,
+  }
+}
+
+fn col_parts(d: map<string, typed.Data>, t: typed.Ty, depth: nat, seen: set<string>, k: nat) -> bool
+  decreases depth, t, codegen.arity(t) - k
+{
+  match t {
+    TTuple(ts) => k < len(ts) && (holds_col(d, ts[k], depth, seen) || col_parts(d, t, depth, seen, k + 1)),
+    _ => false,
+  }
+}
+
+fn col_fields(d: map<string, typed.Data>, t: typed.Ty, fs: seq<typed.Ty>, k: nat, depth: nat, seen: set<string>) -> bool
+  requires 0 < depth
+  decreases depth, t, len(fs) - k
+{
+  k < len(fs) && (holds_col(d, fs[k], depth - 1, seen) || col_fields(d, t, fs, k + 1, depth, seen))
+}
+
+fn has_col(cx: Cx, t: typed.Ty) -> bool {
+  holds_col(cx.data, t, len(keys(cx.data)) + 1, set_of([]))
+}
+
+fn params_col(cx: Cx, ps: seq<typed.TParam>, k: nat) -> bool
+  decreases len(ps) - k
+{
+  k < len(ps) && (has_col(cx, ps[k].ty) || params_col(cx, ps, k + 1))
+}
+
+fn fns_col(cx: Cx, fs: seq<typed.TFn>, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && (params_col(cx, fs[k].params, 0) || has_col(cx, fs[k].ret) || fns_col(cx, fs, k + 1))
+}
+
+fn types_col(cx: Cx, ts: seq<typed.Data>, k: nat) -> bool
+  decreases len(ts) - k
+{
+  k < len(ts) && (has_col(cx, typed.TData(ts[k].name)) || types_col(cx, ts, k + 1))
+}
+
+fn lemma_names(fs: seq<typed.TFn>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else if fs[k].is_lemma { [fs[k].name] + lemma_names(fs, k + 1) } else { lemma_names(fs, k + 1) }
+}
+
+// Where the name of a file starts: after its last `/` or `\`.
+fn base_from(f: string, k: nat, at: nat) -> nat
+  requires at <= len(f)
+  property result <= len(f)
+  decreases len(f) - k
+{
+  if k >= len(f) { at }
+  else if f[k] == '/' || f[k] == '\\' { base_from(f, k + 1, k + 1) }
+  else { base_from(f, k + 1, at) }
+}
+
+// Where its extension starts: at its last `.`, or its end.
+fn ext_from(f: string, k: nat, at: nat) -> nat
+  requires at <= len(f)
+  property result <= len(f)
+  decreases len(f) - k
+{
+  if k >= len(f) { at }
+  else if f[k] == '.' { ext_from(f, k + 1, k) }
+  else { ext_from(f, k + 1, at) }
+}
+
+fn file_name(f: string) -> string {
+  f[base_from(f, 0, 0)..]
+}
+
+// The name of a file without its folder and its extension: the Rust module of the root file.
+fn stem(f: string) -> string {
+  file_name(f)[..ext_from(file_name(f), 0, len(file_name(f)))]
+}
+
+// The file a module is written to: `name.rs`.
+fn output_file(f: string) -> string {
+  stem(f) + ".rs"
+}
+
+// The header: where the code comes from, what is checked at run time, the lemmas left out.
+fn header(file: string, prog: typed.TProgram, checks: set<string>, version: string) -> string {
+  "// Generated by quod " + version + " from " + file_name(file) + ". Do not edit.\n"
+  + (if len(checks) == 0 { "// Every contract below was proved; none is checked at run time.\n" }
+     else { "// WARNING: not fully proved (--runtime-checks): " + strings.join(sorted(checks), ", ") + "\n" })
+  + (if len(lemma_names(prog.fns, 0)) == 0 { "" } else { "// Lemmas are proofs, not code, and are not generated: " + strings.join(lemma_names(prog.fns, 0), ", ") + "\n" })
+  + "#![allow(unused, non_snake_case, non_camel_case_types, unused_parens, unreachable_code, clippy::all)]\n"
+}
+
+// One runtime for the program, in the module of the root file: an Int of one module is an Int of the others.
+fn runtime_or_use(cx: Cx) -> string {
+  if cx.current == "" { runtime(cx.big) + (if cx.big { "\n/// Quod's int, exact at any size.\npub use quod_rt::Int;\n" } else { "" }) }
+  else { "use super::" + rs_name(cx.root) + "::quod_rt;\n" }
+}
+
+fn data_decls(cx: Cx, ts: seq<typed.Data>, k: nat) -> string
+  decreases len(ts) - k
+{
+  if k >= len(ts) { "" } else { data_decl(cx, ts[k]) + data_decls(cx, ts, k + 1) }
+}
+
+// The functions but the lemmas, each after an empty line, the position passed on.
+fn functions(cx: Cx, p: Pos, fs: seq<typed.TFn>, checks: set<string>, k: nat, acc: string) -> Out
+  decreases len(fs) - k
+{
+  if k >= len(fs) { Out(acc, Sc(set_of([]), map_of([]), false), p) }
+  else if fs[k].is_lemma { functions(cx, p, fs, checks, k + 1, acc) }
+  else { functions_next(cx, fs, checks, k, acc, function(cx, p, fs[k], checks)) }
+}
+
+fn functions_next(cx: Cx, fs: seq<typed.TFn>, checks: set<string>, k: nat, acc: string, o: Out) -> Out
+  requires k < len(fs)
+  decreases len(fs) - k, 0
+{
+  functions(cx, o.p, fs, checks, k + 1, acc + "\n" + o.text)
+}
+
+// The Rust module of one Quod module (`m`, "" for the root file, whose Rust module is `root`) from its
+// view (codegen.module_view) in the whole program, or the refusal.
+fn generate_in(file: string, prog: typed.TProgram, whole: typed.TProgram, checks: set<string>, m: string, root: string, big: bool, version: string) -> option.Result<string, string> {
+  module_text(file, prog, checks, version, Cx(m, root, big, plain_std(prog), codegen.data_map(whole.types, 0, map_of([])), sig_map(whole.fns, 0, map_of([]))))
+}
+
+fn module_text(file: string, prog: typed.TProgram, checks: set<string>, version: string, cx: Cx) -> option.Result<string, string> {
+  module_end(header(file, prog, checks, version)
+             + (if cx.std && (fns_col(cx, prog.fns, 0) || types_col(cx, prog.types, 0)) { "use std::collections::{BTreeMap, BTreeSet};\n" } else { "" })
+             + runtime_or_use(cx) + data_decls(cx, prog.types, 0),
+             functions(cx, Pos(0, ""), prog.fns, checks, 0, ""))
+}
+
+fn module_end(head: string, o: Out) -> option.Result<string, string> {
+  if o.p.refused != "" { option.Err(o.p.refused) } else { option.Ok(head + o.text) }
+}
+
+// The Rust module of a program of one file.
+fn generate(file: string, prog: typed.TProgram, checks: set<string>, big: bool, version: string) -> option.Result<string, string> {
+  generate_in(file, prog, prog, checks, "", stem(file), big, version)
+}
+
+// The module m ("" for the root file) of a verified program, every proof passed: what `build` writes.
+fn module_rust(whole: typed.TProgram, file: string, m: string, source: string, big: bool, version: string) -> option.Result<string, string> {
+  generate_in(source, codegen.without_contract_only_helpers(codegen.module_view(whole, m)), whole, set_of([]), m, stem(file), big, version)
+}
+
+// --- two modules that would be one file --------------------------------------------------------
+
+fn lower(c: char) -> char {
+  if 'A' <= c && c <= 'Z' { char_of(code(c) + 32) } else { c }
+}
+
+fn lower_text(s: string, k: nat) -> string
+  decreases len(s) - k
+{
+  if k >= len(s) { "" } else { [lower(s[k])] + lower_text(s, k + 1) }
+}
+
+// The names among ns from k that are the same as n where case is ignored.
+fn same_names(ns: seq<string>, n: string, k: nat) -> seq<string>
+  decreases len(ns) - k
+{
+  if k >= len(ns) { [] }
+  else if lower_text(ns[k], 0) == lower_text(n, 0) { [ns[k]] + same_names(ns, n, k + 1) }
+  else { same_names(ns, n, k + 1) }
+}
+
+fn quoted(ns: seq<string>, k: nat) -> seq<string>
+  decreases len(ns) - k
+{
+  if k >= len(ns) { [] } else { ["'" + ns[k] + "'"] + quoted(ns, k + 1) }
+}
+
+// The first group of names (in the order of their first) that would be one file.
+fn first_clash(ns: seq<string>, k: nat) -> string
+  decreases len(ns) - k
+{
+  if k >= len(ns) { "" }
+  else if len(same_names(ns, ns[k], 0)) > 1 {
+    "not built: " + strings.join(quoted(same_names(ns, ns[k], 0), 0), " and ") + " would be one file where case is ignored (Windows, macOS): rename one"
+  }
+  else { first_clash(ns, k + 1) }
+}
+
+// The root file and the modules it imports would be files `name.rs`: two of them, the same where case
+// is ignored, would be one file on Windows and macOS.
+fn collision(file: string, whole: typed.TProgram) -> string {
+  first_clash([stem(file)] + codegen.imported_modules(whole), 0)
 }
 
 // --- the runtime -------------------------------------------------------------------------------
