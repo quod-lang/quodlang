@@ -5,7 +5,8 @@
 // from codegen.quod.
 //
 // It holds the names, the paths between modules, the Rust types, the boxed fields, the literals,
-// the declarations of the data types, the expressions and the runtime text.
+// the declarations of the data types, the expressions, the statements, the functions and the
+// runtime text.
 //
 // The compiler keeps the module being generated, the root module and --int big in thread-local
 // variables; here they are a `Cx` value given to the functions that need them.
@@ -851,6 +852,479 @@ fn put_key(e: typed.TExpr) -> typed.Ty {
 
 fn put_value(e: typed.TExpr) -> typed.Ty {
   match part_ty(e, 0) { TMap(_, v) => v, _ => part_ty(e, 2) }
+}
+
+// --- statements --------------------------------------------------------------------------------
+
+// Where the writing of a module stands: the counter of the `quod_f<n>` names, and the first refusal
+// ("" for none: the compiler stops at it; here the text goes on and is thrown away).
+struct Pos {
+  n: nat,
+  refused: string,
+}
+
+// After an expression is written: the names it took, and its refusal if it is the first.
+fn after(cx: Cx, p: Pos, e: typed.TExpr) -> Pos {
+  Pos(p.n + fresh_count(cx, e), if p.refused != "" { p.refused } else { refusal(cx, e) })
+}
+
+// The text of statements, with the names in scope and the position after them.
+struct Out {
+  text: string,
+  sc: Sc,
+  p: Pos,
+}
+
+// The capability types: their values are not shown in the message of a check.
+fn is_capability_type(n: string) -> bool {
+  n in set_of(["console.Console", "files.Files", "clock.Clock", "rand.Rand", "net.Net"])
+}
+
+fn holds_capability(d: map<string, typed.Data>, t: typed.Ty, depth: nat, seen: set<string>) -> bool
+  decreases depth, t
+{
+  match t {
+    TSeq(e) => holds_capability(d, e, depth, seen),
+    TSet(e) => holds_capability(d, e, depth, seen),
+    TMap(k, v) => holds_capability(d, k, depth, seen) || holds_capability(d, v, depth, seen),
+    TTuple(_) => capability_parts(d, t, depth, seen, 0),
+    TData(n) =>
+      if is_capability_type(n) { true }
+      else if n in seen || depth == 0 || !(n in d) { false }
+      else { capability_fields(d, t, codegen.case_tys(d[n].cases, 0), 0, depth, add(seen, n)) },
+    _ => false,
+  }
+}
+
+fn capability_parts(d: map<string, typed.Data>, t: typed.Ty, depth: nat, seen: set<string>, k: nat) -> bool
+  decreases depth, t, codegen.arity(t) - k
+{
+  match t {
+    TTuple(ts) => k < len(ts) && (holds_capability(d, ts[k], depth, seen) || capability_parts(d, t, depth, seen, k + 1)),
+    _ => false,
+  }
+}
+
+fn capability_fields(d: map<string, typed.Data>, t: typed.Ty, fs: seq<typed.Ty>, k: nat, depth: nat, seen: set<string>) -> bool
+  requires 0 < depth
+  decreases depth, t, len(fs) - k
+{
+  k < len(fs) && (holds_capability(d, fs[k], depth - 1, seen) || capability_fields(d, t, fs, k + 1, depth, seen))
+}
+
+fn shows(cx: Cx, t: typed.Ty) -> bool {
+  !holds_capability(cx.data, t, len(keys(cx.data)) + 1, set_of([]))
+}
+
+// The names whose values a check shows: the parameters but the capabilities, and the result after it.
+fn shown_names(cx: Cx, f: typed.TFn, k: nat) -> seq<string>
+  decreases len(f.params) - k
+{
+  if k >= len(f.params) { [] }
+  else if shows(cx, f.params[k].ty) { [f.params[k].name] + shown_names(cx, f, k + 1) }
+  else { shown_names(cx, f, k + 1) }
+}
+
+fn shown(cx: Cx, f: typed.TFn, what: string) -> seq<string> {
+  shown_names(cx, f, 0) + (if what == "postcondition" { ["result"] } else { [] })
+}
+
+fn shown_format(ns: seq<string>, k: nat) -> string
+  decreases len(ns) - k
+{
+  if k >= len(ns) { "" } else { (if k == 0 { "; " } else { ", " }) + ns[k] + " = {:?}" + shown_format(ns, k + 1) }
+}
+
+fn shown_values(ns: seq<string>, k: nat) -> string
+  decreases len(ns) - k
+{
+  if k >= len(ns) { "" } else { ", " + (if ns[k] == "result" && k + 1 == len(ns) { "quod_result" } else { rs_name(ns[k]) }) + shown_values(ns, k + 1) }
+}
+
+fn codes(s: string, k: nat) -> seq<int>
+  decreases len(s) - k
+{
+  if k >= len(s) { [] } else { [code(s[k])] + codes(s, k + 1) }
+}
+
+fn has_text(s: string, p: string) -> bool {
+  strings.find(s, p) >= 0
+}
+
+// Does the text of a contract read the model of a capability? Such a contract is the proofs' alone.
+fn reads_model(text: string) -> bool {
+  has_text(text, "console.written(") || has_text(text, "console.pending(") || has_text(text, "files.contents(")
+  || has_text(text, "clock.last(") || has_text(text, "net.sent(")
+}
+
+// A contract checked at run time: a panic that names the function, the property and the values.
+fn check(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, indent: string, e: typed.TExpr, what: string) -> Out {
+  if reads_model(codegen.etext(cx.data, e)) {
+    Out(indent + "// not checked: `" + codegen.etext(cx.data, e) + "` reads the model of a capability\n", sc, p)
+  }
+  else {
+    Out(indent + "if !" + place(cx, sc, p.n, e) + " { panic!(\"{}" + shown_format(shown(cx, f, what), 0) + "\", \""
+        + escaped('"', codes(f.name + ": " + what + " `" + codegen.etext(cx.data, e) + "` does not hold (not proved by quod: checked at run time)", 0))
+        + "\"" + shown_values(shown(cx, f, what), 0) + "); }\n",
+        sc, after(cx, p, e))
+  }
+}
+
+fn checks(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, indent: string, es: seq<typed.TExpr>, what: string, k: nat, acc: string) -> Out
+  decreases len(es) - k
+{
+  if k >= len(es) { Out(acc, sc, p) }
+  else { checks_next(cx, f, indent, es, what, k, acc, check(cx, sc, p, f, indent, es[k], what)) }
+}
+
+fn checks_next(cx: Cx, f: typed.TFn, indent: string, es: seq<typed.TExpr>, what: string, k: nat, acc: string, o: Out) -> Out
+  requires k < len(es)
+  decreases len(es) - k, 0
+{
+  checks(cx, o.sc, o.p, f, indent, es, what, k + 1, acc + o.text)
+}
+
+// Checks only when the function is checked at run time.
+fn checks_if(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, indent: string, es: seq<typed.TExpr>, what: string) -> Out {
+  if sc.checking { checks(cx, sc, p, f, indent, es, what, 0, "") } else { Out("", sc, p) }
+}
+
+// --- the in-place updates ----------------------------------------------------------------------
+
+// Is v built from the variable x and nothing else refers to x (a local, not a reference)? Then x
+// changes in place: `x = x + [y]` is a push, `x = put(x, k, y)` an insert.
+fn is_var(e: typed.TExpr, x: string) -> bool {
+  match e.kind { KVar(y) => y == x, _ => false }
+}
+
+fn in_place(v: typed.TExpr, x: string) -> bool {
+  match v.kind {
+    KConcat(a, _) => is_var(a, x),
+    KCol(op, xs) => ((op == "Put" && len(xs) == 3) || ((op == "MapRemove" || op == "SetAdd" || op == "SetRemove") && len(xs) == 2)) && is_var(xs[0], x),
+    _ => false,
+  }
+}
+
+fn in_place_text(cx: Cx, sc: Sc, n: nat, x: string, v: typed.TExpr) -> string {
+  match v.kind {
+    KConcat(_, tail) => match tail.kind {
+      KSeq(ys) => if len(ys) == 1 { rs_name(x) + ".push(" + as_ty(cx, sc, n, ys[0], match tail.ty { TSeq(t) => t, _ => ys[0].ty }) + ");" }
+                  else { rs_name(x) + ".extend(" + own(cx, sc, n, tail) + ");" },
+      _ => rs_name(x) + ".extend(" + own(cx, sc, n, tail) + ");",
+    },
+    KCol(op, _) =>
+      if op == "Put" { rs_name(x) + ".insert(" + sub_or(cx, sc, n, v, 1, 5, put_key(v)) + ", " + sub_or(cx, sc, n, v, 2, 5, put_value(v)) + ");" }
+      else if op == "SetAdd" { rs_name(x) + ".insert(" + sub_or(cx, sc, n, v, 1, 2, typed.TError) + ");" }
+      else { rs_name(x) + ".remove(" + sub_or(cx, sc, n, v, 1, 3, typed.TError) + ");" },
+    _ => "",
+  }
+}
+
+// --- statements --------------------------------------------------------------------------------
+
+fn line(indent: string, text: string) -> string {
+  indent + text + "\n"
+}
+
+fn is_true(e: typed.TExpr) -> bool {
+  match e.kind { KBool(b) => b, _ => false }
+}
+
+fn result_ty(sc: Sc, e: typed.TExpr) -> typed.Ty {
+  if "quod result" in sc.types { sc.types["quod result"] } else { e.ty }
+}
+
+fn assigned_ty(sc: Sc, x: string, v: typed.TExpr) -> typed.Ty {
+  if x in sc.types { sc.types[x] } else { v.ty }
+}
+
+// One statement. A let binds an owned value (no longer a reference); a block's names end with it.
+fn stmt(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, indent: string, s: typed.TStmt) -> Out
+  decreases s, 3
+{
+  match s.kind {
+    TAssign(x, v) =>
+      if in_place(v, x) && !(x in sc.refs) { Out(line(indent, in_place_text(cx, sc, p.n, x, v)), sc, after(cx, p, v)) }
+      else { Out(line(indent, rs_name(x) + " = " + as_ty(cx, sc, p.n, v, assigned_ty(sc, x, v)) + ";"), sc, after(cx, p, v)) },
+    TLet(mu, x, t, v) =>
+      Out(line(indent, "let " + (if mu { "mut " } else { "" }) + rs_name(x) + ": " + rs_type(cx, t) + " = " + as_ty(cx, sc, p.n, v, t) + ";"),
+          sc with { refs: remove(sc.refs, x), types: put(sc.types, x, t) }, after(cx, p, v)),
+    TIf(c, _, b) =>
+      if_text(cx, sc, f, indent, s, line(indent, "if " + value(cx, sc, p.n, c) + " {"),
+              block(cx, sc, after(cx, p, c), f, indent + "    ", s, 0, 0, ""), len(b) == 0),
+    TWhile(c, invs, _, _) =>
+      while_text(cx, sc, f, indent, s, invs,
+                 line(indent, if is_true(c) { "loop {" } else { "while " + value(cx, sc, p.n, c) + " {" }),
+                 checks_if(cx, sc, after(cx, p, c), f, indent + "    ", invs, "invariant")),
+    TAssert(e) => if sc.checking { check(cx, sc, p, f, indent, e, "assertion") } else { Out("", sc, p) },
+    TReturn(e) =>
+      if sc.checking && len(f.post) > 0 {
+        return_checked(cx, sc, f, indent, line(indent, "{") + line(indent, "    let quod_result: " + rs_type(cx, result_ty(sc, e)) + " = " + as_ty(cx, sc, p.n, e, result_ty(sc, e)) + ";"),
+                       checks(cx, sc, after(cx, p, e), f, indent + "    ", f.post, "postcondition", 0, ""))
+      }
+      else { Out(line(indent, "return " + as_ty(cx, sc, p.n, e, result_ty(sc, e)) + ";"), sc, after(cx, p, e)) },
+  }
+}
+
+fn return_checked(cx: Cx, sc: Sc, f: typed.TFn, indent: string, head: string, o: Out) -> Out {
+  Out(head + o.text + line(indent, "    return quod_result;") + line(indent, "}"), sc, o.p)
+}
+
+// `if c { a } else { b }`: the else block, if any, with the names in scope before the if.
+fn if_text(cx: Cx, sc: Sc, f: typed.TFn, indent: string, s: typed.TStmt, head: string, a: Out, no_else: bool) -> Out
+  decreases s, 2
+{
+  if no_else { Out(head + a.text + line(indent, "}"), sc, a.p) }
+  else { else_text(sc, indent, head, a, block(cx, sc, a.p, f, indent + "    ", s, 1, 0, "")) }
+}
+
+fn else_text(sc: Sc, indent: string, head: string, a: Out, b: Out) -> Out {
+  Out(head + a.text + line(indent, "} else {") + b.text + line(indent, "}"), sc, b.p)
+}
+
+// `while c { body }`: the invariants checked at the start of every iteration and after the last.
+fn while_text(cx: Cx, sc: Sc, f: typed.TFn, indent: string, s: typed.TStmt, invs: seq<typed.TExpr>, head: string, first: Out) -> Out
+  decreases s, 2
+{
+  while_end(cx, sc, f, indent, invs, head + first.text, block(cx, sc, first.p, f, indent + "    ", s, 0, 0, ""))
+}
+
+fn while_end(cx: Cx, sc: Sc, f: typed.TFn, indent: string, invs: seq<typed.TExpr>, head: string, body: Out) -> Out {
+  while_close(sc, head + body.text + line(indent, "}"), checks_if(cx, sc, body.p, f, indent, invs, "invariant"))
+}
+
+fn while_close(sc: Sc, text: string, o: Out) -> Out {
+  Out(text + o.text, sc, o.p)
+}
+
+// A lemma call is a proof step: erased.
+fn is_lemma_let(s: typed.TStmt) -> bool {
+  match s.kind { TLet(_, x, _, _) => codegen.is_lemma_binding(x), _ => false }
+}
+
+// The statements of a block of s (0: of an if or a while, 1: the else block) from k.
+fn block(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, indent: string, s: typed.TStmt, which: nat, k: nat, acc: string) -> Out
+  decreases s, 1, codegen.block_len(s, which) - k, 2
+{
+  if k >= codegen.block_len(s, which) { Out(acc, sc, p) }
+  else if is_lemma_let(codegen.block_at(s, which, k)) { block(cx, sc, p, f, indent, s, which, k + 1, acc) }
+  else { block_next(cx, f, indent, s, which, k, acc, stmt(cx, sc, p, f, indent, codegen.block_at(s, which, k))) }
+}
+
+fn block_next(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, which: nat, k: nat, acc: string, o: Out) -> Out
+  requires k < codegen.block_len(s, which)
+  decreases s, 1, codegen.block_len(s, which) - k, 1
+{
+  block(cx, o.sc, o.p, f, indent, s, which, k + 1, acc + o.text)
+}
+
+// --- functions ---------------------------------------------------------------------------------
+
+// The names a block assigns, at any depth: a parameter assigned is a local of its own.
+fn assigned_in(s: typed.TStmt, which: nat, k: nat) -> set<string>
+  decreases s, 1, codegen.block_len(s, which) - k
+{
+  if k >= codegen.block_len(s, which) { set_of([]) }
+  else { union(assigned_by(codegen.block_at(s, which, k)), assigned_in(s, which, k + 1)) }
+}
+
+fn assigned_by(s: typed.TStmt) -> set<string>
+  decreases s, 2
+{
+  match s.kind {
+    TAssign(x, _) => set_of([x]),
+    TIf(_, _, _) => union(assigned_in(s, 0, 0), assigned_in(s, 1, 0)),
+    TWhile(_, _, _, _) => assigned_in(s, 0, 0),
+    _ => set_of([]),
+  }
+}
+
+fn assigned(f: typed.TFn) -> set<string> {
+  match f.body {
+    TStmtBody(items) => assigned_in(codegen.holder(items), 0, 0),
+    TExprBody(_) => set_of([]),
+  }
+}
+
+fn param_list(cx: Cx, ps: seq<typed.TParam>, k: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { "" } else { codegen.comma(k) + rs_name(ps[k].name) + ": " + param_type(cx, ps[k].ty) + param_list(cx, ps, k + 1) }
+}
+
+fn arg_list(ps: seq<typed.TParam>, k: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { "" } else { codegen.comma(k) + rs_name(ps[k].name) + arg_list(ps, k + 1) }
+}
+
+fn signature(cx: Cx, f: typed.TFn, name: string) -> string {
+  "fn " + name + "(" + param_list(cx, f.params, 0) + ") -> " + rs_type(cx, f.ret)
+}
+
+// The parameters held by reference: those that are not `Copy`, but those in `but`.
+fn ref_params(cx: Cx, ps: seq<typed.TParam>, but: set<string>, k: nat) -> set<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { set_of([]) }
+  else if is_copy(cx, ps[k].ty) || ps[k].name in but { ref_params(cx, ps, but, k + 1) }
+  else { add(ref_params(cx, ps, but, k + 1), ps[k].name) }
+}
+
+fn param_types(ps: seq<typed.TParam>, k: nat, acc: map<string, typed.Ty>) -> map<string, typed.Ty>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { acc } else { param_types(ps, k + 1, put(acc, ps[k].name, ps[k].ty)) }
+}
+
+// The requires a public function checks at its boundary (the cheap ones) or leaves to its caller.
+fn boundary(es: seq<typed.TExpr>, cheap: bool, k: nat) -> seq<typed.TExpr>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] }
+  else if !is_true(es[k]) && codegen.cheap(es[k]) == cheap { [es[k]] + boundary(es, cheap, k + 1) }
+  else { boundary(es, cheap, k + 1) }
+}
+
+fn doc_lines(cx: Cx, es: seq<typed.TExpr>, head: string, tail: string, k: nat) -> seq<string>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] } else { [head + codegen.etext(cx.data, es[k]) + tail] + doc_lines(cx, es, head, tail, k + 1) }
+}
+
+fn nat_list_lines(ps: seq<typed.TParam>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] }
+  else if codegen.nat_in_list(ps[k].ty) { ["NOT CHECKED, the caller's duty: every integer of " + ps[k].name + " is >= 0"] + nat_list_lines(ps, k + 1) }
+  else { nat_list_lines(ps, k + 1) }
+}
+
+fn doc(cx: Cx, d: typed.TFn) -> seq<string> {
+  doc_lines(cx, boundary(d.pre, true, 0), "requires ", " (checked)", 0)
+  + doc_lines(cx, boundary(d.pre, false, 0), "NOT CHECKED, the caller's duty: requires ", "", 0)
+  + nat_list_lines(d.params, 0) + doc_lines(cx, d.post, "ensures ", "", 0) + doc_lines(cx, d.props, "property ", "", 0)
+}
+
+fn doc_text(ls: seq<string>, k: nat) -> string
+  decreases len(ls) - k
+{
+  if k >= len(ls) { "" } else { "/// " + ls[k] + "\n" + doc_text(ls, k + 1) }
+}
+
+// A text inside the format string of `assert!`: backslashes, quotes and braces escaped.
+fn format_text(s: string, k: nat) -> string
+  decreases len(s) - k
+{
+  if k >= len(s) { "" }
+  else if s[k] == '\\' { "\\\\" + format_text(s, k + 1) }
+  else if s[k] == '"' { "\\\"" + format_text(s, k + 1) }
+  else if s[k] == '{' { "{{" + format_text(s, k + 1) }
+  else if s[k] == '}' { "}}" + format_text(s, k + 1) }
+  else { [s[k]] + format_text(s, k + 1) }
+}
+
+// A Rust caller proves nothing: a `nat` is a requires the proofs rely on.
+fn nat_asserts(cx: Cx, f: typed.TFn, k: nat) -> string
+  decreases len(f.params) - k
+{
+  if k >= len(f.params) { "" }
+  else if f.params[k].ty == typed.TNat {
+    "    assert!(" + (if cx.big { "!" + rs_name(f.params[k].name) + ".is_negative()" } else { rs_name(f.params[k].name) + " >= 0" })
+    + ", \"" + f.name + ": argument " + f.params[k].name + " must be >= 0\");\n" + nat_asserts(cx, f, k + 1)
+  }
+  else { nat_asserts(cx, f, k + 1) }
+}
+
+fn requires_asserts(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, es: seq<typed.TExpr>, k: nat, acc: string) -> Out
+  decreases len(es) - k
+{
+  if k >= len(es) { Out(acc, sc, p) }
+  else {
+    requires_asserts(cx, sc, after(cx, p, es[k]), f, es, k + 1,
+                     acc + "    assert!(" + value(cx, sc, p.n, es[k]) + ", \"" + format_text(f.name + ": requires " + codegen.etext(cx.data, es[k]), 0) + "\");\n")
+  }
+}
+
+// The public function: its contracts as documentation, then what is cheap to check of its requires,
+// then the call of the implementation.
+fn public_fn(cx: Cx, p: Pos, d: typed.TFn, f: typed.TFn) -> Out {
+  public_end(f, doc_text(doc(cx, d) + (if len(doc(cx, d)) > 0 { ["(proved by quod)"] } else { [] }), 0)
+                + "pub " + signature(cx, f, rs_name(f.name)) + " {\n" + nat_asserts(cx, d, 0),
+             requires_asserts(cx, Sc(ref_params(cx, d.params, set_of([]), 0), map_of([]), false), p, d, boundary(d.pre, true, 0), 0, ""))
+}
+
+fn public_end(f: typed.TFn, head: string, o: Out) -> Out {
+  Out(head + o.text + "    quod_f_" + f.name + "(" + arg_list(f.params, 0) + ")\n}\n\n", o.sc, o.p)
+}
+
+// A parameter the body changes (a tail call made a loop) becomes a local of its own.
+fn param_copies(cx: Cx, ps: seq<typed.TParam>, names: set<string>, k: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { "" }
+  else if ps[k].name in names {
+    "    let mut " + rs_name(ps[k].name) + ": " + rs_type(cx, ps[k].ty) + " = "
+    + (if is_copy(cx, ps[k].ty) { rs_name(ps[k].name) } else { rs_name(ps[k].name) + ".clone()" }) + ";\n" + param_copies(cx, ps, names, k + 1)
+  }
+  else { param_copies(cx, ps, names, k + 1) }
+}
+
+fn ends_with_return(items: seq<typed.TStmt>) -> bool {
+  len(items) > 0 && (match items[len(items) - 1].kind { TReturn(_) => true, _ => false })
+}
+
+// The body of the implementation, after its checked requires.
+fn body_text(cx: Cx, f: typed.TFn, pre: Out) -> Out {
+  match f.body {
+    TExprBody(e) =>
+      if pre.sc.checking && len(f.post) > 0 { join_out(pre, stmt(cx, pre.sc, pre.p, f, "    ", typed.TStmt(typed.TReturn(e), e.start, e.stop))) }
+      else { Out(pre.text + "    " + as_ty(cx, pre.sc, pre.p.n, e, f.ret) + "\n", pre.sc, after(cx, pre.p, e)) },
+    TStmtBody(items) =>
+      stmts_end(items, join_out(pre, block(cx, pre.sc, pre.p, f, "    ", codegen.holder(items), 0, 0, ""))),
+  }
+}
+
+fn join_out(a: Out, b: Out) -> Out {
+  Out(a.text + b.text, b.sc, b.p)
+}
+
+// Every path returned: Rust does not know it of a loop or of an if whose branches return.
+fn stmts_end(items: seq<typed.TStmt>, o: Out) -> Out {
+  if ends_with_return(items) { o } else { Out(o.text + "    unreachable!()\n", o.sc, o.p) }
+}
+
+// How the function runs: as written if it is checked at run time (or run by a checked function),
+// otherwise with its tail calls made a loop.
+fn runs_as(cx: Cx, f: typed.TFn, checks: set<string>) -> typed.TFn {
+  if f.name in checks || (match f.run_by { Some(r) => r in checks, None => false }) { f } else { codegen.tail_to_loop(cx.data, f) }
+}
+
+// The implementation, `quod_f_name`, which Quod code calls with proved arguments.
+fn impl_fn(cx: Cx, p: Pos, f: typed.TFn, checked: bool) -> Out {
+  body_text(cx, f,
+            with_text(checks_if(cx, Sc(ref_params(cx, f.params, assigned(f), 0), put(param_types(f.params, 0, map_of([])), "quod result", f.ret), checked), p,
+                                f, "    ", f.pre, "precondition"),
+                      "pub(super) " + signature(cx, f, "quod_f_" + f.name) + " {\n" + param_copies(cx, f.params, assigned(f), 0)))
+}
+
+fn with_text(o: Out, head: string) -> Out {
+  Out(head + o.text, o.sc, o.p)
+}
+
+// A function of the module: for a public one, `name`, which checks what is cheap to check of its
+// requires, then calls the implementation; the implementation, which the other modules call too.
+fn function(cx: Cx, p: Pos, d: typed.TFn, checks: set<string>) -> Out {
+  if d.is_private { fn_end(impl_fn(cx, p, runs_as(cx, d, checks), d.name in checks)) }
+  else { fn_rest(cx, d, checks, public_fn(cx, p, d, runs_as(cx, d, checks))) }
+}
+
+fn fn_rest(cx: Cx, d: typed.TFn, checks: set<string>, pub_part: Out) -> Out {
+  with_text(fn_end(impl_fn(cx, pub_part.p, runs_as(cx, d, checks), d.name in checks)), pub_part.text)
+}
+
+fn fn_end(o: Out) -> Out {
+  Out(o.text + "}\n", o.sc, o.p)
 }
 
 // --- the runtime -------------------------------------------------------------------------------

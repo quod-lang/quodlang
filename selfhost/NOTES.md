@@ -581,3 +581,19 @@ place of `CodegenCSharp.generate`, modes `proved`, `checked`, `big`, `big+checke
   from `place_path`, and the slice counted twice went through `fresh_before`: the solver could not
   show that the direct recursive value was a `nat`. Verified: 2,074 obligations with the modules
   it imports (598 of its own), in 4 min 40 s.
+- **Step 3 (11 December 2026).** The statements and the functions, about 470 lines: `stmt` and
+  `block` (a `let` binds an owned value, a block's names end with it), the in-place updates
+  (`push`, `extend`, `insert`, `remove` on a local that is not a reference), the checks at run time
+  (`check`: the message names the function, the contract by `codegen.etext` and the values of the
+  parameters but the capabilities), `return` with the ensures checked, the invariants checked
+  before every iteration and after the last, and `function`: the public function (its contracts
+  as documentation, the `nat` parameters and the cheap requires asserted, the call) and the
+  implementation (a parameter the body assigns copied to a local, the requires checked, the body,
+  `unreachable!()` after a block that does not end with a return), after `tail_to_loop` unless it
+  is checked. Between statements and from one function to the next the position
+  `Pos { n, refused }` is passed on: the counter of names and the first refusal, each expression
+  adding its own (`after`). Compared with `Gen.Function` (one `Gen` per program and mode, so that
+  the counter goes on as in a module): the same text for the 10,730 functions of the 614 programs
+  in four modes (`i64` or `big`, proved or every function checked) and the same 6 refusals.
+  Not reached: the comment for a contract that reads the model of a capability (such programs are
+  refused before). Verified the first time: 2,278 obligations (802 of its own), in 11 min 30 s.
