@@ -1,0 +1,1047 @@
+// Sealed contracts (Seal.fs of the F# quod): a person records the contract of a function in
+// `contracts.lock`, and from then on a program whose contract differs is refused before anything
+// is proved, unless the new contract is a proposal (its clauses changed, nothing else), which the
+// program then proves to refine the sealed one with two lemmas.
+//
+// What is recorded is the contract as text: the signature and the clauses as the printer writes
+// them, then the definition of each function of the program that the contract calls, directly or
+// through another (`  uses fn ...`). Names are written as the function's own file writes them.
+// The paths, the lock file and the diagnostics are the host's (driver.rs): here, the tree and text.
+
+import lexer
+import option
+import parser
+import printer
+import strings
+import tree
+
+// The functions of the program are walked with fuel, far more than any program needs.
+fn deep() -> nat {
+  1000000
+}
+
+// --- what a contract calls ---------------------------------------------------------------------
+
+fn calls_in(fuel: nat, e: tree.Expr) -> seq<string>
+  decreases fuel, 0
+{
+  if fuel == 0 { [] }
+  else {
+    let f = fuel - 1;
+    match e.kind {
+      ECall(g, args) => [g] + calls_all(f, args, 0),
+      ESeq(xs) => calls_all(f, xs, 0),
+      ETuple(xs) => calls_all(f, xs, 0),
+      EIndex(a, b) => calls_in(f, a) + calls_in(f, b),
+      EBinary(_, a, b) => calls_in(f, a) + calls_in(f, b),
+      EMember(a, b) => calls_in(f, a) + calls_in(f, b),
+      ESlice(a, b, c) => calls_in(f, a) + calls_opt(f, b) + calls_opt(f, c),
+      EProj(a, _) => calls_in(f, a),
+      EField(a, _) => calls_in(f, a),
+      EUnary(_, a) => calls_in(f, a),
+      EWith(a, _, vs) => calls_in(f, a) + calls_all(f, vs, 0),
+      EMatch(a, arms) => calls_in(f, a) + calls_arms(f, arms, 0),
+      EIf(a, b, c) => calls_in(f, a) + calls_in(f, b) + calls_in(f, c),
+      EQuant(_, _, a, b, c) => calls_in(f, a) + calls_in(f, b) + calls_in(f, c),
+      EQuantIn(_, _, a, b) => calls_in(f, a) + calls_in(f, b),
+      _ => [],
+    }
+  }
+}
+
+fn calls_opt(fuel: nat, x: option.Option<tree.Expr>) -> seq<string>
+  decreases fuel, 1
+{
+  match x {
+    Some(e) => calls_in(fuel, e),
+    None => [],
+  }
+}
+
+fn calls_all(fuel: nat, xs: seq<tree.Expr>, k: nat) -> seq<string>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] } else { calls_in(fuel, xs[k]) + calls_all(fuel, xs, k + 1) }
+}
+
+fn calls_arms(fuel: nat, arms: seq<tree.Arm>, k: nat) -> seq<string>
+  decreases fuel, 1, len(arms) - k
+{
+  if k >= len(arms) { [] } else { calls_in(fuel, arms[k].body) + calls_arms(fuel, arms, k + 1) }
+}
+
+fn calls_stmt(fuel: nat, s: tree.Stmt) -> seq<string>
+  decreases fuel, 0
+{
+  if fuel == 0 { [] }
+  else {
+    let f = fuel - 1;
+    match s.kind {
+      SLet(_, _, _, v) => calls_in(f, v),
+      SAssign(_, v) => calls_in(f, v),
+      SAssert(v) => calls_in(f, v),
+      SReturn(v) => calls_in(f, v),
+      SFinal(v) => calls_in(f, v),
+      SIf(c, a, _, b) => calls_in(f, c) + calls_stmts(f, a, 0) + calls_stmts(f, b, 0),
+      SWhile(c, invs, d, body) => calls_in(f, c) + calls_all(f, invs, 0) + calls_opt(f, d) + calls_stmts(f, body, 0),
+      SUse(name, args) => [name] + calls_all(f, args, 0),
+      SMatch(x, arms) => calls_in(f, x) + calls_sarms(f, arms, 0),
+    }
+  }
+}
+
+fn calls_stmts(fuel: nat, xs: seq<tree.Stmt>, k: nat) -> seq<string>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] } else { calls_stmt(fuel, xs[k]) + calls_stmts(fuel, xs, k + 1) }
+}
+
+fn calls_sarms(fuel: nat, arms: seq<tree.SArm>, k: nat) -> seq<string>
+  decreases fuel, 2, len(arms) - k
+{
+  if k >= len(arms) { [] } else { calls_stmts(fuel, arms[k].body, 0) + calls_sarms(fuel, arms, k + 1) }
+}
+
+fn calls_relax(r: option.Option<tree.Loose>) -> seq<string> {
+  match r {
+    Some(l) => calls_in(deep(), l.relation),
+    None => [],
+  }
+}
+
+// What the clauses of a function call (not its body, not its measure)
+fn clause_calls(f: tree.FnDecl) -> seq<string> {
+  calls_all(deep(), f.pre, 0) + calls_all(deep(), f.post, 0) + calls_all(deep(), f.props, 0) + calls_relax(f.relax)
+}
+
+fn calls_of_fn(f: tree.FnDecl) -> seq<string> {
+  clause_calls(f) + calls_opt(deep(), f.measure)
+    + (match f.body { ExprBody(e) => calls_in(deep(), e), StmtBody(items) => calls_stmts(deep(), items, 0) })
+}
+
+// --- names as a file writes them ---------------------------------------------------------------
+
+// A renaming: the names of a module without their `m.` (strip), or the names of the module m
+// given their `m.` when the program has them (qualify).
+struct Ren {
+  strip: string,
+  qualify: string,
+  names: set<string>,
+}
+
+fn renamed(r: Ren, n: string) -> string {
+  if len(r.strip) > 0 && strings.starts_with(n, r.strip) { n[len(r.strip)..] }
+  else if len(r.qualify) > 0 && strings.find(n, ".") < 0 && (r.qualify + "." + n) in r.names { r.qualify + "." + n }
+  else { n }
+}
+
+fn ren_ty(fuel: nat, r: Ren, t: tree.Ty) -> tree.Ty
+  decreases fuel, 0
+{
+  if fuel == 0 { t }
+  else {
+    match t {
+      TySeq(e) => tree.TySeq(ren_ty(fuel - 1, r, e)),
+      TyMap(k, v) => tree.TyMap(ren_ty(fuel - 1, r, k), ren_ty(fuel - 1, r, v)),
+      TySet(e) => tree.TySet(ren_ty(fuel - 1, r, e)),
+      TyTuple(ts) => tree.TyTuple(ren_tys(fuel - 1, r, ts, 0)),
+      TyNamed(n, args) => tree.TyNamed(renamed(r, n), ren_tys(fuel - 1, r, args, 0)),
+      _ => t,
+    }
+  }
+}
+
+fn ren_tys(fuel: nat, r: Ren, ts: seq<tree.Ty>, k: nat) -> seq<tree.Ty>
+  decreases fuel, 1, len(ts) - k
+{
+  if k >= len(ts) { [] } else { [ren_ty(fuel, r, ts[k])] + ren_tys(fuel, r, ts, k + 1) }
+}
+
+fn ren_expr(fuel: nat, r: Ren, e: tree.Expr) -> tree.Expr
+  decreases fuel, 0
+{
+  if fuel == 0 { e }
+  else {
+    let f = fuel - 1;
+    e with { kind: match e.kind {
+      ESeq(xs) => tree.ESeq(ren_all(f, r, xs, 0)),
+      ETuple(xs) => tree.ETuple(ren_all(f, r, xs, 0)),
+      EIndex(a, b) => tree.EIndex(ren_expr(f, r, a), ren_expr(f, r, b)),
+      ESlice(a, b, c) => tree.ESlice(ren_expr(f, r, a), ren_opt(f, r, b), ren_opt(f, r, c)),
+      EProj(a, k) => tree.EProj(ren_expr(f, r, a), k),
+      EField(a, n) => tree.EField(ren_expr(f, r, a), n),
+      EWith(a, ns, vs) => tree.EWith(ren_expr(f, r, a), ns, ren_all(f, r, vs, 0)),
+      EMatch(a, arms) => tree.EMatch(ren_expr(f, r, a), ren_arms(f, r, arms, 0)),
+      ECall(g, args) => tree.ECall(renamed(r, g), ren_all(f, r, args, 0)),
+      EUnary(op, a) => tree.EUnary(op, ren_expr(f, r, a)),
+      EBinary(op, a, b) => tree.EBinary(op, ren_expr(f, r, a), ren_expr(f, r, b)),
+      EIf(a, b, c) => tree.EIf(ren_expr(f, r, a), ren_expr(f, r, b), ren_expr(f, r, c)),
+      EQuant(q, v, a, b, c) => tree.EQuant(q, v, ren_expr(f, r, a), ren_expr(f, r, b), ren_expr(f, r, c)),
+      EMember(a, b) => tree.EMember(ren_expr(f, r, a), ren_expr(f, r, b)),
+      EQuantIn(q, v, a, b) => tree.EQuantIn(q, v, ren_expr(f, r, a), ren_expr(f, r, b)),
+      _ => e.kind,
+    } }
+  }
+}
+
+fn ren_opt(fuel: nat, r: Ren, x: option.Option<tree.Expr>) -> option.Option<tree.Expr>
+  decreases fuel, 1
+{
+  match x {
+    Some(e) => option.Some(ren_expr(fuel, r, e)),
+    None => option.None,
+  }
+}
+
+fn ren_all(fuel: nat, r: Ren, xs: seq<tree.Expr>, k: nat) -> seq<tree.Expr>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] } else { [ren_expr(fuel, r, xs[k])] + ren_all(fuel, r, xs, k + 1) }
+}
+
+fn ren_arms(fuel: nat, r: Ren, arms: seq<tree.Arm>, k: nat) -> seq<tree.Arm>
+  decreases fuel, 1, len(arms) - k
+{
+  if k >= len(arms) { [] }
+  else { [arms[k] with { case: ren_case(r, arms[k].case), body: ren_expr(fuel, r, arms[k].body) }] + ren_arms(fuel, r, arms, k + 1) }
+}
+
+// "_" is the other cases, not a name
+fn ren_case(r: Ren, c: string) -> string {
+  if c == "_" { c } else { renamed(r, c) }
+}
+
+fn ren_stmt(fuel: nat, r: Ren, s: tree.Stmt) -> tree.Stmt
+  decreases fuel, 0
+{
+  if fuel == 0 { s }
+  else {
+    let f = fuel - 1;
+    s with { kind: match s.kind {
+      SLet(m, n, t, v) => tree.SLet(m, n, ren_ty_opt(f, r, t), ren_expr(f, r, v)),
+      SAssign(n, v) => tree.SAssign(n, ren_expr(f, r, v)),
+      SIf(c, a, has_else, b) => tree.SIf(ren_expr(f, r, c), ren_stmts(f, r, a, 0), has_else, ren_stmts(f, r, b, 0)),
+      SWhile(c, invs, d, b) => tree.SWhile(ren_expr(f, r, c), ren_all(f, r, invs, 0), ren_opt(f, r, d), ren_stmts(f, r, b, 0)),
+      SAssert(x) => tree.SAssert(ren_expr(f, r, x)),
+      SReturn(x) => tree.SReturn(ren_expr(f, r, x)),
+      SFinal(x) => tree.SFinal(ren_expr(f, r, x)),
+      SUse(g, args) => tree.SUse(renamed(r, g), ren_all(f, r, args, 0)),
+      SMatch(x, arms) => tree.SMatch(ren_expr(f, r, x), ren_sarms(f, r, arms, 0)),
+    } }
+  }
+}
+
+fn ren_ty_opt(fuel: nat, r: Ren, t: option.Option<tree.Ty>) -> option.Option<tree.Ty>
+  decreases fuel, 1
+{
+  match t {
+    Some(x) => option.Some(ren_ty(fuel, r, x)),
+    None => option.None,
+  }
+}
+
+fn ren_stmts(fuel: nat, r: Ren, xs: seq<tree.Stmt>, k: nat) -> seq<tree.Stmt>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] } else { [ren_stmt(fuel, r, xs[k])] + ren_stmts(fuel, r, xs, k + 1) }
+}
+
+fn ren_sarms(fuel: nat, r: Ren, arms: seq<tree.SArm>, k: nat) -> seq<tree.SArm>
+  decreases fuel, 2, len(arms) - k
+{
+  if k >= len(arms) { [] }
+  else { [arms[k] with { case: ren_case(r, arms[k].case), body: ren_stmts(fuel, r, arms[k].body, 0) }] + ren_sarms(fuel, r, arms, k + 1) }
+}
+
+fn ren_params(r: Ren, ps: seq<tree.Param>, k: nat) -> seq<tree.Param>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k] with { ty: ren_ty(deep(), r, ps[k].ty) }] + ren_params(r, ps, k + 1) }
+}
+
+fn ren_relax(r: Ren, l: option.Option<tree.Loose>) -> option.Option<tree.Loose> {
+  match l {
+    Some(x) => option.Some(x with { relation: ren_expr(deep(), r, x.relation) }),
+    None => option.None,
+  }
+}
+
+fn ren_name_opt(r: Ren, n: option.Option<string>) -> option.Option<string> {
+  match n {
+    Some(x) => option.Some(renamed(r, x)),
+    None => option.None,
+  }
+}
+
+// The module of a name of the loaded program ("" for the file that was checked), and its own name
+fn module_of(name: string) -> string {
+  if strings.find(name, ".") < 0 { "" } else { name[..strings.find(name, ".")] }
+}
+
+fn base_of(name: string) -> string {
+  if strings.find(name, ".") < 0 { name } else { name[strings.find(name, ".") + 1..] }
+}
+
+// A function with every name of its module m written as the module's file writes it (without `m.`)
+fn localize(m: string, f: tree.FnDecl) -> tree.FnDecl {
+  if len(m) == 0 { f }
+  else {
+    let r = Ren(m + ".", "", set_of([]));
+    f with {
+      name: renamed(r, f.name),
+      run_by: ren_name_opt(r, f.run_by),
+      params: ren_params(r, f.params, 0),
+      ret: ren_ty(deep(), r, f.ret),
+      pre: ren_all(deep(), r, f.pre, 0),
+      post: ren_all(deep(), r, f.post, 0),
+      props: ren_all(deep(), r, f.props, 0),
+      relax: ren_relax(r, f.relax),
+      measure: ren_opt(deep(), r, f.measure),
+      body: match f.body { ExprBody(x) => tree.ExprBody(ren_expr(deep(), r, x)), StmtBody(items) => tree.StmtBody(ren_stmts(deep(), r, items, 0)) },
+    }
+  }
+}
+
+// --- texts --------------------------------------------------------------------------------------
+
+// Two texts by the codes of their characters (an ordinal order)
+fn before(a: string, b: string, k: nat) -> bool
+  decreases len(a) - k
+{
+  if k >= len(a) { k < len(b) }
+  else if k >= len(b) { false }
+  else if code(a[k]) != code(b[k]) { code(a[k]) < code(b[k]) }
+  else { before(a, b, k + 1) }
+}
+
+// The lines of a text, a `\r` before a `\n` dropped
+fn lines_of(s: string) -> seq<string> {
+  unreturned(strings.split(s, '\n'), 0)
+}
+
+fn unreturned(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else { [if k + 1 < len(xs) && strings.ends_with(xs[k], "\r") { xs[k][..len(xs[k]) - 1] } else { xs[k] }] + unreturned(xs, k + 1) }
+}
+
+fn take_until_brace(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) || xs[k] == "{" { [] } else { [xs[k]] + take_until_brace(xs, k + 1) }
+}
+
+fn without_measure(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else if strings.starts_with(xs[k], "  decreases ") { without_measure(xs, k + 1) }
+  else { [xs[k]] + without_measure(xs, k + 1) }
+}
+
+// The signature and the clauses of a function, as the printer writes them (its measure is not part of it)
+fn contract_lines(f: tree.FnDecl) -> seq<string> {
+  without_measure(take_until_brace(strings.split(printer.fn_text(f), '\n'), 0), 0)
+}
+
+// The lines of a function as the printer writes it, without the last new line
+fn fn_lines(f: tree.FnDecl) -> seq<string> {
+  let t = printer.fn_text(f);
+  strings.split(if strings.ends_with(t, "\n") { t[..len(t) - 1] } else { t }, '\n')
+}
+
+fn indented(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { ["    " + xs[k]] + indented(xs, k + 1) }
+}
+
+// --- the block of a function --------------------------------------------------------------------
+
+// The functions of the program that `todo` calls, directly or not, from the program's own files
+fn closure(fns: map<string, tree.FnDecl>, user: set<string>, self: string, seen: set<string>, found: seq<string>, todo: seq<string>, fuel: nat) -> seq<string>
+  decreases fuel
+{
+  if fuel == 0 || len(todo) == 0 { found }
+  else if todo[0] in seen || todo[0] == self || !(todo[0] in fns) || !(todo[0] in user) { closure(fns, user, self, seen, found, todo[1..], fuel - 1) }
+  else { closure(fns, user, self, add(seen, todo[0]), found + [todo[0]], calls_of_fn(fns[todo[0]]) + todo[1..], fuel - 1) }
+}
+
+// A name with the key it is sorted by
+struct Keyed {
+  key: string,
+  name: string,
+}
+
+fn keyed_before(a: Keyed, b: Keyed) -> bool {
+  before(a.key, b.key, 0) || (a.key == b.key && before(a.name, b.name, 0))
+}
+
+fn insert_keyed(xs: seq<Keyed>, x: Keyed, k: nat) -> seq<Keyed>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [x] }
+  else if keyed_before(x, xs[k]) { [x] + xs[k..] }
+  else { [xs[k]] + insert_keyed(xs, x, k + 1) }
+}
+
+fn keyed_by_own(fns: map<string, tree.FnDecl>, m: string, names: seq<string>, k: nat, acc: seq<Keyed>) -> seq<Keyed>
+  decreases len(names) - k
+{
+  if k >= len(names) { acc }
+  else if names[k] in fns { keyed_by_own(fns, m, names, k + 1, insert_keyed(acc, Keyed(localize(m, fns[names[k]]).name, names[k]), 0)) }
+  else { keyed_by_own(fns, m, names, k + 1, acc) }
+}
+
+fn definitions(fns: map<string, tree.FnDecl>, m: string, used: seq<Keyed>, k: nat) -> seq<string>
+  decreases len(used) - k
+{
+  if k >= len(used) || !(used[k].name in fns) { [] }
+  else {
+    let lines = fn_lines(localize(m, fns[used[k].name]));
+    (if len(lines) == 0 { [] } else { ["  uses " + lines[0]] + indented(lines[1..], 0) }) + definitions(fns, m, used, k + 1)
+  }
+}
+
+// The block of a function: its contract, then the definition of each function of the program that
+// the contract uses (`user`: the program's own functions, not the standard library's), sorted by
+// their name as f's file writes them. Names are written as f's own file writes them.
+fn block(fns: map<string, tree.FnDecl>, user: set<string>, f: tree.FnDecl) -> seq<string> {
+  let m = module_of(f.name);
+  let used = closure(fns, user, f.name, set_of([]), [], clause_calls(f), deep());
+  contract_lines(localize(m, f)) + definitions(fns, m, keyed_by_own(fns, m, used, 0, []), 0)
+}
+
+// --- the lock file ------------------------------------------------------------------------------
+
+// A sealed function: its file (relative to the lock, with `/`), its name, its block
+struct Entry {
+  file: string,
+  fn_name: string,
+  lines: seq<string>,
+}
+
+// A function of the program, as the lock would hold it, with its declaration
+struct Current {
+  entry: Entry,
+  decl: tree.FnDecl,
+}
+
+fn header() -> seq<string> {
+  ["quod-lock 1",
+   "# The sealed contracts of this program. A person writes this file with `quod seal`; an agent reads it and does not change it.",
+   "# A function whose contract no longer matches is refused before anything is proved."]
+}
+
+// While the lock is read: the entries so far, the file they are in, and the function being read
+struct Reading {
+  entries: seq<Entry>,
+  file: string,
+  open: bool,
+  name: string,
+  lines: seq<string>,
+}
+
+fn flushed(r: Reading) -> Reading {
+  if r.open { Reading(r.entries + [Entry(r.file, r.name, r.lines)], r.file, false, "", []) } else { r }
+}
+
+fn name_before_paren(s: string) -> string {
+  strings.trim(if strings.find(s, "(") < 0 { s } else { s[..strings.find(s, "(")] })
+}
+
+fn read_lines(xs: seq<string>, k: nat, r: Reading) -> Reading
+  decreases len(xs) - k
+{
+  if k >= len(xs) { flushed(r) }
+  else if strings.starts_with(xs[k], "file ") {
+    let f = flushed(r);
+    read_lines(xs, k + 1, f with { file: strings.trim(xs[k][5..]) })
+  }
+  else if strings.starts_with(xs[k], "fn ") {
+    let f = flushed(r);
+    read_lines(xs, k + 1, Reading(f.entries, f.file, true, name_before_paren(xs[k][3..]), [xs[k]]))
+  }
+  else if strings.starts_with(xs[k], " ") && r.open { read_lines(xs, k + 1, r with { lines: r.lines + [xs[k]] }) }
+  // "quod-lock 1", a comment, a blank line: nothing
+  else { read_lines(xs, k + 1, r) }
+}
+
+// The entries of a lock: `file NAME` opens a file, `fn ...` (at the left) a function, the lines that are indented are its block
+fn parse_lock(text: string) -> seq<Entry> {
+  read_lines(lines_of(text), 0, Reading([], "", false, "", [])).entries
+}
+
+fn entry_before(a: Entry, b: Entry) -> bool {
+  before(a.file, b.file, 0) || (a.file == b.file && before(a.fn_name, b.fn_name, 0))
+}
+
+fn insert_entry(xs: seq<Entry>, x: Entry, k: nat) -> seq<Entry>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [x] }
+  else if entry_before(x, xs[k]) { [x] + xs[k..] }
+  else { [xs[k]] + insert_entry(xs, x, k + 1) }
+}
+
+fn sorted_entries(xs: seq<Entry>, k: nat, acc: seq<Entry>) -> seq<Entry>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { sorted_entries(xs, k + 1, insert_entry(acc, xs[k], 0)) }
+}
+
+fn lines_text(xs: seq<string>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" } else { xs[k] + "\n" + lines_text(xs, k + 1) }
+}
+
+fn entries_text(xs: seq<Entry>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" }
+  else {
+    (if k == 0 || xs[k - 1].file != xs[k].file { "\nfile " + xs[k].file + "\n" } else { "" }) + lines_text(xs[k].lines, 0) + entries_text(xs, k + 1)
+  }
+}
+
+// The lock as text: by file, then by function
+fn render(entries: seq<Entry>) -> string {
+  lines_text(header(), 0) + entries_text(sorted_entries(entries, 0, []), 0)
+}
+
+// --- what the program has -----------------------------------------------------------------------
+
+fn by_name(fs: seq<tree.FnDecl>, k: nat, acc: map<string, tree.FnDecl>) -> map<string, tree.FnDecl>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { by_name(fs, k + 1, put(acc, fs[k].name, fs[k])) }
+}
+
+// The file of a function as the lock names it: its module's (only the program's own modules are in
+// `files`), or the file that was checked
+fn file_of(files: map<string, string>, root: string, name: string) -> option.Option<string> {
+  if len(module_of(name)) == 0 { option.Some(root) }
+  else if module_of(name) in files { option.Some(files[module_of(name)]) }
+  else { option.None }
+}
+
+fn user_names(files: map<string, string>, fs: seq<tree.FnDecl>, k: nat, acc: set<string>) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else { user_names(files, fs, k + 1, if option.is_some(file_of(files, "", fs[k].name)) { add(acc, fs[k].name) } else { acc }) }
+}
+
+fn blocks_from(fns: map<string, tree.FnDecl>, user: set<string>, files: map<string, string>, root: string, fs: seq<tree.FnDecl>, k: nat) -> seq<Current>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else if fs[k].is_lemma { blocks_from(fns, user, files, root, fs, k + 1) }
+  else {
+    match file_of(files, root, fs[k].name) {
+      Some(p) => [Current(Entry(p, base_of(fs[k].name), block(fns, user, fs[k])), fs[k])] + blocks_from(fns, user, files, root, fs, k + 1),
+      None => blocks_from(fns, user, files, root, fs, k + 1),
+    }
+  }
+}
+
+// The blocks of every function of the program that has a file of its own: `files` gives the file of
+// each of the program's own modules, `root` that of the file that was checked, both as the lock names them
+fn current_blocks(prog: tree.Program, files: map<string, string>, root: string) -> seq<Current> {
+  blocks_from(by_name(prog.fns, 0, map_of([])), user_names(files, prog.fns, 0, set_of([])), files, root, prog.fns, 0)
+}
+
+// --- what differs ------------------------------------------------------------------------------
+
+fn clauses_of(kind: string, lines: seq<string>, k: nat) -> seq<string>
+  decreases len(lines) - k
+{
+  if k >= len(lines) { [] }
+  else if strings.starts_with(lines[k], "  " + kind + " ") { [lines[k][3 + len(kind)..]] + clauses_of(kind, lines, k + 1) }
+  else { clauses_of(kind, lines, k + 1) }
+}
+
+struct Numbered {
+  at: nat,
+  text: string,
+}
+
+fn index_of(xs: seq<string>, x: string, k: nat) -> int
+  decreases len(xs) - k
+{
+  if k >= len(xs) { -1 } else if xs[k] == x { k } else { index_of(xs, x, k + 1) }
+}
+
+fn has(xs: seq<string>, x: string) -> bool {
+  index_of(xs, x, 0) >= 0
+}
+
+// The clauses of xs that ys does not have, each y used once, with their place in xs
+fn unmatched(xs: seq<string>, pool: seq<string>, k: nat) -> seq<Numbered>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else if index_of(pool, xs[k], 0) >= 0 {
+    let i = index_of(pool, xs[k], 0);
+    unmatched(xs, (if i < len(pool) { pool[..i] + pool[i + 1..] } else { pool }), k + 1)
+  }
+  else { [Numbered(k, xs[k])] + unmatched(xs, pool, k + 1) }
+}
+
+fn changed_lines(kind: string, gone: seq<Numbered>, fresh: seq<Numbered>, k: nat, n: nat) -> seq<string>
+  decreases n - k
+{
+  if k >= n || k >= len(gone) || k >= len(fresh) { [] }
+  else {
+    [kind + " #" + strings.int_to_string(gone[k].at + 1) + " changed: `" + gone[k].text + "` became `" + fresh[k].text + "`"]
+      + changed_lines(kind, gone, fresh, k + 1, n)
+  }
+}
+
+fn told(kind: string, what: string, xs: seq<Numbered>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [kind + " #" + strings.int_to_string(xs[k].at + 1) + " " + what + ": `" + xs[k].text + "`"] + told(kind, what, xs, k + 1) }
+}
+
+fn clause_changes(kind: string, sealed: seq<string>, now: seq<string>) -> seq<string> {
+  let a = clauses_of(kind, sealed, 0);
+  let b = clauses_of(kind, now, 0);
+  // clauses are matched by their text first: removing #2 of three is "#2 removed", not "#2 changed, #3 removed".
+  // What is left on each side, in order, is paired as changed; the rest is removed or added.
+  let gone = unmatched(a, b, 0);
+  let fresh = unmatched(b, a, 0);
+  let paired = if len(gone) < len(fresh) { len(gone) } else { len(fresh) };
+  changed_lines(kind, gone, fresh, 0, paired) + told(kind, "removed", gone[paired..], 0) + told(kind, "added", fresh[paired..], 0)
+    + (if len(gone) == 0 && len(fresh) == 0 && a != b { ["the " + kind + " clauses are in another order: put them back as sealed"] } else { [] })
+}
+
+fn first_loose(xs: seq<string>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" } else if strings.starts_with(xs[k], "  loose ") { xs[k] } else { first_loose(xs, k + 1) }
+}
+
+fn loose_text(l: string) -> string {
+  if len(l) == 0 { "none" } else { "`" + strings.trim(l) + "`" }
+}
+
+// A definition that a contract uses: the name of the function, and its lines
+struct Def {
+  name: string,
+  text: string,
+}
+
+fn defs(xs: seq<string>, k: nat, acc: seq<Def>) -> seq<Def>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc }
+  else if strings.starts_with(xs[k], "  uses fn ") { defs(xs, k + 1, acc + [Def(name_before_paren(xs[k][10..]), xs[k] + "\n")]) }
+  else if strings.starts_with(xs[k], "    ") && len(acc) > 0 {
+    defs(xs, k + 1, acc[..len(acc) - 1] + [acc[len(acc) - 1] with { text: acc[len(acc) - 1].text + xs[k] + "\n" }])
+  }
+  else { defs(xs, k + 1, acc) }
+}
+
+fn def_of(ds: seq<Def>, name: string, k: nat) -> option.Option<string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { option.None } else if ds[k].name == name { option.Some(ds[k].text) } else { def_of(ds, name, k + 1) }
+}
+
+fn def_names(ds: seq<Def>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc } else { def_names(ds, k + 1, if has(acc, ds[k].name) { acc } else { acc + [ds[k].name] }) }
+}
+
+fn def_change(name: string, x: option.Option<string>, y: option.Option<string>) -> seq<string> {
+  match x {
+    Some(old) =>
+      match y {
+        Some(new) => if old != new { ["the definition of `" + name + "`, which the contract calls, changed: the contract says something else"] } else { [] },
+        None => ["`" + name + "`, which the contract called, is gone or no longer called by it"],
+      },
+    None =>
+      match y {
+        Some(_) => ["the contract now calls `" + name + "`"],
+        None => [],
+      },
+  }
+}
+
+fn def_changes(a: seq<Def>, b: seq<Def>, names: seq<string>, k: nat) -> seq<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { [] }
+  else {
+    def_change(names[k], def_of(a, names[k], 0), def_of(b, names[k], 0)) + def_changes(a, b, names, k + 1)
+  }
+}
+
+fn head_or_empty(xs: seq<string>) -> string {
+  if len(xs) == 0 { "" } else { xs[0] }
+}
+
+// What differs between a sealed block and the one the program has, as sentences
+fn describe(sealed: seq<string>, now: seq<string>) -> seq<string> {
+  let a = defs(sealed, 0, []);
+  let b = defs(now, 0, []);
+  (if head_or_empty(sealed) != head_or_empty(now) { ["the signature changed: `" + head_or_empty(sealed) + "` became `" + head_or_empty(now) + "`"] } else { [] })
+    + clause_changes("requires", sealed, now) + clause_changes("ensures", sealed, now)
+    + (if first_loose(sealed, 0) != first_loose(now, 0) { ["the `loose` changed: " + loose_text(first_loose(sealed, 0)) + " became " + loose_text(first_loose(now, 0))] } else { [] })
+    + def_changes(a, b, def_names(b, 0, def_names(a, 0, [])), 0)
+}
+
+// --- proposals ----------------------------------------------------------------------------------
+
+// A sealed function whose clauses changed, and nothing else: the program proposes another contract,
+// proved to refine the sealed one by its lemmas (the sealed requires imply the new ones; under them,
+// the new ensures imply the sealed ones). A lemma not needed is "".
+struct Proposal {
+  fn_name: string,
+  changes: seq<string>,
+  requires_lemma: string,
+  ensures_lemma: string,
+  sealed_requires: seq<string>,
+  sealed_ensures: seq<string>,
+  lemmas: seq<tree.FnDecl>,
+}
+
+// The name of the value that stands for the result in a refinement lemma: two underscores are reserved to the compiler
+fn result_name() -> string {
+  "result__"
+}
+
+fn with_result(fuel: nat, e: tree.Expr) -> tree.Expr
+  decreases fuel, 0
+{
+  if fuel == 0 { e }
+  else {
+    let f = fuel - 1;
+    e with { kind: match e.kind {
+      EResult => tree.EVar(result_name()),
+      ESeq(xs) => tree.ESeq(with_result_all(f, xs, 0)),
+      ETuple(xs) => tree.ETuple(with_result_all(f, xs, 0)),
+      EIndex(a, b) => tree.EIndex(with_result(f, a), with_result(f, b)),
+      ESlice(a, b, c) => tree.ESlice(with_result(f, a), with_result_opt(f, b), with_result_opt(f, c)),
+      EProj(a, k) => tree.EProj(with_result(f, a), k),
+      EField(a, n) => tree.EField(with_result(f, a), n),
+      EWith(a, ns, vs) => tree.EWith(with_result(f, a), ns, with_result_all(f, vs, 0)),
+      EMatch(a, arms) => tree.EMatch(with_result(f, a), with_result_arms(f, arms, 0)),
+      ECall(g, args) => tree.ECall(g, with_result_all(f, args, 0)),
+      EUnary(op, a) => tree.EUnary(op, with_result(f, a)),
+      EBinary(op, a, b) => tree.EBinary(op, with_result(f, a), with_result(f, b)),
+      EIf(a, b, c) => tree.EIf(with_result(f, a), with_result(f, b), with_result(f, c)),
+      EQuant(q, v, a, b, c) => tree.EQuant(q, v, with_result(f, a), with_result(f, b), with_result(f, c)),
+      EMember(a, b) => tree.EMember(with_result(f, a), with_result(f, b)),
+      EQuantIn(q, v, a, b) => tree.EQuantIn(q, v, with_result(f, a), with_result(f, b)),
+      _ => e.kind,
+    } }
+  }
+}
+
+fn with_result_opt(fuel: nat, x: option.Option<tree.Expr>) -> option.Option<tree.Expr>
+  decreases fuel, 1
+{
+  match x {
+    Some(e) => option.Some(with_result(fuel, e)),
+    None => option.None,
+  }
+}
+
+fn with_result_all(fuel: nat, xs: seq<tree.Expr>, k: nat) -> seq<tree.Expr>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] } else { [with_result(fuel, xs[k])] + with_result_all(fuel, xs, k + 1) }
+}
+
+fn with_result_arms(fuel: nat, arms: seq<tree.Arm>, k: nat) -> seq<tree.Arm>
+  decreases fuel, 1, len(arms) - k
+{
+  if k >= len(arms) { [] } else { [arms[k] with { body: with_result(fuel, arms[k].body) }] + with_result_arms(fuel, arms, k + 1) }
+}
+
+fn results_of(xs: seq<tree.Expr>) -> seq<tree.Expr> {
+  with_result_all(deep(), xs, 0)
+}
+
+// One expression, the whole text (Parser.parseExpression): None if it does not read as one
+fn parse_expression(text: string) -> option.Option<tree.Expr> {
+  let toks = lexer.lex(text);
+  if len(toks) > 0 && option.is_some(parser.bad(toks[len(toks) - 1])) { option.None }
+  else {
+    let ts = toks + [lexer.Token(lexer.End, len(text), len(text))];
+    match parser.expr(ts, 0) {
+      Got(e, n) => if n < len(ts) && ts[n].kind == lexer.End { option.Some(e) } else { option.None },
+      Stuck(_, _) => option.None,
+    }
+  }
+}
+
+// The clauses read back from their text, names of the module given their `m.`; None if one does not read
+fn read_clauses(r: Ren, xs: seq<string>, k: nat, acc: seq<tree.Expr>) -> option.Option<seq<tree.Expr>>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { option.Some(acc) }
+  else {
+    match parse_expression(xs[k]) {
+      Some(e) => read_clauses(r, xs, k + 1, acc + [ren_expr(deep(), r, e)]),
+      None => option.None,
+    }
+  }
+}
+
+fn contract_part(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else if strings.starts_with(xs[k], "  uses ") || strings.starts_with(xs[k], "    ") { contract_part(xs, k + 1) }
+  else { [xs[k]] + contract_part(xs, k + 1) }
+}
+
+fn uses_part(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else if strings.starts_with(xs[k], "  uses ") || strings.starts_with(xs[k], "    ") { [xs[k]] + uses_part(xs, k + 1) }
+  else { uses_part(xs, k + 1) }
+}
+
+fn refinement(f: tree.FnDecl, kind: string, params: seq<tree.Param>, pre: seq<tree.Expr>, post: seq<tree.Expr>) -> tree.FnDecl {
+  let prefix = if len(module_of(f.name)) == 0 { "" } else { module_of(f.name) + "." };
+  tree.FnDecl(prefix + base_of(f.name) + "__sealed_" + kind, params, tree.TyBool, pre, post, [], option.None, option.None,
+    tree.StmtBody([]), true, option.None, [], false, f.start, f.stop)
+}
+
+fn proposal_from(sealed: seq<string>, now: seq<string>, f: tree.FnDecl, old_requires: seq<tree.Expr>, old_ensures: seq<tree.Expr>) -> Proposal {
+  let rl: seq<tree.FnDecl> = if len(f.pre) == 0 { [] } else { [refinement(f, "requires", f.params, old_requires, f.pre)] };
+  let el: seq<tree.FnDecl> = if len(old_ensures) == 0 { [] }
+    else {
+      [refinement(f, "ensures", f.params + [tree.Param(result_name(), f.ret, f.start, f.stop)], old_requires + f.pre + results_of(f.post), results_of(old_ensures))]
+    };
+  Proposal(f.name, describe(sealed, now), if len(rl) == 0 { "" } else { rl[0].name }, if len(el) == 0 { "" } else { el[0].name },
+    clauses_of("requires", contract_part(sealed, 0), 0), clauses_of("ensures", contract_part(sealed, 0), 0), rl + el)
+}
+
+// The proposal a changed sealed function makes, or None when the change is not one a proposal can
+// make: the signature, or a definition the contract calls, changed, or the function is generic or a
+// lemma, or the sealed clauses do not read back
+fn proposal_of(names: set<string>, sealed: seq<string>, now: seq<string>, f: tree.FnDecl) -> option.Option<Proposal> {
+  if len(f.generics) > 0 || f.is_lemma || uses_part(sealed, 0) != uses_part(now, 0)
+    || head_or_empty(contract_part(sealed, 0)) != head_or_empty(contract_part(now, 0))
+    || (len(contract_part(sealed, 0)) == 0) != (len(contract_part(now, 0)) == 0) { option.None }
+  else {
+    let r = Ren("", module_of(f.name), names);
+    match read_clauses(r, clauses_of("requires", contract_part(sealed, 0), 0), 0, []) {
+      Some(rs) =>
+        match read_clauses(r, clauses_of("ensures", contract_part(sealed, 0), 0), 0, []) {
+          Some(es) => option.Some(proposal_from(sealed, now, f, rs, es)),
+          None => option.None,
+        },
+      None => option.None,
+    }
+  }
+}
+
+// --- the program against a lock -----------------------------------------------------------------
+
+// A sealed contract the program does not keep: its file (relative to the lock), the function as the
+// diagnostic names it, "sealed-removed" (at the top of the file) or "sealed-changed" (at the function)
+struct Broken {
+  file: string,
+  fn_name: string,
+  status: string,
+  message: string,
+  start: nat,
+  stop: nat,
+}
+
+struct Examined {
+  errors: seq<Broken>,
+  proposals: seq<Proposal>,
+}
+
+fn hint(lock: string) -> string {
+  "a sealed contract is not weakened from here: write a stronger one in its place, with the same signature and the same definitions "
+    + "under it (it is then checked as a proposal), or make the code meet the contract as it is (lock: " + lock + ")"
+}
+
+fn files_of(now: seq<Current>, k: nat, acc: set<string>) -> set<string>
+  decreases len(now) - k
+{
+  if k >= len(now) { acc } else { files_of(now, k + 1, add(acc, now[k].entry.file)) }
+}
+
+fn current_of(now: seq<Current>, file: string, name: string, k: nat) -> option.Option<Current>
+  decreases len(now) - k
+{
+  if k >= len(now) { option.None }
+  else if now[k].entry.file == file && now[k].entry.fn_name == name { option.Some(now[k]) }
+  else { current_of(now, file, name, k + 1) }
+}
+
+fn examine_from(lock: string, names: set<string>, entries: seq<Entry>, now: seq<Current>, files: set<string>, k: nat, acc: Examined) -> Examined
+  decreases len(entries) - k
+{
+  if k >= len(entries) { acc }
+  else if !(entries[k].file in files) { examine_from(lock, names, entries, now, files, k + 1, acc) }
+  else {
+    let e = entries[k];
+    let next = match current_of(now, e.file, e.fn_name, 0) {
+      None => acc with { errors: acc.errors + [Broken(e.file, e.fn_name, "sealed-removed",
+        "sealed contract: '" + e.fn_name + "' was sealed in " + e.file + " and is no longer there: removing a function drops its contract. " + hint(lock), 0, 0)] },
+      Some(c) =>
+        if c.entry.lines == e.lines { acc }
+        else {
+          match proposal_of(names, e.lines, c.entry.lines, c.decl) {
+            Some(p) => acc with { proposals: acc.proposals + [p] },
+            None => acc with { errors: acc.errors + [Broken(e.file, c.decl.name, "sealed-changed",
+              "sealed contract changed in '" + c.decl.name + "': " + strings.join(describe(e.lines, c.entry.lines), "; ") + ". " + hint(lock), c.decl.start, c.decl.stop)] },
+          }
+        },
+    };
+    examine_from(lock, names, entries, now, files, k + 1, next)
+  }
+}
+
+fn fn_names(fs: seq<tree.FnDecl>, k: nat, acc: set<string>) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { fn_names(fs, k + 1, add(acc, fs[k].name)) }
+}
+
+fn case_names(cs: seq<tree.Case>, k: nat, acc: set<string>) -> set<string>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { acc } else { case_names(cs, k + 1, add(acc, cs[k].name)) }
+}
+
+fn type_names(ts: seq<tree.TypeDecl>, k: nat, acc: set<string>) -> set<string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { acc } else { type_names(ts, k + 1, case_names(ts[k].cases, 0, add(acc, ts[k].name))) }
+}
+
+// The errors of a program against a lock, and its proposals: each sealed function of a file that the
+// program has is there, and its contract is the one that was sealed, or a proposal
+fn examine(lock: string, entries: seq<Entry>, prog: tree.Program, files: map<string, string>, root: string) -> Examined {
+  let now = current_blocks(prog, files, root);
+  let names = type_names(prog.types, 0, fn_names(prog.fns, 0, set_of([])));
+  examine_from(lock, names, entries, now, add(files_of(now, 0, set_of([])), root), 0, Examined([], []))
+}
+
+fn count_ours(entries: seq<Entry>, now: seq<Current>, files: set<string>, k: nat) -> nat
+  decreases len(entries) - k
+{
+  if k >= len(entries) { 0 } else { (if entries[k].file in files { 1 } else { 0 }) + count_ours(entries, now, files, k + 1) }
+}
+
+fn has_current(now: seq<Current>, e: Entry, k: nat) -> bool
+  decreases len(now) - k
+{
+  k < len(now) && (now[k].entry == e || has_current(now, e, k + 1))
+}
+
+fn count_unchanged(entries: seq<Entry>, now: seq<Current>, files: set<string>, k: nat) -> nat
+  decreases len(entries) - k
+{
+  if k >= len(entries) { 0 }
+  else { (if entries[k].file in files && has_current(now, entries[k], 0) { 1 } else { 0 }) + count_unchanged(entries, now, files, k + 1) }
+}
+
+// How many sealed contracts apply to the program, and how many of them are unchanged
+struct State {
+  unchanged: nat,
+  total: nat,
+}
+
+fn sealed_state(entries: seq<Entry>, prog: tree.Program, files: map<string, string>, root: string) -> State {
+  let now = current_blocks(prog, files, root);
+  let fs = add(files_of(now, 0, set_of([])), root);
+  State(count_unchanged(entries, now, fs, 0), count_ours(entries, now, fs, 0))
+}
+
+fn is_sealed(entries: seq<Entry>, c: Current, k: nat) -> bool
+  decreases len(entries) - k
+{
+  k < len(entries) && ((entries[k].file == c.entry.file && entries[k].fn_name == c.entry.fn_name) || is_sealed(entries, c, k + 1))
+}
+
+fn sealed_from(entries: seq<Entry>, now: seq<Current>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(now) - k
+{
+  if k >= len(now) { acc } else { sealed_from(entries, now, k + 1, if is_sealed(entries, now[k], 0) { acc + [now[k].decl.name] } else { acc }) }
+}
+
+// The functions of the program that the lock seals
+fn sealed_names(entries: seq<Entry>, prog: tree.Program, files: map<string, string>, root: string) -> seq<string> {
+  sealed_from(entries, current_blocks(prog, files, root), 0, [])
+}
+
+// --- quod seal ----------------------------------------------------------------------------------
+
+fn chosen(now: seq<Current>, named: seq<string>, k: nat) -> seq<Entry>
+  decreases len(now) - k
+{
+  if k >= len(now) { [] }
+  else {
+    let c = now[k];
+    let take = if len(named) == 0 { len(c.decl.post) > 0 && !c.decl.is_private } else { has(named, c.entry.fn_name) || has(named, c.decl.name) };
+    (if take { [c.entry] } else { [] }) + chosen(now, named, k + 1)
+  }
+}
+
+fn names_some(now: seq<Current>, n: string, k: nat) -> bool
+  decreases len(now) - k
+{
+  k < len(now) && (now[k].entry.fn_name == n || now[k].decl.name == n || names_some(now, n, k + 1))
+}
+
+fn missing(now: seq<Current>, named: seq<string>, k: nat) -> seq<string>
+  decreases len(named) - k
+{
+  if k >= len(named) { [] } else { (if names_some(now, named[k], 0) { [] } else { [named[k]] }) + missing(now, named, k + 1) }
+}
+
+fn same_key(a: Entry, b: Entry) -> bool {
+  a.file == b.file && a.fn_name == b.fn_name
+}
+
+fn has_key(xs: seq<Entry>, e: Entry, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (same_key(xs[k], e) || has_key(xs, e, k + 1))
+}
+
+fn removed_entries(now: seq<Current>, removed: seq<string>, k: nat) -> seq<Entry>
+  decreases len(now) - k
+{
+  if k >= len(now) { [] }
+  else { (if has(removed, now[k].entry.fn_name) || has(removed, now[k].decl.name) { [now[k].entry] } else { [] }) + removed_entries(now, removed, k + 1) }
+}
+
+fn kept(existing: seq<Entry>, replaced: seq<Entry>, removed: seq<string>, gone: seq<Entry>, k: nat) -> seq<Entry>
+  decreases len(existing) - k
+{
+  if k >= len(existing) { [] }
+  else {
+    let e = existing[k];
+    (if !has_key(replaced, e, 0) && !has(removed, e.fn_name) && !has_key(gone, e, 0) { [e] } else { [] }) + kept(existing, replaced, removed, gone, k + 1)
+  }
+}
+
+// What `quod seal` records: the functions with an ensures that are not private, or those named; the
+// entries that stay are the others. And the names that name no function.
+struct Sealing {
+  entries: seq<Entry>,
+  missing: seq<string>,
+}
+
+fn seal(existing: seq<Entry>, prog: tree.Program, files: map<string, string>, root: string, named: seq<string>, removed: seq<string>) -> Sealing {
+  let now = current_blocks(prog, files, root);
+  let ch = chosen(now, named, 0);
+  Sealing(kept(existing, ch, removed, removed_entries(now, removed, 0), 0) + ch, missing(now, named, 0))
+}

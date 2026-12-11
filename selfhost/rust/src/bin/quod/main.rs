@@ -141,7 +141,8 @@ fn sources_of(path: &str, root_text: String) -> Sources {
     for e in std::fs::read_dir(if dir.is_empty() { "." } else { &dir }).unwrap().filter_map(|e| e.ok()) {
         let f = e.file_name().to_string_lossy().into_owned();
         if let Some(m) = f.strip_suffix(".quod") {
-            let p = join(&dir, &f);
+            // Path.GetDirectoryName, as the F# names the file of a module: the separators of this system
+            let p = join(&if cfg!(windows) { dir.replace('/', "\\") } else { dir.clone() }, &f);
             local.insert(m.to_string(), (p.clone(), read(&p)));
         }
     }
@@ -215,6 +216,65 @@ fn parse_options(args: &[String]) -> (Opts, Vec<String>) {
     (o, positional)
 }
 
+/// Program.report: the diagnostics shown, as JSON or as text on the error output (notes are in the summary)
+fn report_diags(o: &Opts, ds: &[Diagnostic]) {
+    if o.json { print!("{}{}", json::pretty(&json::Json::Arr(ds.iter().filter(|d| d.severity == "error" || !d.file.replace('\\', "/").starts_with("stdlib/")).map(mcp::diagnostic).collect())), if cfg!(windows) { "\r\n" } else { "\n" }); }
+    else {
+        for d in ds.iter().filter(|d| d.severity != "info" && (d.severity == "error" || !d.file.replace('\\', "/").starts_with("stdlib/"))) {
+            eprintln!("{}", if o.msbuild { driver::build_text_of_diag(d) } else { driver::text_of_diag(d) });
+        }
+    }
+}
+
+/// `quod seal FILE`: record the contracts of the program in its lock (Program.sealCommand)
+fn seal_command(path: &str, o: &Opts) -> i32 {
+    if !std::path::Path::new(path).is_file() { eprintln!("error: {} not found", path); return 2; }
+    let lock = driver::lock_of(o.lock.as_deref(), path).unwrap_or_else(|| {
+        std::path::absolute(path).ok().and_then(|p| p.parent().map(|d| d.join("contracts.lock"))).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+    });
+    // the program must load before anything is checked
+    if let Err(ds) = driver::seal_lock(&sources(path), &lock, &[], &[]) { report_diags(o, &ds); return 1; }
+    // --accept: the check proves the proposals (and the rest of the program); only those are sealed
+    let named: Vec<String> = if !o.seal_accept { o.seal_fns.clone() } else {
+        let timeout: i64 = match o.timeout.clone().unwrap_or("10".to_string()).parse::<i64>() { Ok(t) => t * 1000, Err(_) => { eprintln!("error: --timeout takes a number of seconds"); return 2; } };
+        let budget: i64 = match o.budget.clone().unwrap_or("300".to_string()).parse::<i64>() { Ok(b) => b, Err(_) => { eprintln!("error: --budget takes a number of seconds"); return 2; } };
+        let exe = find_z3(o.z3.clone()).unwrap_or_default();
+        let log = o.smt_log.as_ref().map(|f| std::fs::File::create(f).unwrap());
+        let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native::new(exe.clone(), log)));
+        let settings = driver::Settings { budget, version: VERSION.to_string(), lock: Some(lock.clone()), z3_missing: exe.is_empty(), ..Default::default() };
+        let r = driver::verify_with(&sources(path), z3, timeout, o.require_contracts, &settings);
+        if let Some(why) = &r.failure { eprintln!("error: {}", why); return 2; }
+        if !r.loaded { report_diags(o, &r.diags); eprintln!("not accepted: the program is rejected; nothing was sealed"); return 1; }
+        if r.diags.iter().any(|d| d.severity == "error") {
+            report_diags(o, &r.diags);
+            eprintln!("not accepted: the program is not verified ({}); nothing was sealed", driver::summary(&r));
+            return 1;
+        }
+        let mut proposals: Vec<String> = Vec::new();
+        for d in &r.diags {
+            if d.status == "sealed-proposal" && !d.fn_name.is_empty() && !proposals.contains(&d.fn_name)
+                && (o.seal_fns.is_empty() || o.seal_fns.contains(&d.fn_name)) { proposals.push(d.fn_name.clone()); }
+        }
+        if proposals.is_empty() {
+            println!("nothing to accept: no proposal in {} (the program is verified, and its sealed contracts are unchanged)", path);
+            return 0;
+        }
+        proposals
+    };
+    let sealed = match driver::seal_lock(&sources(path), &lock, &named, &o.seal_remove) { Ok(s) => s, Err(ds) => { report_diags(o, &ds); return 1; } };
+    if !sealed.missing.is_empty() {
+        eprintln!("error: no function named {} in {}", sealed.missing.iter().map(|m| format!("'{}'", m)).collect::<Vec<_>>().join(", "), path);
+        return 2;
+    }
+    if let Err(e) = std::fs::write(&lock, &sealed.text) { eprintln!("error: {}: {}", lock, e); return 2; }
+    let now: Vec<String> = sealed.entries.iter().filter(|e| !sealed.existing.contains(e)).map(|e| text(&e.fn_name)).collect();
+    let removed: Vec<String> = sealed.existing.iter().filter(|e| !sealed.entries.iter().any(|x| x.file == e.file && x.fn_name == e.fn_name)).map(|e| text(&e.fn_name)).collect();
+    println!("{}sealed {} function(s) in {}{}{} ({} in all)", if o.seal_accept { "accepted the proposal(s): " } else { "" }, now.len(), lock,
+        if now.is_empty() { String::new() } else { format!(": {}", now.join(", ")) },
+        if removed.is_empty() { String::new() } else { format!("; removed {}", removed.join(", ")) }, sealed.entries.len());
+    0
+}
+
 /// `quod parse FILE`: the program printed back from its tree (only the functions), or its syntax error
 fn parse_command(path: &str, o: &Opts) -> i32 {
     if !std::path::Path::new(path).is_file() { eprintln!("error: {} not found", path); return 2; }
@@ -224,7 +284,7 @@ fn parse_command(path: &str, o: &Opts) -> i32 {
             if o.json { print!("[]{}", if cfg!(windows) { "\r\n" } else { "\n" }); } else { print!("{}", text(&quodself::printer::program_text(&f0))); }
             return 0;
         }
-        quodself::parser::Outcome::Rejected { f0, f1 } => vec![driver::plain_error(path, &src, &f1, "parse", text(&f0), String::new())],
+        quodself::parser::Outcome::Rejected { f0, f1 } => driver::syntax_diagnostics(driver::plain_error(path, &src, &f1, "parse", text(&f0), String::new()), &src),
     };
     if o.json { print!("{}{}", json::pretty(&json::Json::Arr(ds.iter().map(mcp::diagnostic).collect())), if cfg!(windows) { "\r\n" } else { "\n" }); }
     else { for d in &ds { eprintln!("{}", if o.msbuild { driver::build_text_of_diag(d) } else { driver::text_of_diag(d) }); } }
@@ -255,6 +315,7 @@ fn run(a: Vec<String>) -> i32 {
             Err(why) => { eprintln!("{}", why); 2 }
         },
         ["mcp"] => mcp::serve(&o),
+        ["seal", file] => seal_command(file, &o),
         ["run", file] => {
             // a header is for a host that is allowed, and it is a header
             for (h, line) in &o.headers {
@@ -286,18 +347,15 @@ fn checked(path: &str, o: &Opts, already: bool) -> Result<Report, i32> {
         Ok(b) => b,
         Err(_) => { eprintln!("error: --budget takes a number of seconds"); return Err(2); }
     };
-    let exe = if already { String::new() } else { match find_z3(o.z3.clone()) {
-        Some(z) => z,
-        None => { eprintln!("error: z3 not found; put it next to quod, set QUOD_Z3, or pass --z3 PATH"); return Err(2); }
-    } };
+    let exe = if already { String::new() } else { find_z3(o.z3.clone()).unwrap_or_default() };
     let log = o.smt_log.as_ref().map(|f| std::fs::File::create(f).unwrap());
-    let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native::new(exe, log)));
+    let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native::new(exe.clone(), log)));
     let settings = driver::Settings { budget, only: None, cache: if o.reverify { None } else { proof_cache(path) },
-        version: VERSION.to_string(), skip_proofs: already, ..Default::default() };
+        version: VERSION.to_string(), skip_proofs: already, lock: o.lock.clone(), z3_missing: !already && exe.is_empty(), ..Default::default() };
     let r = driver::verify_with(&sources(path), z3, timeout, o.require_contracts, &settings);
     if let Some(why) = &r.failure { eprintln!("error: {}", why); return Err(2); }
     for d in shown(&r) { if d.severity != "info" { eprintln!("{}", driver::text_of_diag(d)); } }
-    if !r.loaded { eprintln!("rejected: the program does not load or type-check"); return Err(1); }
+    if !r.loaded { return Err(1); }
     if !already { remember_verdict(path, &r, &Opts { function: None, ..o.clone() }, false); }
     Ok(r)
 }
@@ -333,19 +391,16 @@ fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
     };
     if !std::path::Path::new(&path).is_file() { eprintln!("error: {} not found", path); return 2; }
     // --skip-proofs proves nothing: no solver needed
-    let exe = if skip_proofs { String::new() } else { match find_z3(o.z3.clone()) {
-        Some(z) => z,
-        None => { eprintln!("error: z3 not found; put it next to quod, set QUOD_Z3, or pass --z3 PATH"); return 2; }
-    } };
+    let exe = if skip_proofs { String::new() } else { find_z3(o.z3.clone()).unwrap_or_default() };
     let log = o.smt_log.as_ref().map(|f| std::fs::File::create(f).unwrap());
     let json = o.json;
-    let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native::new(exe, log)));
+    let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native::new(exe.clone(), log)));
     let budget: i64 = match o.budget.clone().unwrap_or("300".to_string()).parse::<i64>() {
         Ok(b) => b,
         Err(_) => { eprintln!("error: --budget takes a number of seconds"); return 2; }
     };
     let settings = driver::Settings { budget, only: if command == "check" { o.function.clone() } else { None },
-        cache: if o.reverify { None } else { proof_cache(&path) }, version: VERSION.to_string(), skip_proofs, ..Default::default() };
+        cache: if o.reverify { None } else { proof_cache(&path) }, version: VERSION.to_string(), skip_proofs, lock: o.lock.clone(), z3_missing: !skip_proofs && exe.is_empty(), ..Default::default() };
     let r = driver::verify_with(&sources(&path), z3, timeout, o.require_contracts, &settings);
     if let Some(why) = &r.failure { eprintln!("error: {}", why); return 2; }
     remember_verdict(&path, &r, o, skip_proofs);
@@ -357,12 +412,12 @@ fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
         for d in shown(&r) { if d.severity != "info" { eprintln!("{}", if msbuild { driver::build_text_of_diag(d) } else { driver::text_of_diag(d) }); } }
     }
     if !r.loaded {
-        if !json { eprintln!("rejected: the program does not load or type-check"); }
         return 1;
     }
     if command == "check" {
         if !json {
-            if ok { println!("verified: {}", driver::summary(&r)); } else { eprintln!("rejected: {}", driver::summary(&r)); }
+            let line = mcp::with_seal_note(&r, format!("{}: {}", if ok { "verified" } else { "rejected" }, driver::summary(&r)));
+            if ok { println!("{}", line); } else { eprintln!("{}", line); }
         }
         return if ok { 0 } else { 1 };
     }

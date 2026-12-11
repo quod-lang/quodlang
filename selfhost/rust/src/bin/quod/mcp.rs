@@ -24,7 +24,7 @@ const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_BUDGET: i64 = 60;
 
 /// What the server was started with
-struct Server { z3: Option<String>, timeout: i64, budget: i64, require_contracts: bool }
+struct Server { z3: Option<String>, timeout: i64, budget: i64, require_contracts: bool, lock: Option<String> }
 
 /// What a tool call may be told from outside: its progress, and that it is cancelled
 struct Call { progress: Option<Rc<dyn Fn(f64, i64, &str)>>, cancel: Arc<AtomicBool>, children: Arc<Mutex<Vec<Child>>> }
@@ -113,33 +113,40 @@ fn modules_json(modules: &[(String, String)]) -> Json { Json::Obj(modules.iter()
 fn verify(server: &Server, call: &Call, args: &Json, file: &str, src: &str, only: Option<String>, skip_proofs: bool) -> Result<Report, String> {
     let timeout = int_arg(args, "timeout").unwrap_or(server.timeout);
     let budget = int_arg(args, "budget").unwrap_or(server.budget);
-    let exe = if skip_proofs { String::new() } else {
-        find_z3(server.z3.clone()).ok_or("z3 not found; put it next to quod, set QUOD_Z3, or pass --z3 PATH".to_string())?
-    };
-    let mut native = Native::new(exe, None);
+    let exe = if skip_proofs { String::new() } else { find_z3(server.z3.clone()).unwrap_or_default() };
+    let mut native = Native::new(exe.clone(), None);
     native.children = call.children.clone();
     native.cancel = Some(call.cancel.clone());
     let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(native));
     // a program given as a file: its imported modules proved earlier, and unchanged, are not proved again
     let cache = match str_arg(args, "path") { Some(p) if std::path::Path::new(&p).is_file() && !skip_proofs => proof_cache(&p), _ => None };
     let settings = driver::Settings { budget, only, cache, version: VERSION.to_string(), skip_proofs,
-        progress: call.progress.clone(), cancel: Some(call.cancel.clone()) };
+        progress: call.progress.clone(), cancel: Some(call.cancel.clone()), lock: server.lock.clone(), z3_missing: !skip_proofs && exe.is_empty() };
     let r = driver::verify_with(&sources_of(file, src.to_string()), z3, timeout * 1000, server.require_contracts, &settings);
     match &r.failure { Some(why) => Err(why.clone()), None => Ok(r) }
 }
 
 fn errors(r: &Report) -> Vec<&Diagnostic> { r.diags.iter().filter(|d| d.severity == "error").collect() }
 
+/// Sealed contracts that differ are told as such, not as syntax or type errors
+fn sealed_only(ds: &[Diagnostic]) -> bool { !ds.is_empty() && ds.iter().all(|d| d.status.starts_with("sealed-")) }
+
+/// Pipeline.withSealNote: the summary line followed by what it says of the seal, if a lock applies
+pub(super) fn with_seal_note(r: &Report, line: String) -> String {
+    match &r.seal_note { Some(note) => format!("{}; {}", line, note), None => line }
+}
+
 fn check(server: &Server, call: &Call, args: &Json) -> Tool {
     let (file, src) = program(args)?;
     let r = verify(server, call, args, &file, &src, str_arg(args, "function"), false)?;
     if !r.loaded {
-        let line = stamped(&format!("rejected: {} syntax or type error(s); nothing was proved", r.diags.len()));
+        let line = stamped(&if sealed_only(&r.diags) { format!("rejected: {} sealed contract(s) changed; nothing was proved", r.diags.len()) }
+            else { format!("rejected: {} syntax or type error(s); nothing was proved", r.diags.len()) });
         return Ok(ToolResult { text: format!("{}\n{}", report_text(&r.diags), line),
             structured: obj(vec![("verified", Json::Bool(false)), ("summary", s(&line)), ("diagnostics", diagnostics(&r.diags))]), is_error: false });
     }
     let ok = errors(&r).is_empty();
-    let line = stamped(&format!("{}: {}", if ok { "verified" } else { "rejected" }, driver::summary(&r)));
+    let line = stamped(&with_seal_note(&r, format!("{}: {}", if ok { "verified" } else { "rejected" }, driver::summary(&r))));
     let report = report_text(&r.diags);
     let modules = modules_of(&file, r.program.as_ref().unwrap());
     Ok(ToolResult { text: format!("{}{}", if report.is_empty() { line.clone() } else { format!("{}\n{}", report, line) }, modules_line(&modules)),
@@ -170,12 +177,14 @@ fn build(server: &Server, call: &Call, args: &Json) -> Tool {
             structured: obj(vec![("built", Json::Bool(false)), ("summary", s(&why)), ("diagnostics", diagnostics(ds))]), is_error: false })
     };
     let r = verify(server, call, args, &file, &src, None, false)?;
-    if !r.loaded { return not_built(&format!("not built: {} syntax or type error(s)", r.diags.len()), &r.diags); }
+    if !r.loaded {
+        return not_built(&format!("not built: {} {}", r.diags.len(), if sealed_only(&r.diags) { "sealed contract(s) changed" } else { "syntax or type error(s)" }), &r.diags);
+    }
     let unproved = match super::unproved_of(&r, bool_arg(args, "runtime_checks")) { Ok(u) => u, Err(why) => return not_built(&why, &r.diags) };
     let prog = r.program.as_ref().unwrap();
     let files = match super::generated(prog, &file, &target, big, &cs, &unproved) { Ok(f) => f, Err(why) => return not_built(&why, &r.diags) };
-    let line = stamped(&format!("built ({}){}", driver::summary(&r),
-        if unproved.is_empty() { String::new() } else { format!("; not fully proved, contracts checked at run time in: {}", unproved.join(", ")) }));
+    let line = stamped(&with_seal_note(&r, format!("built ({}){}", driver::summary(&r),
+        if unproved.is_empty() { String::new() } else { format!("; not fully proved, contracts checked at run time in: {}", unproved.join(", ")) })));
     let code = files[0].2.clone();
     let mut parts = vec![line.clone(), code.clone()];
     parts.extend(files.iter().skip(1).map(|(_, m, t)| format!("--- module {} ---\n\n{}", m, t)));
@@ -444,6 +453,7 @@ pub fn serve(o: &Opts) -> i32 {
         timeout: o.timeout.as_deref().and_then(|t| t.parse().ok()).unwrap_or(10),
         budget: o.budget.as_deref().and_then(|b| b.parse().ok()).unwrap_or(DEFAULT_BUDGET),
         require_contracts: o.require_contracts,
+        lock: o.lock.clone(),
     };
     let server = Arc::new(server);
     let out = Arc::new(Mutex::new(std::io::stdout()));

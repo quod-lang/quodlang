@@ -779,10 +779,16 @@ What is left before the native `quod` can replace the F# one, as found on 11 Dec
   type without its arguments, the fewest parentheses); it is proved (369 obligations). On the 60+
   sources of examples, selfhost and stdlib, and on syntax errors, text and --json, the output is the
   F# one. `--json` on check and build writes the F# diagnostics array.
-- Not yet in the native quod: sealed contracts (contracts.lock is not read by check, and there is
-  no `quod seal`); the habit hints the F# adds after a syntax error (`|s|`, `:=`, `forall ::`...);
-  and z3 is looked for before the program is read (the F# needs it only to prove: a syntax error is
-  reported without it).
+- Sealed contracts: done. seal.quod holds what Seal.fs does with the tree and the text (the block
+  of a function, the lock file read and written, what changed, the proposals and their refinement
+  lemmas, `quod seal`'s choice); driver.rs reads the lock, puts the lemmas in the program, settles
+  their diagnostics and says the seal note; `quod seal` (--fn, --remove, --lock, --accept) is in
+  main.rs. A scenario of 22 commands (seal, weaken, strengthen, ask more, accept, signature,
+  removal, a changed definition, --lock, --json) and 8 MCP calls give the F# output.
+- Also done: the habit hints after a syntax error (Parser.habits, hand-written matchers for its
+  regular expressions, in driver.rs), and z3 looked for only when the proofs start. A module
+  imported from a folder is named `dir\m.quod` on Windows, as Path.GetDirectoryName gives it, and
+  `rejected: the program does not load or type-check` (a line of selfquod.py) is no longer written.
 - `quod build` of a program that uses a capability: done. The runtimes are texts of
   selfhost/runtimes.quod (taken from what the F# quod writes: Python, C# 7.3 made modern by
   csharp.modernize, Rust with marks for 64-bit or big integers); 36 builds (5 programs, 6 targets
