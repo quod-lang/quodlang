@@ -518,7 +518,9 @@ fn plain_error(file: &str, src: &[char], start: &Int, kind: &str, message: Strin
 /// What the command line adds to selfquod.py's check (Pipeline.Settings): the time budget of the whole
 /// check in seconds (0: none), the one function to prove (--function), the folder of the proof cache.
 #[derive(Default)]
-pub struct Settings { pub budget: i64, pub only: Option<String>, pub cache: Option<String>, pub version: String }
+pub struct Settings { pub budget: i64, pub only: Option<String>, pub cache: Option<String>, pub version: String,
+    /// build without proving (--skip-proofs): loaded and type-checked only
+    pub skip_proofs: bool }
 
 pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) -> Report {
     verify_with(src, z3, timeout, require_contracts, &Settings::default())
@@ -588,6 +590,11 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
     let fns_list = prog.fns.clone();
     let refused = style::before_proofs(&fns_list);
     if !refused.is_empty() { return failed(refused.iter().map(|n| note(&texts, n)).collect()); }
+    if settings.skip_proofs {
+        STANDARD.with(|s| *s.borrow_mut() = texts.library.clone());
+        return Report { loaded: true, proved: 0, determined: 0, with_contract: 0, lemmas: 0, diags: Vec::new(), program: Some(whole),
+            not_attempted: 0, from_cache: 0, failure: None };
+    }
     let data: Map<Seq<char>, typed::Data> = prog.types.iter().map(|d| (d.name.clone(), d.clone())).collect();
     let fns: Map<Seq<char>, typed::TFn> = fns_list.iter().map(|f| (f.name.clone(), f.clone())).collect();
     mark("before_proofs");
@@ -765,6 +772,17 @@ thread_local! { static STANDARD: RefCell<Set<String>> = RefCell::new(Set::new())
 
 fn standard(name: &str) -> bool {
     match name.find('.') { Some(k) => STANDARD.with(|s| s.borrow().contains(&name[..k])), None => false }
+}
+
+/// Diagnostics.toBuildText: the format MSBuild reads, one line with a code (QUOD0001...)
+pub fn build_text_of_diag(j: &Diagnostic) -> String {
+    let code = match j.kind.as_str() {
+        "syntax" | "parse" => "QUOD0001", "type" => "QUOD0002", "proof" => "QUOD0003", "completeness" => "QUOD0004",
+        "contract" => "QUOD0005", "loose" => "QUOD0006", _ => "QUOD0007",
+    };
+    let t = text_of_diag(j).replace('\r', "").replace("\n    ", "; ").replace('\n', " ");
+    let head = format!("{}({},{}): {}: ", j.file, j.line, j.col, j.severity);
+    format!("{}({},{}): {} {}: {}", j.file, j.line, j.col, j.severity, code, &t[head.len()..])
 }
 
 pub fn text_of_diag(j: &Diagnostic) -> String {

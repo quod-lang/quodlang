@@ -14,8 +14,8 @@ mod stdlib { include!(concat!(env!("OUT_DIR"), "/stdlib.rs")); }
 const VERSION: &str = "1.1.0";
 const CAPABILITIES: [&str; 5] = ["console", "files", "clock", "rand", "net"];
 const USAGE: &str = "usage: quod check FILE [--json] [--timeout S] [--budget S] [--function NAME] [--reverify] [--z3 PATH]
-           [--require-contracts] [--smt-log FILE]
-       quod build FILE [-o DIR] [--timeout S] [--budget S] [--reverify] [--z3 PATH]
+           [--require-contracts] [--smt-log FILE] [--format msbuild]
+       quod build FILE [-o DIR | --output-file FILE] [--skip-proofs] [--timeout S] [--budget S] [--reverify] [--z3 PATH]
            [--target python|csharp|rust] [--namespace NAME] [--csharp-version V] [--check-requires all] [--int big]
 ";
 
@@ -184,6 +184,11 @@ fn run(a: Vec<String>) -> i32 {
     let opts = &a[2..];
     let opt = |name: &str| opts.iter().position(|x| x == name).and_then(|k| opts.get(k + 1)).cloned();
     let flag = |name: &str| opts.iter().any(|x| x == name);
+    if flag("--skip-proofs") && command != "build" {
+        eprintln!("error: --skip-proofs is for build only: a check that proves nothing would say nothing"); return 2;
+    }
+    let msbuild = opt("--format").as_deref() == Some("msbuild");
+    let skip_proofs = flag("--skip-proofs");
     let target = opt("--target").unwrap_or("python".to_string());
     if !["python", "csharp", "rust"].contains(&target.as_str()) {
         eprintln!("error: unknown target '{}' (python, csharp or rust)", target); return 2;
@@ -202,10 +207,11 @@ fn run(a: Vec<String>) -> i32 {
         Ok(t) => t * 1000,
         Err(_) => { eprintln!("error: --timeout takes a number of seconds"); return 2; }
     };
-    let exe = match find_z3(opt("--z3")) {
+    // --skip-proofs proves nothing: no solver needed
+    let exe = if skip_proofs { String::new() } else { match find_z3(opt("--z3")) {
         Some(z) => z,
         None => { eprintln!("error: z3 not found; set QUOD_Z3, put it on the PATH, or pass --z3 PATH"); return 2; }
-    };
+    } };
     let log = opt("--smt-log").map(|f| std::fs::File::create(f).unwrap());
     if !std::path::Path::new(&path).is_file() { eprintln!("error: no file {}", path); return 2; }
     let json = flag("--json");
@@ -215,7 +221,7 @@ fn run(a: Vec<String>) -> i32 {
         Err(_) => { eprintln!("error: --budget takes a number of seconds"); return 2; }
     };
     let settings = driver::Settings { budget, only: if command == "check" { opt("--function") } else { None },
-        cache: if flag("--reverify") { None } else { proof_cache(&path) }, version: VERSION.to_string() };
+        cache: if flag("--reverify") { None } else { proof_cache(&path) }, version: VERSION.to_string(), skip_proofs };
     let r = driver::verify_with(&sources(&path), z3, timeout, flag("--require-contracts"), &settings);
     if let Some(why) = &r.failure { eprintln!("error: {}", why); return 2; }
     let ok = r.loaded && !r.diags.iter().any(|d| d.severity == "error");
@@ -231,7 +237,7 @@ fn run(a: Vec<String>) -> i32 {
         dump(&J::O(out), 0, &mut s);
         println!("{}", s);
     } else {
-        for d in shown(&r) { if d.severity != "info" { eprintln!("{}", driver::text_of_diag(d)); } }
+        for d in shown(&r) { if d.severity != "info" { eprintln!("{}", if msbuild { driver::build_text_of_diag(d) } else { driver::text_of_diag(d) }); } }
     }
     if !r.loaded {
         if !json { eprintln!("rejected: the program does not load or type-check"); }
@@ -247,12 +253,12 @@ fn run(a: Vec<String>) -> i32 {
         eprintln!("not built: {}. Fix the proofs, or build with quod build --runtime-checks", driver::summary(&r));
         return 1;
     }
-    build(&r, &path, opt("-o"), &target, big, csharp::Options {
+    build(&r, &path, opt("-o"), opt("--output-file"), skip_proofs, &target, big, csharp::Options {
         namespace: chars(&opt("--namespace").unwrap_or("Quod.Generated".to_string())),
         all_requires: opt("--check-requires").as_deref() == Some("all"), lang, big })
 }
 
-fn build(r: &Report, path: &str, out: Option<String>, target: &str, big: bool, cs: csharp::Options) -> i32 {
+fn build(r: &Report, path: &str, out: Option<String>, output_file: Option<String>, skip_proofs: bool, target: &str, big: bool, cs: csharp::Options) -> i32 {
     let prog = r.program.as_ref().unwrap();
     let imported: Vec<String> = codegen::imported_modules(prog).iter().map(|m| text(m)).collect();
     let caps: Vec<&str> = imported.iter().map(|m| m.as_str()).filter(|m| CAPABILITIES.contains(m)).collect();
@@ -294,8 +300,18 @@ fn build(r: &Report, path: &str, out: Option<String>, target: &str, big: bool, c
             }
         }
     }
-    for (file, code) in &files { std::fs::write(join(&out_dir, file), code).unwrap(); }
-    println!("built {} ({})", join(&out_dir, &files[0].0), summary);
+    // --output-file: the program's file itself, the imported modules beside it with the names of the caller's
+    // convention (Quod.Build: `name.g.cs`)
+    let written = output_file.clone().unwrap_or_else(|| join(&out_dir, &files[0].0));
+    let written_dir = std::path::absolute(&written).unwrap().parent().unwrap().display().to_string();
+    std::fs::create_dir_all(&written_dir).unwrap();
+    std::fs::write(&written, &files[0].1).unwrap();
+    for ((file, code), m) in files.iter().zip([String::new()].iter().chain(imported.iter())).skip(1) {
+        let name = if output_file.is_some() { format!("{}.g.cs", m) } else { file.clone() };
+        std::fs::write(join(&written_dir, &name), code).unwrap();
+    }
+    if skip_proofs { println!("built {} WITHOUT PROOFS (--skip-proofs): nothing was proved this time", written); }
+    else { println!("built {} ({})", written, summary); }
     0
 }
 

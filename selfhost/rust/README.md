@@ -15,8 +15,8 @@ then a `lib.rs` declaring each module (`pub mod driver; pub mod host;` and those
 the latter and gathers the playground.
 
     quod check FILE [--json] [--timeout S] [--budget S] [--function NAME] [--reverify] [--z3 PATH]
-               [--require-contracts] [--smt-log FILE]
-    quod build FILE [-o DIR] [--budget S] [--reverify] [--target python|csharp|rust] [--int big]
+               [--require-contracts] [--smt-log FILE] [--format msbuild]
+    quod build FILE [-o DIR | --output-file FILE] [--skip-proofs] [--budget S] [--reverify] [--target python|csharp|rust] [--int big]
                [--namespace NAME] [--csharp-version V] [--check-requires all]
 
 The proofs of the imported modules are kept in `.quod-cache/proofs` beside the program

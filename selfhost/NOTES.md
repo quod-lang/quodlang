@@ -749,3 +749,12 @@ cache the same counts (49 obligations from an earlier check on a program with tw
 a changed module proved again; a budget of 5 s ends a check of 98 s in 9 s (a run already started
 is not stopped). The entry of a module is named by a SHA-256 of its text and of the modules it
 imports (written here: the crate has no dependency), so the two compilers do not share entries.
+
+Then `--format msbuild` (one line per diagnostic, with its code QUOD0001...), `--skip-proofs`
+(build only; loaded and type-checked, no solver needed) and `--output-file` (the program's file
+itself, its imported modules beside it as `name.g.cs`, as Quod.Build expects). Compared with the
+F# `quod` of the repository: the same diagnostic lines in the MSBuild format on five cases, the same
+files on three examples for the three targets with `--skip-proofs`, and with `--output-file` on a
+program with two local modules, proved or not. One difference remains, from selfquod.py: a program
+that does not load ends with `rejected: the program does not load or type-check`, where the F#
+`quod` writes nothing after the diagnostics; to settle when the native `quod` replaces the F# one.
