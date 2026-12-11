@@ -58,7 +58,7 @@ fn program(args: &Json) -> Result<(String, String), String> {
 // ---------- diagnostics ----------
 
 /// Diagnostics.writeDiagnostic
-fn diagnostic(d: &Diagnostic) -> Json {
+pub(super) fn diagnostic(d: &Diagnostic) -> Json {
     let mut kv = vec![("file", s(&d.file))];
     if !d.fn_name.is_empty() { kv.push(("fn", s(&d.fn_name))); }
     kv.extend([("line", num(d.line)), ("col", num(d.col)), ("endLine", num(d.end_line)), ("endCol", num(d.end_col)),

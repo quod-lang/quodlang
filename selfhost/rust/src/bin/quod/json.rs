@@ -143,3 +143,36 @@ pub fn compact(j: &Json) -> String {
         Json::Obj(kv) => format!("{{{}}}", kv.iter().map(|(k, v)| format!("{}:{}", quote(k), compact(v))).collect::<Vec<_>>().join(",")),
     }
 }
+
+/// Indented as System.Text.Json writes it (Indented = true): two spaces, the line end of the platform
+pub fn pretty(j: &Json) -> String {
+    let nl = if cfg!(windows) { "\r\n" } else { "\n" };
+    let mut o = String::new();
+    write_pretty(j, 0, nl, &mut o);
+    o
+}
+
+fn write_pretty(j: &Json, depth: usize, nl: &str, o: &mut String) {
+    let pad = |d: usize| "  ".repeat(d);
+    match j {
+        Json::Arr(xs) if xs.is_empty() => o.push_str("[]"),
+        Json::Obj(kv) if kv.is_empty() => o.push_str("{}"),
+        Json::Arr(xs) => {
+            o.push('[');
+            for (k, x) in xs.iter().enumerate() {
+                if k > 0 { o.push(','); }
+                o.push_str(nl); o.push_str(&pad(depth + 1)); write_pretty(x, depth + 1, nl, o);
+            }
+            o.push_str(nl); o.push_str(&pad(depth)); o.push(']');
+        }
+        Json::Obj(kv) => {
+            o.push('{');
+            for (k, (key, x)) in kv.iter().enumerate() {
+                if k > 0 { o.push(','); }
+                o.push_str(nl); o.push_str(&pad(depth + 1)); o.push_str(&quote(key)); o.push_str(": "); write_pretty(x, depth + 1, nl, o);
+            }
+            o.push_str(nl); o.push_str(&pad(depth)); o.push('}');
+        }
+        _ => o.push_str(&compact(j)),
+    }
+}

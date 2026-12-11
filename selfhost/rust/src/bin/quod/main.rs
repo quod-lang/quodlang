@@ -159,84 +159,6 @@ fn proof_cache(path: &str) -> Option<String> {
     Some(dir.join("proofs").display().to_string())
 }
 
-// ---------- JSON, as Python's json.dumps(indent=1, ensure_ascii=False) ----------
-
-enum J { S(String), I(i64), B(bool), O(Vec<(String, J)>), A(Vec<J>) }
-
-fn quote(s: &str) -> String {
-    let mut o = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => o += "\\\"", '\\' => o += "\\\\", '\n' => o += "\\n", '\r' => o += "\\r", '\t' => o += "\\t",
-            '\u{8}' => o += "\\b", '\u{c}' => o += "\\f",
-            c if (c as u32) < 0x20 => o += &format!("\\u{:04x}", c as u32),
-            c => o.push(c),
-        }
-    }
-    o.push('"');
-    o
-}
-
-fn dump(j: &J, depth: usize, o: &mut String) {
-    let pad = |d: usize| " ".repeat(d);
-    match j {
-        J::S(s) => *o += &quote(s),
-        J::I(n) => *o += &n.to_string(),
-        J::B(b) => *o += if *b { "true" } else { "false" },
-        J::O(kv) if kv.is_empty() => *o += "{}",
-        J::A(xs) if xs.is_empty() => *o += "[]",
-        J::O(kv) => {
-            *o += "{\n";
-            for (k, (key, v)) in kv.iter().enumerate() {
-                *o += &pad(depth + 1); *o += &quote(key); *o += ": "; dump(v, depth + 1, o);
-                if k + 1 < kv.len() { o.push(','); }
-                o.push('\n');
-            }
-            *o += &pad(depth); o.push('}');
-        }
-        J::A(xs) => {
-            *o += "[\n";
-            for (k, v) in xs.iter().enumerate() {
-                *o += &pad(depth + 1); dump(v, depth + 1, o);
-                if k + 1 < xs.len() { o.push(','); }
-                o.push('\n');
-            }
-            *o += &pad(depth); o.push(']');
-        }
-    }
-}
-
-/// A diagnostic as selfquod.py writes it: the fields in its order, the empty ones left out
-fn diag_json(d: &Diagnostic) -> J {
-    let s = |v: &str| J::S(v.to_string());
-    let mut kv: Vec<(String, J)> = Vec::new();
-    let mut put = |k: &str, v: J| kv.push((k.to_string(), v));
-    if d.form == 0 {
-        put("file", s(&d.file)); put("line", J::I(d.line)); put("col", J::I(d.col));
-        put("kind", s(&d.kind)); put("severity", s(&d.severity)); put("message", s(&d.message));
-        if !d.fn_name.is_empty() { put("fn", s(&d.fn_name)); }
-        return J::O(kv);
-    }
-    put("file", s(&d.file)); put("fn", s(&d.fn_name)); put("line", J::I(d.line)); put("col", J::I(d.col));
-    put("endLine", J::I(d.end_line)); put("endCol", J::I(d.end_col));
-    put("kind", s(&d.kind)); put("status", s(&d.status)); put("severity", s(&d.severity));
-    if d.form == 2 || !d.property.is_empty() { put("property", s(&d.property)); }
-    if d.form == 2 {
-        if !d.pairs.is_empty() {
-            // a dict in Python: a name given twice keeps its first place and its last value
-            let mut pairs: Vec<(String, J)> = Vec::new();
-            for (n, v) in d.pairs.iter() {
-                match pairs.iter_mut().find(|(k, _)| k == n) { Some(p) => p.1 = s(v), None => pairs.push((n.clone(), s(v))) }
-            }
-            put(if d.witness { "witness" } else { "counterexample" }, J::O(pairs));
-        }
-        if !d.evidence.is_empty() { put("evidence", s(&d.evidence)); }
-        if !d.reason.is_empty() { put("reason", s(&d.reason)); }
-    }
-    put("message", s(&d.message));
-    J::O(kv)
-}
-
 fn shown(r: &Report) -> impl Iterator<Item = &Diagnostic> {
     r.diags.iter().filter(|d| d.severity == "error" || !d.file.starts_with("stdlib/"))
 }
@@ -412,16 +334,8 @@ fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
     remember_verdict(&path, &r, o, skip_proofs);
     let ok = r.loaded && !r.diags.iter().any(|d| d.severity == "error");
     if json {
-        let mut out = vec![("file".to_string(), J::S(path.clone())), ("verified".to_string(), J::B(ok)),
-            ("diagnostics".to_string(), J::A(shown(&r).map(diag_json).collect()))];
-        if r.loaded {
-            out.push(("proved".to_string(), J::I(r.proved)));
-            out.push(("determined".to_string(), J::I(r.determined)));
-            out.push(("withContract".to_string(), J::I(r.with_contract)));
-        }
-        let mut s = String::new();
-        dump(&J::O(out), 0, &mut s);
-        println!("{}", s);
+        // Diagnostics.toJson: the diagnostics shown, as an array (the summary is not written)
+        print!("{}{}", json::pretty(&json::Json::Arr(shown(&r).map(mcp::diagnostic).collect())), if cfg!(windows) { "\r\n" } else { "\n" });
     } else {
         for d in shown(&r) { if d.severity != "info" { eprintln!("{}", if msbuild { driver::build_text_of_diag(d) } else { driver::text_of_diag(d) }); } }
     }
@@ -437,7 +351,7 @@ fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
     }
     let unproved = match unproved_of(&r, o.runtime_checks) { Ok(u) => u, Err(why) => { eprintln!("{}", why); return 1; } };
     let _ = ok;
-    build(&r, &path, o.out_dir.clone(), o.output_file.clone(), skip_proofs, &target, big, &unproved, csharp::Options {
+    build(&r, &path, o.out_dir.clone(), o.output_file.clone(), skip_proofs, &target, big, &unproved, json, csharp::Options {
         namespace: chars(&o.namespace.clone().unwrap_or("Quod.Generated".to_string())),
         all_requires: o.all_requires, lang, big })
 }
@@ -513,7 +427,7 @@ fn generated(prog: &quodself::typed::TProgram, path: &str, target: &str, big: bo
     Ok(files)
 }
 
-fn build(r: &Report, path: &str, out: Option<String>, output_file: Option<String>, skip_proofs: bool, target: &str, big: bool, unproved: &[String], cs: csharp::Options) -> i32 {
+fn build(r: &Report, path: &str, out: Option<String>, output_file: Option<String>, skip_proofs: bool, target: &str, big: bool, unproved: &[String], quiet: bool, cs: csharp::Options) -> i32 {
     let prog = r.program.as_ref().unwrap();
     let files = match generated(prog, path, target, big, &cs, unproved) { Ok(f) => f, Err(why) => { eprintln!("{}", why); return 1; } };
     let out_dir = out.unwrap_or_else(|| {
@@ -532,6 +446,8 @@ fn build(r: &Report, path: &str, out: Option<String>, output_file: Option<String
         let name = if output_file.is_some() { format!("{}.g.cs", m) } else { file.clone() };
         std::fs::write(join(&written_dir, &name), code).unwrap();
     }
+    // --json: the diagnostics only
+    if quiet { return 0; }
     if skip_proofs { println!("built {} WITHOUT PROOFS (--skip-proofs): nothing was proved this time", written); }
     else { println!("built {} ({})", written, summary); }
     // the one runtime that is not std: an HTTP client over TLS
