@@ -10,6 +10,8 @@ pub enum Json {
     Str(String),
     Arr(Vec<Json>),
     Obj(Vec<(String, Json)>),
+    /// JSON text written as it is (Utf8JsonWriter.WriteRawValue)
+    Raw(String),
 }
 
 impl Json {
@@ -122,6 +124,8 @@ pub fn quote(s: &str) -> String {
             '"' => o += "\\\"", '\\' => o += "\\\\", '\n' => o += "\\n", '\r' => o += "\\r", '\t' => o += "\\t",
             '\u{8}' => o += "\\b", '\u{c}' => o += "\\f",
             c if (c as u32) < 0x20 || c == '\u{7f}' => o += &format!("\\u{:04X}", c as u32),
+            // as System.Text.Json: a character outside the basic plane is written as its two surrogates
+            c if (c as u32) > 0xFFFF => { let mut b = [0u16; 2]; for u in c.encode_utf16(&mut b) { o += &format!("\\u{:04X}", u); } }
             c => o.push(c),
         }
     }
@@ -133,7 +137,7 @@ pub fn compact(j: &Json) -> String {
     match j {
         Json::Null => "null".to_string(),
         Json::Bool(b) => b.to_string(),
-        Json::Num(n) => n.clone(),
+        Json::Num(n) | Json::Raw(n) => n.clone(),
         Json::Str(s) => quote(s),
         Json::Arr(xs) => format!("[{}]", xs.iter().map(compact).collect::<Vec<_>>().join(",")),
         Json::Obj(kv) => format!("{{{}}}", kv.iter().map(|(k, v)| format!("{}:{}", quote(k), compact(v))).collect::<Vec<_>>().join(",")),

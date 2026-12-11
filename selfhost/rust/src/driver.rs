@@ -188,6 +188,8 @@ pub struct Run {
     clock: std::time::Instant,
     skipped_here: i64,
     pub not_attempted: i64,
+    /// stopped from outside (quod mcp): as if the budget were used up
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Run {
@@ -195,7 +197,7 @@ impl Run {
         let mut z3 = Session::new(shared.clone(), 0, timeout);
         z3.init();
         Run { z3, arith: None, shared, data, fns, timeout, li: 0, qi: 0, proved: 0, diags: Seq::new(), f: None, determined: 0, with_contract: 0,
-            budget: 0, clock: std::time::Instant::now(), skipped_here: 0, not_attempted: 0 }
+            budget: 0, clock: std::time::Instant::now(), skipped_here: 0, not_attempted: 0, cancel: None }
     }
 
     /// Vcgen.Isolated: the obligation on a second z3, without the axioms.
@@ -228,7 +230,10 @@ impl Run {
     fn remaining(&self) -> Option<i64> {
         if self.budget <= 0 { None } else { Some(self.budget - self.clock.elapsed().as_millis() as i64) }
     }
-    pub fn over_budget(&self) -> bool { matches!(self.remaining(), Some(r) if r <= 0) }
+    pub fn over_budget(&self) -> bool {
+        matches!(self.remaining(), Some(r) if r <= 0)
+            || self.cancel.as_ref().map_or(false, |c| c.load(std::sync::atomic::Ordering::Relaxed))
+    }
 
     /// Vcgen.ReportSkipped: one diagnostic for the obligations of f past the budget
     pub fn report_skipped(&mut self, f: &typed::TFn) {
@@ -509,9 +514,14 @@ fn severity(d: &smt::Diag) -> &'static str {
 
 fn plain_error(file: &str, src: &[char], start: &Int, kind: &str, message: String, fn_name: String) -> Diagnostic {
     let (line, col) = linecol(src, start);
+    // where it ends: the parser and the type checker give where an error starts only; the F# span is the token
+    // there for a name or a character (an expression longer than its first token ends sooner here)
+    let k = std::cmp::max(0, std::cmp::min(start.to_i64(), src.len() as i64)) as usize;
+    let word = src[k..].iter().take_while(|c| c.is_alphanumeric() || **c == '_').count();
+    let (end_line, end_col) = linecol_at(src, (k + std::cmp::max(word, 1)) as i64);
     Diagnostic { file: file.to_string(), fn_name, line, col, kind: kind.to_string(), status: String::new(), severity: "error".to_string(),
         property: String::new(), pairs: Seq::new(), witness: false, evidence: String::new(), reason: String::new(), message,
-        end_line: 0, end_col: 0, form: 0 }
+        end_line, end_col, form: 0 }
 }
 
 /// selfquod.py's verify: parse, load the imports, type-check, prove; the report.
@@ -520,7 +530,11 @@ fn plain_error(file: &str, src: &[char], start: &Int, kind: &str, message: Strin
 #[derive(Default)]
 pub struct Settings { pub budget: i64, pub only: Option<String>, pub cache: Option<String>, pub version: String,
     /// build without proving (--skip-proofs): loaded and type-checked only
-    pub skip_proofs: bool }
+    pub skip_proofs: bool,
+    /// told `done total what` before and after each function checked (quod mcp: MCP progress)
+    pub progress: Option<std::rc::Rc<dyn Fn(f64, i64, &str)>>,
+    /// set from another thread to stop (quod mcp: notifications/cancelled); what is left is not attempted
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> }
 
 pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) -> Report {
     verify_with(src, z3, timeout, require_contracts, &Settings::default())
@@ -651,6 +665,7 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
     // run_program
     let mut r = Run::new(z3, data.clone(), fns, timeout);
     r.budget = settings.budget * 1000;
+    r.cancel = settings.cancel.clone();
     let b = smt::begin(&data, &fns_list);
     mark("smt.begin");
     let cx = b.cx;
@@ -672,8 +687,13 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
     r.f = None;
     v = smt::recursive_defs(&cx, &v, &fns_list, &int(0)); r.drain(&v);
     mark("recursive_defs");
+    let total = fns_list.iter().filter(|f| !skip(f)).count() as i64
+        + fns_list.iter().filter(|f| !f.post.is_empty() && !f.is_lemma && !omitted.contains(&text(&f.name)) && !skip(f)).count() as i64;
+    let mut step = 0i64;
+    let tell = |d: f64, what: String| if let Some(p) = &settings.progress { p(d, total, &what); };
     for f in &fns_list {
         if skip(f) { continue; }
+        tell(step as f64 + 0.5, format!("checking the obligations of {}", text(&f.name)));
         let before = r.proved;
         let ps = smt::head(&cx, &v, f); r.drain(&ps.v);
         mark(&format!("head {}", text(&f.name)));
@@ -683,6 +703,8 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
         r.report_skipped(f);
         *proved_by.entry(text(&f.name)).or_insert(0) += r.proved - before;
         mark(&format!("function {}", text(&f.name)));
+        step += 1;
+        tell(step as f64, format!("checked the obligations of {}", text(&f.name)));
     }
     for f in &fns_list {
         if !f.post.is_empty() && !f.is_lemma && !omitted.contains(&text(&f.name)) {
@@ -690,7 +712,10 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
                 else if r.over_budget() { r.completeness_skipped(f); false }
                 else {
                     let before = r.proved;
+                    tell(step as f64 + 0.5, format!("checking the completeness of {}", text(&f.name)));
                     let (v2, det) = r.completeness(&cx, &v, f);
+                    step += 1;
+                    tell(step as f64, format!("checked the completeness of {}", text(&f.name)));
                     mark(&format!("completeness {}", text(&f.name)));
                     v = v2;
                     *proved_by.entry(text(&f.name)).or_insert(0) += r.proved - before;

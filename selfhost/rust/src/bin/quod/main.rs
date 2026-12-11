@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use quodself::driver::{self, chars, text, Diagnostic, Report, Sources, Z3};
 use quodself::{codegen, csharp, option, rust};
 
@@ -13,6 +14,7 @@ mod stdlib { include!(concat!(env!("OUT_DIR"), "/stdlib.rs")); }
 mod reference;
 mod json;
 mod contract;
+mod mcp;
 
 const VERSION: &str = "1.1.0";
 const CAPABILITIES: [&str; 5] = ["console", "files", "clock", "rand", "net"];
@@ -63,29 +65,44 @@ options:
   --runtime-checks    build even if some proofs fail: their contracts become run-time
                       assertions (an underspecified contract still blocks the build)"#;
 
-struct Process { _child: Child, stdin: ChildStdin, stdout: BufReader<ChildStdout> }
-struct Native { exe: String, sessions: BTreeMap<usize, Process>, log: Option<std::fs::File> }
+struct Process { stdin: ChildStdin, stdout: BufReader<ChildStdout> }
+/// The z3 processes, one per session; `children` lets another thread kill them, and once `cancel` is set
+/// every answer is "unknown" (quod mcp: a cancelled call)
+struct Native { exe: String, sessions: BTreeMap<usize, Process>, log: Option<std::fs::File>,
+    children: Arc<Mutex<Vec<Child>>>, cancel: Option<Arc<AtomicBool>> }
+
+impl Native {
+    fn new(exe: String, log: Option<std::fs::File>) -> Native {
+        Native { exe, sessions: BTreeMap::new(), log, children: Arc::new(Mutex::new(Vec::new())), cancel: None }
+    }
+    fn cancelled(&self) -> bool { self.cancel.as_ref().map_or(false, |c| c.load(Ordering::Relaxed)) }
+}
 
 impl Z3 for Native {
     fn eval(&mut self, id: usize, commands: &str) -> String {
+        if self.cancelled() { return "unknown\n".to_string(); }
         let exe = self.exe.clone();
+        let children = self.children.clone();
         let p = self.sessions.entry(id).or_insert_with(|| {
             let mut child = Command::new(&exe).args(["-in", "-smt2"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("z3");
             let stdin = child.stdin.take().unwrap();
             let stdout = BufReader::new(child.stdout.take().unwrap());
-            Process { _child: child, stdin, stdout }
+            children.lock().unwrap().push(child);
+            Process { stdin, stdout }
         });
         if let Some(f) = self.log.as_mut() { f.write_all(commands.as_bytes()).unwrap(); }
-        p.stdin.write_all(commands.as_bytes()).unwrap();
-        p.stdin.write_all(b"(echo \"@@quod-end\")\n").unwrap();
-        p.stdin.flush().unwrap();
+        let sent = p.stdin.write_all(commands.as_bytes()).and_then(|_| p.stdin.write_all(b"(echo \"@@quod-end\")\n")).and_then(|_| p.stdin.flush());
         let mut out = String::new();
-        loop {
-            let mut line = String::new();
-            if p.stdout.read_line(&mut line).unwrap() == 0 { break; }
-            if line.trim_end() == "@@quod-end" { break; }
-            out.push_str(&line);
+        if sent.is_ok() {
+            loop {
+                let mut line = String::new();
+                match p.stdout.read_line(&mut line) { Ok(0) | Err(_) => break, _ => {} }
+                if line.trim_end() == "@@quod-end" { break; }
+                out.push_str(&line);
+            }
         }
+        // killed (a cancelled call): what is left is not decided
+        if self.cancel.as_ref().map_or(false, |c| c.load(Ordering::Relaxed)) { return "unknown\n".to_string(); }
         out
     }
 }
@@ -114,7 +131,10 @@ fn find_z3(given: Option<String>) -> Option<String> {
 }
 
 /// The program's sources: its directory's modules, the standard library (in this binary)
-fn sources(path: &str) -> Sources {
+fn sources(path: &str) -> Sources { sources_of(path, read(path)) }
+
+/// The sources of a program given as text (quod mcp's `source`): its imports are looked for beside `path`
+fn sources_of(path: &str, root_text: String) -> Sources {
     let dir = dirname(path);
     let mut local = BTreeMap::new();
     for e in std::fs::read_dir(if dir.is_empty() { "." } else { &dir }).unwrap().filter_map(|e| e.ok()) {
@@ -125,7 +145,7 @@ fn sources(path: &str) -> Sources {
         }
     }
     let library = stdlib::STDLIB.iter().map(|(n, t)| (n.to_string(), t.replace("\r\n", "\n"))).collect();
-    Sources { root_path: path.to_string(), root_text: read(path), local, library }
+    Sources { root_path: path.to_string(), root_text: root_text.replace("\r\n", "\n"), local, library }
 }
 
 /// Pipeline.proofCacheOf: `.quod-cache/proofs` beside the program, the folder kept out of version control
@@ -294,6 +314,7 @@ fn run(a: Vec<String>) -> i32 {
             Ok(t) => { print!("{}", t); 0 }
             Err(why) => { eprintln!("{}", why); 2 }
         },
+        ["mcp"] => mcp::serve(&o),
         ["--version"] => { println!("quod {}", VERSION); 0 }
         _ => { eprintln!("{}", USAGE); 2 }
     }
@@ -301,7 +322,7 @@ fn run(a: Vec<String>) -> i32 {
 
 /// The program loaded and type-checked, not proved (None: it does not load or type-check)
 fn load_program(path: &str) -> Option<quodself::typed::TProgram> {
-    let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native { exe: String::new(), sessions: BTreeMap::new(), log: None }));
+    let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native::new(String::new(), None)));
     let settings = driver::Settings { skip_proofs: true, version: VERSION.to_string(), ..Default::default() };
     driver::verify_with(&sources(path), z3, 10000, false, &settings).program
 }
@@ -336,13 +357,13 @@ fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
     } };
     let log = o.smt_log.as_ref().map(|f| std::fs::File::create(f).unwrap());
     let json = o.json;
-    let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native { exe, sessions: BTreeMap::new(), log }));
+    let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native::new(exe, log)));
     let budget: i64 = match o.budget.clone().unwrap_or("300".to_string()).parse::<i64>() {
         Ok(b) => b,
         Err(_) => { eprintln!("error: --budget takes a number of seconds"); return 2; }
     };
     let settings = driver::Settings { budget, only: if command == "check" { o.function.clone() } else { None },
-        cache: if o.reverify { None } else { proof_cache(&path) }, version: VERSION.to_string(), skip_proofs };
+        cache: if o.reverify { None } else { proof_cache(&path) }, version: VERSION.to_string(), skip_proofs, ..Default::default() };
     let r = driver::verify_with(&sources(&path), z3, timeout, o.require_contracts, &settings);
     if let Some(why) = &r.failure { eprintln!("error: {}", why); return 2; }
     let ok = r.loaded && !r.diags.iter().any(|d| d.severity == "error");
@@ -379,55 +400,61 @@ fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
         all_requires: o.all_requires, lang, big })
 }
 
-fn build(r: &Report, path: &str, out: Option<String>, output_file: Option<String>, skip_proofs: bool, target: &str, big: bool, cs: csharp::Options) -> i32 {
-    let prog = r.program.as_ref().unwrap();
+/// The code of a program and of each module it imports, as (file, module, code), the program's first (module ""):
+/// Pipeline.generate, for a program that may be built. Error: why it cannot be generated.
+fn generated(prog: &quodself::typed::TProgram, path: &str, target: &str, big: bool, cs: &csharp::Options) -> Result<Vec<(String, String, String)>, String> {
     let imported: Vec<String> = codegen::imported_modules(prog).iter().map(|m| text(m)).collect();
     let caps: Vec<&str> = imported.iter().map(|m| m.as_str()).filter(|m| CAPABILITIES.contains(m)).collect();
     if !caps.is_empty() {
-        eprintln!("not built: the runtime of {} is not written in Quod; build it with quod build", caps.join(", "));
-        return 1;
+        return Err(format!("not built: the runtime of {} is not written in Quod; build it with the F# quod", caps.join(", ")));
     }
-    let out_dir = out.unwrap_or_else(|| {
-        let abs = std::path::absolute(path).unwrap();
-        abs.parent().unwrap().display().to_string()
-    });
-    std::fs::create_dir_all(&out_dir).unwrap();
     let base = std::path::Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
     let name = base.strip_suffix(".quod").unwrap_or(&base).to_string();
-    let summary = driver::summary(r);
     let version = chars(VERSION);
-    let mut files: Vec<(String, String)> = Vec::new();
+    let mut files: Vec<(String, String, String)> = Vec::new();
     if target == "python" {
         let mut mods = vec![(String::new(), base.clone())];
         mods.extend(imported.iter().map(|m| (m.clone(), format!("{}.quod", m))));
         for (m, source) in mods {
             let code = codegen::module_code(prog, &chars(&m), &chars(&source), &version, &chars("proved"));
-            files.push((format!("{}.py", if m.is_empty() { &name } else { &m }), text(&code)));
+            files.push((format!("{}.py", if m.is_empty() { &name } else { &m }), m.clone(), text(&code)));
         }
     } else {
         let why = if target == "csharp" { csharp::collision(&chars(path), prog) } else { rust::collision(&chars(path), prog) };
-        if !why.is_empty() { eprintln!("{}", text(&why)); return 1; }
+        if !why.is_empty() { return Err(text(&why)); }
         let mut mods = vec![(String::new(), path.to_string())];
         mods.extend(imported.iter().map(|m| (m.clone(), format!("{}.quod", m))));
         for (m, source) in mods {
-            let built = if target == "csharp" { csharp::module_csharp(prog, &chars(path), &chars(&m), &chars(&source), &cs, &version) }
+            let built = if target == "csharp" { csharp::module_csharp(prog, &chars(path), &chars(&m), &chars(&source), cs, &version) }
                 else { rust::module_rust(prog, &chars(path), &chars(&m), &chars(&source), big, &version) };
             match built {
-                option::Result__string__string::Err { f0 } => { eprintln!("{}", text(&f0)); return 1; }
+                option::Result__string__string::Err { f0 } => return Err(text(&f0)),
                 option::Result__string__string::Ok { f0 } => {
                     let file = if target == "csharp" { csharp::output_file(&chars(&source)) } else { rust::output_file(&chars(&source)) };
-                    files.push((text(&file), text(&f0)));
+                    files.push((text(&file), m.clone(), text(&f0)));
                 }
             }
         }
     }
+    Ok(files)
+}
+
+fn build(r: &Report, path: &str, out: Option<String>, output_file: Option<String>, skip_proofs: bool, target: &str, big: bool, cs: csharp::Options) -> i32 {
+    let prog = r.program.as_ref().unwrap();
+    let files = match generated(prog, path, target, big, &cs) { Ok(f) => f, Err(why) => { eprintln!("{}", why); return 1; } };
+    let out_dir = out.unwrap_or_else(|| {
+        let abs = std::path::absolute(path).unwrap();
+        abs.parent().unwrap().display().to_string()
+    });
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let summary = driver::summary(r);
     // --output-file: the program's file itself, the imported modules beside it with the names of the caller's
     // convention (Quod.Build: `name.g.cs`)
     let written = output_file.clone().unwrap_or_else(|| join(&out_dir, &files[0].0));
     let written_dir = std::path::absolute(&written).unwrap().parent().unwrap().display().to_string();
     std::fs::create_dir_all(&written_dir).unwrap();
-    std::fs::write(&written, &files[0].1).unwrap();
-    for ((file, code), m) in files.iter().zip([String::new()].iter().chain(imported.iter())).skip(1) {
+    std::fs::write(&written, &files[0].2).unwrap();
+    for (file, m, code) in files.iter().skip(1) {
         let name = if output_file.is_some() { format!("{}.g.cs", m) } else { file.clone() };
         std::fs::write(join(&written_dir, &name), code).unwrap();
     }

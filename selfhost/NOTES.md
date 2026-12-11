@@ -775,7 +775,12 @@ What is left before the native `quod` can replace the F# one, as found on 11 Dec
   and net are texts of Capabilities.fs (Python, C#) and CodegenRust.capabilityModule, not in Quod
   yet; and `--runtime-checks` (style.dependents and the generators' checks are there, the host
   does not use them).
-- `quod mcp`: JSON-RPC on stdio, the tools quod_check, quod_build, quod_run (eval.quod in
-  checking mode, as now) and quod_reference, cancellation and progress.
+- `quod mcp`: done (src/bin/quod/mcp.rs). On a session of 33 messages (the protocol, every tool,
+  errors of the caller) the responses are those of the F# `quod`, byte for byte, but two: quod_build
+  of a program that uses a capability is refused (the runtimes above), and quod_build to Rust gets
+  a response (the F# one stops on an incomplete match and sends none). Progress is told before and
+  after each function, as the F# does (not its tick for a solver call that lasts more than a
+  second); a cancelled call kills its z3 and sends nothing. The end of a syntax or type error is
+  the end of the token where it starts (the Quod parser and type checker give no end).
 - `quod seal`, the lock read by check, build, run and mcp (proposals, refinement lemmas), and
   `quod parse`: they print the program as source (Printer.fs), which has no counterpart in Quod.
