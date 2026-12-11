@@ -1,0 +1,364 @@
+// `quod run`: Program.runCommand of the F# quod. The program is proved (or was, on this very text: the
+// verdict is remembered in `.quod-cache/NAME.verified`), then its function runs with the evaluator written
+// in Quod, in its running mode (eval.Io): the console lines are printed as they are said, the files are those
+// of --files DIR (written back at the end), and the host answers the clock, the random numbers and the
+// network. The evaluator is pure: at a call the host has not answered yet it stops, the host makes the
+// call, and the program runs again from the start with one answer more (what it does is the same up to
+// there: it is a function of its inputs and of the answers).
+
+use std::io::{IsTerminal, Read, Write};
+
+use super::contract::{data, text_value};
+use super::{chars, codegen, driver, text, Opts, VERSION};
+use quodself::eval::{self, Value};
+use quodself::quod::quod_rt::{self, Int, Seq};
+use quodself::typed::{self, Ty};
+
+const CAPABILITY_TYPES: [&str; 5] = ["console.Console", "files.Files", "clock.Clock", "rand.Rand", "net.Net"];
+
+fn capability_name(t: &Ty) -> Option<String> {
+    match t { Ty::TData { f0 } if CAPABILITY_TYPES.contains(&text(f0).as_str()) => Some(text(f0)), _ => None }
+}
+
+/// Capabilities.isCapability: a capability, or a tuple that holds one
+fn is_capability(t: &Ty) -> bool {
+    match t { Ty::TData { .. } => capability_name(t).is_some(), Ty::TTuple { f0 } => f0.iter().any(is_capability), _ => false }
+}
+
+fn string_of(v: &Value) -> String {
+    match v {
+        Value::VSeq { f0 } => f0.iter().filter_map(|c| match c { Value::VChar { f0 } => f0.to_string().parse::<u32>().ok().and_then(char::from_u32), _ => None }).collect(),
+        _ => String::new(),
+    }
+}
+
+// ---------- the verdict remembered ----------
+
+fn verdict_file(path: &str) -> std::path::PathBuf {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    abs.parent().map(|d| d.to_path_buf()).unwrap_or_default().join(".quod-cache").join(format!("{}.verified", name))
+}
+
+/// Pipeline.verdictKey: the version, --require-contracts, the text of the program and of the modules it imports
+/// from its folder, as written
+pub fn verdict_key(path: &str, prog: &typed::TProgram, require_contracts: bool) -> Option<String> {
+    let src = std::fs::read_to_string(path).ok()?.trim_start_matches('\u{feff}').to_string();
+    let dir = std::path::absolute(path).ok()?.parent()?.to_path_buf();
+    let mut local: Vec<String> = codegen::imported_modules(prog).iter().map(|m| text(m)).filter(|m| dir.join(format!("{}.quod", m)).is_file()).collect();
+    local.sort();
+    let mut parts = vec![VERSION.to_string(), if require_contracts { "True" } else { "False" }.to_string(), src];
+    for m in local {
+        let t = std::fs::read_to_string(dir.join(format!("{}.quod", m))).ok()?.trim_start_matches('\u{feff}').to_string();
+        parts.push(format!("{}\n{}", m, t));
+    }
+    Some(driver::sha256_hex(parts.join("\u{0}").as_bytes()))
+}
+
+pub fn is_cached(path: &str, key: &str) -> bool {
+    std::fs::read_to_string(verdict_file(path)).map(|t| t.trim() == key).unwrap_or(false)
+}
+
+pub fn remember(path: &str, key: &str) {
+    let file = verdict_file(path);
+    if let Some(dir) = file.parent() {
+        if std::fs::create_dir_all(dir).is_err() { return; }
+        // the folder keeps itself out of version control
+        let ignore = dir.join(".gitignore");
+        if !ignore.exists() { let _ = std::fs::write(&ignore, "*\n"); }
+    }
+    let _ = std::fs::write(&file, format!("{}\n", key));
+}
+
+// ---------- the host ----------
+
+/// What the host answers with, and what it was told to run with
+struct Host { allowed: Vec<String>, headers: Vec<(String, String)>, start: std::time::Instant, drawn: u64 }
+
+impl Host {
+    fn random(&mut self) -> u64 {
+        use std::hash::{BuildHasher, Hasher};
+        self.drawn += 1;
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(self.drawn);
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        h.finish()
+    }
+
+    /// A number drawn evenly in 0..n (n > 0)
+    fn below(&mut self, n: &Int) -> Int {
+        if let Ok(small) = n.to_string().parse::<u64>() {
+            let zone = u64::MAX - (u64::MAX % small);
+            loop { let x = self.random(); if x < zone { return Int::parse(&(x % small).to_string()); } }
+        }
+        // past 64 bits: more digits than n has, taken modulo n
+        let digits: String = (0..n.to_string().len() + 20).map(|_| char::from(b'0' + (self.random() % 10) as u8)).collect();
+        quod_rt::rem(&Int::parse(&digits), n)
+    }
+
+    /// The answer to a call of the program to the host: its whole result
+    fn answer(&mut self, call: &Value) -> Result<Value, String> {
+        let (name, args) = match call { Value::VData { f0, f1 } => (text(f0), f1.clone()), _ => return Err("not a call".to_string()) };
+        let tuple = |xs: Vec<Value>| Value::VTuple { f0: xs.into_iter().collect() };
+        match (name.as_str(), args.as_slice()) {
+            ("clock.ticks", [Value::VData { f0: n, f1 }]) if f1.len() == 1 => {
+                let now = Int::from(self.start.elapsed().as_millis() as i64 + 1);
+                let last = match &f1[0] { Value::VInt { f0 } => f0.clone(), _ => return Err("clock.ticks: not a Clock".to_string()) };
+                let t = if now < last { last } else { now };
+                Ok(tuple(vec![Value::VData { f0: n.clone(), f1: vec![Value::VInt { f0: t.clone() }].into_iter().collect() }, Value::VInt { f0: t }]))
+            }
+            ("clock.ticks", _) => Err("clock.ticks: not a Clock".to_string()),
+            ("clock.unix", [c]) => {
+                let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+                Ok(tuple(vec![c.clone(), Value::VInt { f0: Int::from(secs) }]))
+            }
+            ("clock.unix", _) => Err("clock.unix: not a Clock".to_string()),
+            ("rand.below", [r, Value::VInt { f0: n }]) if !n.is_negative() && *n != Int::from(0) => {
+                let drawn = self.below(n);
+                Ok(tuple(vec![r.clone(), Value::VInt { f0: drawn }]))
+            }
+            ("rand.below", _) => Err("rand.below: n must be positive".to_string()),
+            ("net.get" | "net.post", [Value::VData { f0: n, f1 }, url, headers, rest @ ..]) if f1.len() == 2 => {
+                let sent = match &f1[0] { Value::VSeq { f0 } => f0.clone(), _ => return Err("net: not a Net".to_string()) };
+                let lines: Vec<String> = match headers { Value::VSeq { f0 } => f0.iter().map(string_of).collect(), _ => Vec::new() };
+                let post = name == "net.post";
+                let body = if post { rest.first().map(string_of) } else { None };
+                let (status, reply) = self.send(if post { "POST" } else { "GET" }, &string_of(url), lines, body)?;
+                let entry = tuple(vec![text_value(if post { "POST" } else { "GET" }), url.clone(), if post { rest[0].clone() } else { text_value("") }]);
+                let mut sent = sent.iter().cloned().collect::<Vec<_>>();
+                sent.push(entry);
+                Ok(tuple(vec![Value::VData { f0: n.clone(), f1: vec![Value::VSeq { f0: sent.into_iter().collect() }, f1[1].clone()].into_iter().collect() },
+                    Value::VInt { f0: Int::from(status) }, text_value(&reply)]))
+            }
+            _ => Err("net: not a Net".to_string()),
+        }
+    }
+
+    /// Eval.hostHeaderLines: the program's header lines, without those the host sets itself, then the host's,
+    /// with their `${VARIABLE}` read from the environment; a secret goes over https only, or to this machine
+    fn header_lines(&self, host: &str, scheme: &str, program: Vec<String>) -> Result<Vec<String>, String> {
+        let mine: Vec<&String> = self.headers.iter().filter(|(h, _)| h == host).map(|(_, l)| l).collect();
+        if mine.is_empty() { return Ok(program); }
+        if scheme != "https" && !is_loopback(host) {
+            return Err(format!("net: the headers set for '{}' hold a secret: they go over https only (or to a server of this machine), not over {}", host, scheme));
+        }
+        let mut set = Vec::new();
+        for line in mine {
+            let mut out = String::new();
+            let mut rest = line.as_str();
+            while let Some(k) = rest.find("${") {
+                let after = &rest[k + 2..];
+                let close = after.find('}');
+                let name_ok = |n: &str| !n.is_empty() && n.chars().next().map_or(false, |c| c.is_ascii_alphabetic() || c == '_') && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                match close {
+                    Some(e) if name_ok(&after[..e]) => {
+                        let var = &after[..e];
+                        let value = std::env::var(var).map_err(|_| format!("net: the variable '{}', which a header for '{}' needs, is not set", var, host))?;
+                        out.push_str(&rest[..k]);
+                        out.push_str(&value);
+                        rest = &after[e + 1..];
+                    }
+                    _ => { out.push_str(&rest[..k + 2]); rest = after; }
+                }
+            }
+            out.push_str(rest);
+            set.push(out);
+        }
+        let name_of = |l: &str| match l.find(':') { Some(k) => l[..k].trim().to_lowercase(), None => l.trim().to_lowercase() };
+        let names: Vec<String> = set.iter().map(|l| name_of(l)).collect();
+        Ok(program.into_iter().filter(|l| !names.contains(&name_of(l))).chain(set).collect())
+    }
+
+    /// One request, as the generated code sends it: http or https to an allowed host, no redirect followed, 30 s
+    /// (by curl). The status and the text; 0 and the reason if the request failed.
+    fn send(&self, method: &str, url: &str, lines: Vec<String>, body: Option<String>) -> Result<(i64, String), String> {
+        let (scheme, rest) = match url.split_once("://") {
+            Some((s, r)) if s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https") => (s.to_lowercase(), r),
+            _ => return Err(format!("net: '{}' is not an http or https address", url)),
+        };
+        let authority = rest.split(|c| c == '/' || c == '?' || c == '#').next().unwrap_or("");
+        let authority = match authority.rfind('@') { Some(k) => &authority[k + 1..], None => authority };
+        let host = if authority.starts_with('[') { authority[..authority.find(']').map(|k| k + 1).unwrap_or(authority.len())].to_string() }
+            else { authority.split(':').next().unwrap_or("").to_string() }.to_lowercase();
+        if host.is_empty() { return Err(format!("net: '{}' is not an http or https address", url)); }
+        if !self.allowed.contains(&host) {
+            return Err(format!("net: the host '{}' is not allowed: quod run <file> --allow-host {}", host, host));
+        }
+        let lines = self.header_lines(&host, &scheme, lines)?;
+        let mut cmd = std::process::Command::new("curl");
+        cmd.args(["-s", "-S", "--max-time", "30", "-o", "-", "-w", "\n%{http_code}", "-X", method, "-H", "Connection: close"]);
+        let has_type = lines.iter().any(|l| l.split(':').next().map_or(false, |n| n.trim().eq_ignore_ascii_case("content-type")));
+        for l in &lines { if l.find(':').map_or(false, |k| k > 0) { cmd.args(["-H", l]); } }
+        if body.is_some() {
+            if !has_type { cmd.args(["-H", "Content-Type: text/plain; charset=utf-8"]); }
+            cmd.args(["--data-binary", "@-"]);
+        }
+        cmd.arg(url).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut child = match cmd.spawn() { Ok(c) => c, Err(e) => return Ok((0, format!("curl, which sends the requests of quod run, cannot be started: {}", e))) };
+        if let Some(mut stdin) = child.stdin.take() { let _ = stdin.write_all(body.unwrap_or_default().as_bytes()); }
+        let out = match child.wait_with_output() { Ok(o) => o, Err(e) => return Ok((0, e.to_string())) };
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        if !out.status.success() { return Ok((0, String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("curl: ").to_string())); }
+        let (reply, code) = match text.rfind('\n') { Some(k) => (text[..k].to_string(), text[k + 1..].trim().to_string()), None => (String::new(), text) };
+        let status: i64 = code.parse().unwrap_or(0);
+        Ok((if (100..=599).contains(&status) { status } else { 0 }, reply))
+    }
+}
+
+fn is_loopback(host: &str) -> bool { ["localhost", "127.0.0.1", "::1", "[::1]"].contains(&host) }
+
+// ---------- the files ----------
+
+/// The files under dir, as (path with `/`, text)
+fn load_disk(dir: &str) -> Result<Vec<(String, String)>, String> {
+    let root = std::path::absolute(dir).map_err(|e| e.to_string())?;
+    let mut all = Vec::new();
+    let mut todo = vec![root.clone()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).map_err(|e| e.to_string())?.filter_map(|e| e.ok()) {
+            let p = e.path();
+            if p.is_dir() { todo.push(p); } else { all.push(p); }
+        }
+    }
+    if all.len() > 1000 { return Err(format!("more than 1000 files under {}: give a smaller directory to --files", dir)); }
+    all.sort();
+    let mut rows = Vec::new();
+    for f in all {
+        let rel = f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+        let fail = |why: String| format!("cannot start from {}: {} (put the files the program needs in a directory of their own)", dir, why);
+        if std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0) > 1000000 { return Err(fail(format!("{} is larger than 1 MB", rel))); }
+        let bytes = std::fs::read(&f).map_err(|e| e.to_string())?;
+        let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&bytes).to_vec();
+        match String::from_utf8(bytes) { Ok(t) => rows.push((rel, t)), Err(_) => return Err(fail(format!("{} is not UTF-8 text", rel))) }
+    }
+    Ok(rows)
+}
+
+/// A path of the model is a relative path with no `..`: the files a program names stay under the directory
+fn safe_relative(path: &str) -> bool {
+    !path.is_empty() && !std::path::Path::new(path).has_root() && !(path.len() >= 2 && path.as_bytes()[1] == b':')
+        && !path.split(|c| c == '/' || c == '\\').any(|p| p == ".." || p == ".")
+}
+
+// ---------- the command ----------
+
+pub fn command(path: &str, o: &Opts) -> i32 {
+    if !std::path::Path::new(path).is_file() { eprintln!("error: {} not found", path); return 2; }
+    // already proved, on this very text: no new proof (the program is still parsed and type-checked)
+    let already = match super::load_program(path) {
+        Some(prog) if !o.reverify => match verdict_key(path, &prog, o.require_contracts) {
+            Some(key) if is_cached(path, &key) => {
+                eprintln!("quod: {} was verified earlier and has not changed: run without a new proof (--reverify to prove it again)", path);
+                true
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    let r = match super::checked(path, o, already) { Ok(r) => r, Err(code) => return code };
+    let errors = r.diags.iter().any(|d| d.severity == "error");
+    let name = o.function.clone().unwrap_or("main".to_string());
+    if errors {
+        eprintln!("rejected: {}; the program is not run", driver::summary(&r));
+        if r.not_attempted > 0 {
+            let budget = o.budget.clone().unwrap_or("300".to_string());
+            eprintln!("the proof did not finish within the budget ({}). Prove the program once with: quod check {} --budget 0\nthen `quod run {}` starts at once, as long as the file does not change. Or: quod run {} --budget 0",
+                if budget == "0" { "none".to_string() } else { format!("{} s", budget) }, path, path, path);
+        }
+        return 1;
+    }
+    let prog = r.program.as_ref().unwrap();
+    let f = match prog.fns.iter().find(|f| text(&f.name) == name) {
+        Some(f) => f,
+        None => { eprintln!("error: {} has no function '{}' to run (quod run FILE [--function NAME] [--files DIR])", path, name); return 2; }
+    };
+    if f.params.is_empty() || !f.params.iter().all(|p| capability_name(&p.ty).is_some()) || !is_capability(&f.ret) {
+        eprintln!("error: '{}' must take capabilities and return them: fn {}(c: console.Console, f: files.Files) -> (console.Console, files.Files)", name, name);
+        return 2;
+    }
+    let wants = |t: &str| f.params.iter().any(|p| capability_name(&p.ty).as_deref() == Some(t));
+    let initial = if wants("files.Files") {
+        match &o.files_dir {
+            Some(dir) if std::path::Path::new(dir).is_dir() => match load_disk(dir) { Ok(rows) => rows, Err(why) => { eprintln!("error: {}", why); return 2; } },
+            Some(dir) => { eprintln!("error: no directory {}", dir); return 2; }
+            None => { eprintln!("error: '{}' takes a Files: say where they are with --files DIR (what it writes is written there)", name); return 2; }
+        }
+    } else { Vec::new() };
+    // what the program reads is standard input, all of it up front (none when it is a terminal)
+    let input: Vec<String> = if !std::io::stdin().is_terminal() && wants("console.Console") {
+        let mut all = String::new();
+        let _ = std::io::stdin().read_to_string(&mut all);
+        let mut ls: Vec<String> = all.replace("\r\n", "\n").split('\n').map(|s| s.to_string()).collect();
+        if ls.last().map_or(false, |l| l.is_empty()) { ls.pop(); }
+        ls
+    } else { Vec::new() };
+    let start: Seq<Value> = f.params.iter().map(|p| match capability_name(&p.ty).unwrap().as_str() {
+        "files.Files" => {
+            let mut m = Value::VMap { f0: Seq::new(), f1: Seq::new() };
+            for (k, v) in &initial { m = eval::put_entry(&m, &text_value(k), &text_value(v)); }
+            data("files.Files", vec![m])
+        }
+        // the clock and the random numbers are the host's
+        n @ ("clock.Clock" | "rand.Rand") => data(n, vec![Value::VInt { f0: Int::from(0) }]),
+        // a Net: nothing sent yet, nothing to replay (the real requests go to the hosts that were allowed)
+        "net.Net" => data("net.Net", vec![Value::VSeq { f0: Seq::new() }, Value::VSeq { f0: Seq::new() }]),
+        n => data(n, vec![Value::VSeq { f0: Seq::new() }, Value::VSeq { f0: input.iter().map(|l| text_value(l)).collect() }]),
+    }).collect();
+    let fns: quod_rt::Map<Seq<char>, typed::TFn> = prog.fns.iter().map(|g| (g.name.clone(), g.clone())).collect();
+    let data_types: quod_rt::Map<Seq<char>, typed::Data> = prog.types.iter().map(|d| (d.name.clone(), d.clone())).collect();
+    // a program runs its statement functions, as long as it needs (Ctrl+C stops it)
+    let cx = eval::Cx { data: data_types, fns, checking: false, depth: Int::from(0), running: Seq::new(), limit: Int::from(i64::MAX) };
+    let mut host = Host { allowed: o.allow_hosts.clone(), headers: o.headers.clone(), start: std::time::Instant::now(), drawn: 0 };
+    let mut answers: Vec<Value> = Vec::new();
+    let mut printed = 0usize;
+    let out = loop {
+        let r = eval::run(&cx, &Int::from(i64::MAX), f, &start, &eval::running_with(&answers.iter().cloned().collect()));
+        let ev = match &r { eval::R::Ok { f1, .. } | eval::R::Cannot { f1, .. } => f1, eval::R::Broken { f3, .. } | eval::R::Returned { f3, .. } => f3 };
+        let io = match &ev.io { quodself::option::Option__eval__Io::Some { f0 } => f0.clone(), _ => unreachable!("a run without its host") };
+        // the console lines are written as they are said: a run that stops, or that waits for the network, has shown them
+        if io.said.len() > printed {
+            let mut so = std::io::stdout().lock();
+            for line in io.said.iter().skip(printed) { let _ = writeln!(so, "{}", string_of(line)); }
+            let _ = so.flush();
+            printed = io.said.len();
+        }
+        match r {
+            eval::R::Cannot { .. } if !io.pending.is_empty() => match host.answer(&io.pending[0]) {
+                Ok(a) => answers.push(a),
+                Err(why) => { eprintln!("error: cannot run '{}': {}", name, why); return 1; }
+            },
+            eval::R::Ok { f0, .. } | eval::R::Returned { f0, .. } => break f0,
+            eval::R::Broken { f0, .. } => { eprintln!("error: {} fails while running '{}'", text(&f0), name); return 1; }
+            eval::R::Cannot { f0, .. } => { eprintln!("error: cannot run '{}': {}", name, text(&f0)); return 1; }
+        }
+    };
+    let parts: Vec<Value> = match &out { Value::VTuple { f0 } => f0.iter().cloned().collect(), x => vec![x.clone()] };
+    // the files first, then what was said (printed as it was said)
+    let mut code = 0;
+    for part in parts {
+        if let Value::VData { f0, f1 } = &part {
+            if text(f0) != "files.Files" || f1.len() != 1 { continue; }
+            let final_files: Vec<(String, String)> = match &f1[0] {
+                Value::VMap { f0: ks, f1: vs } => ks.iter().zip(vs.iter()).map(|(k, v)| (string_of(k), string_of(v))).collect(),
+                _ => continue,
+            };
+            let root = std::path::absolute(o.files_dir.as_ref().unwrap()).unwrap();
+            if let Some((bad, _)) = final_files.iter().find(|(k, _)| !safe_relative(k)) {
+                eprintln!("error: the program names a path that leaves the directory: {}", bad);
+                code = 1;
+                continue;
+            }
+            for (k, v) in &final_files {
+                if initial.iter().find(|(p, _)| p == k).map(|(_, t)| t) != Some(v) {
+                    let full = root.join(k);
+                    if let Some(d) = full.parent() { let _ = std::fs::create_dir_all(d); }
+                    let _ = std::fs::write(&full, v);
+                }
+            }
+            for (k, _) in &initial {
+                if !final_files.iter().any(|(p, _)| p == k) { let _ = std::fs::remove_file(root.join(k)); }
+            }
+        }
+    }
+    code
+}

@@ -407,10 +407,47 @@ fn part(e: typed.TExpr, k: nat) -> typed.TExpr
 // --- running -------------------------------------------------------------------------------------
 
 // What a run keeps from one step to the next: the work done (statements, and work on collections),
-// and the branches taken ("start:stop:t" for an `if` whose condition was true).
+// the branches taken ("start:stop:t" for an `if` whose condition was true), and, while a program
+// runs (quod run), what it has to do with the host.
 struct Ev {
   steps: nat,
   taken: set<string>,
+  io: option.Option<Io>,
+}
+
+// A program that runs (quod run) is proved: its obligations are not computed again, its statement
+// functions run, and a function with a loop proved equal to it (run_by) runs that loop. The host
+// answers the clock, the random numbers and the network: the answers it gave so far, in order,
+// are replayed; the first call it has not answered yet stops the run (`pending`: the function and
+// its arguments), and the host runs it again once it has. What console.say writes is told to the
+// host as it is said (`said`), so that the host shows it at once.
+struct Io {
+  answers: seq<Value>,
+  asked: nat,
+  said: seq<Value>,
+  pending: seq<Value>,
+}
+
+// An evaluation that is not a program that runs.
+fn fresh() -> Ev {
+  Ev(0, set_of([]), option.None)
+}
+
+// The start of a program that runs, with the answers the host gave so far.
+fn running_with(answers: seq<Value>) -> Ev {
+  Ev(0, set_of([]), option.Some(Io(answers, 0, [], [])))
+}
+
+fn running(ev: Ev) -> bool {
+  match ev.io {
+    Some(_) => true,
+    None => false,
+  }
+}
+
+// The functions whose results the host gives while a program runs.
+fn is_host(name: string) -> bool {
+  name == "clock.ticks" || name == "clock.unix" || name == "rand.below" || name == "net.get" || name == "net.post"
 }
 
 // The outcome of an evaluation.
@@ -468,11 +505,20 @@ fn taken_key(start: nat, stop: nat, v: bool) -> string {
 }
 
 fn took(ev: Ev, start: nat, stop: nat, v: bool) -> Ev {
-  ev with { taken: add(ev.taken, taken_key(start, stop, v)) }
+  if running(ev) { ev } else { ev with { taken: add(ev.taken, taken_key(start, stop, v)) } }
 }
 
 fn too_deep(name: string) -> string {
   "recursion too deep: more than 400 nested calls, in '" + name + "'"
+}
+
+// How deep calls may nest: a program that runs goes as deep as the stack of the host allows.
+fn max_depth(ev: Ev) -> nat {
+  if running(ev) { 10000 } else { 400 }
+}
+
+fn too_deep_in(ev: Ev, name: string) -> string {
+  if running(ev) { "recursion too deep: more than 10000 nested calls, in '" + name + "' (a recursive function as deep as its input; a loop with its own contract, called from the code, has no such limit)" } else { too_deep(name) }
 }
 
 fn param_env(ps: seq<typed.TParam>, vs: seq<Value>, k: nat, env: map<string, Value>) -> map<string, Value>
@@ -561,6 +607,7 @@ fn call(cx: Cx, fuel: nat, e: typed.TExpr, name: string, vs: seq<Value>, ev: Ev)
 {
   if !(name in cx.fns) { Cannot("unknown function " + name, ev) }
   else if fuel == 0 { Cannot(too_deep(name), ev) }
+  else if running(ev) { run_call(cx, fuel - 1, name, vs, ev) }
   else if cx.checking {
     match requires_hold(cx, fuel - 1, cx.fns[name], param_env(cx.fns[name].params, vs, 0, map_of([])), 0, e, ev) {
       Ok(_, ev1) =>
@@ -588,6 +635,45 @@ fn call(cx: Cx, fuel: nat, e: typed.TExpr, name: string, vs: seq<Value>, ev: Ev)
         else { expr(cx with { depth: cx.depth + 1 }, fuel - 1, body, param_env(cx.fns[name].params, vs, 0, map_of([])), ev) },
       TStmtBody(_) => Cannot("'" + name + "' is a statement function", ev),
     }
+  }
+}
+
+// A call while a program runs (see Io).
+fn run_call(cx: Cx, fuel: nat, name: string, vs: seq<Value>, ev: Ev) -> R
+  decreases fuel, 4
+{
+  if fuel == 0 || !(name in cx.fns) { Cannot(too_deep(name), ev) }
+  else if is_host(name) {
+    match ev.io {
+      Some(io) =>
+        if io.asked < len(io.answers) { Ok(io.answers[io.asked], ev with { io: option.Some(io with { asked: io.asked + 1 }) }) }
+        else { Cannot("waiting for the host", ev with { io: option.Some(io with { pending: [VData(name, vs)] }) }) },
+      None => Cannot("'" + name + "' needs the host", ev),
+    }
+  }
+  else {
+    match run(cx, fuel - 1, ran_by(cx, cx.fns[name]), vs, ev) {
+      Ok(v, ev1) => if name == "console.say" && len(vs) == 2 { Ok(v, told(ev1, vs[1])) } else { Ok(v, ev1) },
+      Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+      Cannot(w_, e_) => Cannot(w_, e_),
+      Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+    }
+  }
+}
+
+// The function that runs for f: the loop proved equal to it, if it has one.
+fn ran_by(cx: Cx, f: typed.TFn) -> typed.TFn {
+  match f.run_by {
+    Some(g) => if g in cx.fns { cx.fns[g] } else { f },
+    None => f,
+  }
+}
+
+// A line said, told to the host.
+fn told(ev: Ev, line: Value) -> Ev {
+  match ev.io {
+    Some(io) => ev with { io: option.Some(io with { said: io.said + [line] }) },
+    None => ev,
   }
 }
 
@@ -632,7 +718,7 @@ fn call_measure(cx: Cx, fuel: nat, f: typed.TFn, env: map<string, Value>, at: ty
 fn run(cx: Cx, fuel: nat, f: typed.TFn, vs: seq<Value>, ev: Ev) -> R
   decreases fuel, 3
 {
-  if fuel == 0 || cx.depth + 1 > 400 { Cannot(too_deep(f.name), ev) }
+  if fuel == 0 || cx.depth + 1 > max_depth(ev) { Cannot(too_deep_in(ev, f.name), ev) }
   else if !cx.checking { run_body(cx with { depth: cx.depth + 1 }, fuel - 1, f, param_env(f.params, vs, 0, map_of([])), ev) }
   else {
     match f.measure {
@@ -1314,7 +1400,7 @@ fn stmt(cx: Cx, fuel: nat, s: typed.TStmt, env: map<string, Value>, ev: Ev) -> S
     match s.kind {
       TLet(_, name, _, value) => bound(name, env, expr(cx, fuel - 1, value, env, stepped(ev))),
       TAssign(name, value) => bound(name, env, expr(cx, fuel - 1, value, env, stepped(ev))),
-      TAssert(e) => kept_env(env, require(cx, fuel - 1, e, env, "assertion", s.start, s.stop, stepped(ev))),
+      TAssert(e) => if running(ev) { Done(env, stepped(ev)) } else { kept_env(env, require(cx, fuel - 1, e, env, "assertion", s.start, s.stop, stepped(ev))) },
       TReturn(e) => returned(expr(cx, fuel - 1, e, env, stepped(ev)), s),
       TIf(c, _, _) =>
         match bool_of(expr(cx, fuel - 1, c, env, stepped(ev))) {
@@ -1327,7 +1413,7 @@ fn stmt(cx: Cx, fuel: nat, s: typed.TStmt, env: map<string, Value>, ev: Ev) -> S
         },
       TWhile(_, invs, _, _) =>
         match invs_hold(cx, fuel - 1, invs, "holds on entry to the loop", 0, env, stepped(ev)) {
-          Ok(_, ev1) => loop(cx, fuel, s, env, ev1),
+          Ok(_, ev1) => if running(ev1) { run_loop(cx, fuel, s, env, ev1) } else { loop(cx, fuel, s, env, ev1) },
           Broken(l_, a_, b_, e_) => Stop(Broken(l_, a_, b_, e_)),
           Cannot(w_, e_) => Stop(Cannot(w_, e_)),
           Returned(v_, a_, b_, e_) => Stop(Returned(v_, a_, b_, e_)),
@@ -1351,7 +1437,7 @@ fn block(cx: Cx, fuel: nat, s: typed.TStmt, which: nat, k: nat, env: map<string,
 fn invs_hold(cx: Cx, fuel: nat, invs: seq<typed.TExpr>, what: string, k: nat, env: map<string, Value>, ev: Ev) -> R
   decreases fuel, 0, len(invs) - k
 {
-  if k >= len(invs) { Ok(VBool(true), ev) }
+  if k >= len(invs) || running(ev) { Ok(VBool(true), ev) }
   else {
     match require(cx, fuel, invs[k], env, "invariant #" + strings.int_to_string(k + 1) + " `" + typecheck.etext(cx.data, invs[k]) + "` " + what,
                   invs[k].start, invs[k].stop, ev) {
@@ -1386,6 +1472,30 @@ fn loop_invs(s: typed.TStmt) -> seq<typed.TExpr> {
 
 // A loop: while its condition holds, its measure is >= 0 before the body, the body keeps the
 // invariants and makes the measure smaller.
+// A loop while a program runs: proved, its invariants and its measure are not computed again; a
+// turn is one call in tail position (a loop in the generated code, not a recursion).
+fn run_loop(cx: Cx, fuel: nat, s: typed.TStmt, env: map<string, Value>, ev: Ev) -> SR
+  decreases fuel, s, 1
+{
+  if fuel == 0 { Stop(Cannot("too deep", ev)) }
+  else if ev.steps + 1 > cx.limit { Stop(Cannot("too many steps", ev)) }
+  else {
+    match bool_of(expr(cx, fuel - 1, loop_cond(s), env, stepped(ev))) {
+      Ok(c, ev1) =>
+        if c == VBool(false) { Done(env, ev1) }
+        else {
+          match restricted(env, block(cx, fuel, s, 0, 0, env, ev1)) {
+            Done(env1, ev2) => run_loop(cx, fuel - 1, s, env1, ev2),
+            Stop(r_) => Stop(r_),
+          }
+        },
+      Broken(l_, a_, b_, e_) => Stop(Broken(l_, a_, b_, e_)),
+      Cannot(w_, e_) => Stop(Cannot(w_, e_)),
+      Returned(v_, a_, b_, e_) => Stop(Returned(v_, a_, b_, e_)),
+    }
+  }
+}
+
 fn loop(cx: Cx, fuel: nat, s: typed.TStmt, env: map<string, Value>, ev: Ev) -> SR
   decreases fuel, s, 1
 {

@@ -15,6 +15,7 @@ mod reference;
 mod json;
 mod contract;
 mod mcp;
+mod run;
 
 const VERSION: &str = "1.1.0";
 const CAPABILITIES: [&str; 5] = ["console", "files", "clock", "rand", "net"];
@@ -315,9 +316,51 @@ fn run(a: Vec<String>) -> i32 {
             Err(why) => { eprintln!("{}", why); 2 }
         },
         ["mcp"] => mcp::serve(&o),
+        ["run", file] => {
+            // a header is for a host that is allowed, and it is a header
+            for (h, line) in &o.headers {
+                if !o.allow_hosts.contains(h) { eprintln!("error: --header {}: the host is not allowed; add --allow-host {}", h, h); return 2; }
+                if line.find(':').map_or(true, |k| k == 0) { eprintln!("error: --header {}: '{}' is not a header (Name: value)", h, line); return 2; }
+            }
+            run::command(file, &o)
+        }
         ["--version"] => { println!("quod {}", VERSION); 0 }
         _ => { eprintln!("{}", USAGE); 2 }
     }
+}
+
+/// Really proved, with nothing left out: worth remembering (quod run then starts at once)
+fn remember_verdict(path: &str, r: &Report, o: &Opts, skip_proofs: bool) {
+    if !skip_proofs && o.function.is_none() && r.loaded && r.not_attempted == 0 && !r.diags.iter().any(|d| d.severity == "error") {
+        if let Some(key) = run::verdict_key(path, r.program.as_ref().unwrap(), o.require_contracts) { run::remember(path, &key); }
+    }
+}
+
+/// Program.verifyFile, for quod run: the program checked (or only loaded, when it was proved on this very text),
+/// its diagnostics reported; Err: the exit code, once said why
+fn checked(path: &str, o: &Opts, already: bool) -> Result<Report, i32> {
+    let timeout: i64 = match o.timeout.clone().unwrap_or("10".to_string()).parse::<i64>() {
+        Ok(t) => t * 1000,
+        Err(_) => { eprintln!("error: --timeout takes a number of seconds"); return Err(2); }
+    };
+    let budget: i64 = match o.budget.clone().unwrap_or("300".to_string()).parse::<i64>() {
+        Ok(b) => b,
+        Err(_) => { eprintln!("error: --budget takes a number of seconds"); return Err(2); }
+    };
+    let exe = if already { String::new() } else { match find_z3(o.z3.clone()) {
+        Some(z) => z,
+        None => { eprintln!("error: z3 not found; put it next to quod, set QUOD_Z3, or pass --z3 PATH"); return Err(2); }
+    } };
+    let log = o.smt_log.as_ref().map(|f| std::fs::File::create(f).unwrap());
+    let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native::new(exe, log)));
+    let settings = driver::Settings { budget, only: None, cache: if o.reverify { None } else { proof_cache(path) },
+        version: VERSION.to_string(), skip_proofs: already, ..Default::default() };
+    let r = driver::verify_with(&sources(path), z3, timeout, o.require_contracts, &settings);
+    if let Some(why) = &r.failure { eprintln!("error: {}", why); return Err(2); }
+    for d in shown(&r) { if d.severity != "info" { eprintln!("{}", driver::text_of_diag(d)); } }
+    if !r.loaded { eprintln!("rejected: the program does not load or type-check"); return Err(1); }
+    if !already { remember_verdict(path, &r, &Opts { function: None, ..o.clone() }, false); }
+    Ok(r)
 }
 
 /// The program loaded and type-checked, not proved (None: it does not load or type-check)
@@ -366,6 +409,7 @@ fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
         cache: if o.reverify { None } else { proof_cache(&path) }, version: VERSION.to_string(), skip_proofs, ..Default::default() };
     let r = driver::verify_with(&sources(&path), z3, timeout, o.require_contracts, &settings);
     if let Some(why) = &r.failure { eprintln!("error: {}", why); return 2; }
+    remember_verdict(&path, &r, o, skip_proofs);
     let ok = r.loaded && !r.diags.iter().any(|d| d.severity == "error");
     if json {
         let mut out = vec![("file".to_string(), J::S(path.clone())), ("verified".to_string(), J::B(ok)),

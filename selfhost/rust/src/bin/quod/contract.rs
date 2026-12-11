@@ -13,9 +13,9 @@ fn int_of(raw: &str) -> Option<Int> {
     Some(Int::parse(t))
 }
 
-fn text_value(s: &str) -> Value { Value::VSeq { f0: s.chars().map(|c| Value::VChar { f0: Int::from(c as i64) }).collect() } }
+pub fn text_value(s: &str) -> Value { Value::VSeq { f0: s.chars().map(|c| Value::VChar { f0: Int::from(c as i64) }).collect() } }
 
-fn data(name: &str, fields: Vec<Value>) -> Value { Value::VData { f0: chars(name), f1: fields.into_iter().collect() } }
+pub fn data(name: &str, fields: Vec<Value>) -> Value { Value::VData { f0: chars(name), f1: fields.into_iter().collect() } }
 
 fn seq_of(t: Ty) -> Ty { Ty::TSeq { f0: Box::new(t) } }
 
@@ -78,7 +78,7 @@ impl Evaluator {
     pub fn fits(&self, t: &Ty, v: &Value) -> bool { eval::fits(&self.cx.data, &Int::from(1000000000), t, v) }
     /// Eval.Holds: true or false, or None when it cannot be computed
     pub fn holds(&self, e: &typed::TExpr, env: &Map<Seq<char>, Value>) -> Option<bool> {
-        match eval::expr(&self.cx, &Int::from(1000000000), e, env, &eval::Ev { steps: Int::from(0), taken: Set::new() }) {
+        match eval::expr(&self.cx, &Int::from(1000000000), e, env, &eval::fresh()) {
             eval::R::Ok { f0: Value::VBool { f0 }, .. } => Some(f0),
             _ => None,
         }

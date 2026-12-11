@@ -294,7 +294,7 @@ fn run(server: &Server, call: &Call, args: &Json) -> Tool {
     }
     let checking = contract::Evaluator::new(prog, true, 1000000);
     let vs: Seq<Value> = values.iter().cloned().collect();
-    let ev0 = eval::Ev { steps: Int::from(0), taken: Set::new() };
+    let ev0 = eval::fresh();
     match eval::run(&checking.cx, &Int::from(1000000000), f, &vs, &ev0) {
         eval::R::Ok { f0: v, .. } | eval::R::Returned { f0: v, .. } => {
             let shown = if f.ret == string_ty() && matches!(&v, Value::VSeq { f0 } if f0.is_empty()) { "\"\"".to_string() } else { value_text(&v) };

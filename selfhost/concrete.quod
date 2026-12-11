@@ -771,7 +771,7 @@ fn run_defined(c: Ctx, st: Runs, en: Env) -> Runs {
       if !ok { st with { plain: ev } }
       else {
         ran(c, st with { plain: ev, runs: st.runs + 1 }, values_in(en.env, c.f.params, 0),
-            eval.run(check_cx(c), 1000000000, c.f, values_in(en.env, c.f.params, 0), eval.Ev(0, st.taken)))
+            eval.run(check_cx(c), 1000000000, c.f, values_in(en.env, c.f.params, 0), eval.Ev(0, st.taken, option.None)))
       },
   }
 }
@@ -857,7 +857,7 @@ fn random_run(c: Ctx, st: Runs, d: RVs) -> Runs {
 fn first_runs(data: map<string, typed.Data>, fns: map<string, typed.TFn>, consts: seq<int>, f: typed.TFn) -> Runs {
   run_random(ctx_of(data, fns, consts, f),
              run_consts(ctx_of(data, fns, consts, f),
-                        run_input(ctx_of(data, fns, consts, f), Runs(0, 0, [], eval.Ev(0, set_of([])), set_of([]), 600000, 1400000, false, new_rnd(7)), zero_values(data, f.params, 0)),
+                        run_input(ctx_of(data, fns, consts, f), Runs(0, 0, [], eval.fresh(), set_of([]), 600000, 1400000, false, new_rnd(7)), zero_values(data, f.params, 0)),
                         const_inputs(ctx_of(data, fns, consts, f), zero_values(data, f.params, 0), 0), 0),
              1)
 }
@@ -2019,11 +2019,11 @@ fn shown_at(names: seq<string>, name: string, k: nat) -> nat
 }
 
 fn replayed(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, label: string, start: nat, stop: nat, vs: seq<eval.Value>) -> string {
-  match requires_true(eval.Cx(data, fns, false, 0, [], 1000000), f.pre, 0, eval.param_env(f.params, vs, 0, map_of([])), eval.Ev(0, set_of([]))) {
+  match requires_true(eval.Cx(data, fns, false, 0, [], 1000000), f.pre, 0, eval.param_env(f.params, vs, 0, map_of([])), eval.fresh()) {
     Held(ok, _) =>
       if !ok { "" }
       else {
-        match eval.run(eval.Cx(data, fns, true, 0, [], 1000000), 1000000000, f, vs, eval.Ev(0, set_of([]))) {
+        match eval.run(eval.Cx(data, fns, true, 0, [], 1000000), 1000000000, f, vs, eval.fresh()) {
           Ok(_, _) => "no",
           Broken(l, a, b, _) => if l == label && a == start && b == stop { "yes" } else { "no" },
           Cannot(_, _) => "",
@@ -2065,7 +2065,7 @@ fn confirm_values(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f:
   if len(vs) != len(f.params) + 2 { [] }
   else if !all_fit_params(data, f.params, vs, 0) || !eval.fits(data, 100, f.ret, vs[len(f.params)]) || !eval.fits(data, 100, f.ret, vs[len(f.params) + 1]) { [] }
   else {
-    match requires_true(eval.Cx(data, fns, false, 0, [], 1000000), f.pre, 0, eval.param_env(f.params, vs, 0, map_of([])), eval.Ev(0, set_of([]))) {
+    match requires_true(eval.Cx(data, fns, false, 0, [], 1000000), f.pre, 0, eval.param_env(f.params, vs, 0, map_of([])), eval.fresh()) {
       Held(ok, ev1) =>
         if !ok { [] }
         else {
@@ -2108,7 +2108,7 @@ fn paired(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.T
   else {
     match f.relax {
       Some(l) =>
-        match eval.expr(eval.Cx(data, fns, false, 0, [], 1000000), 1000000000, l.relation, put(put(env, l.left, a), l.right, b), eval.Ev(0, set_of([]))) {
+        match eval.expr(eval.Cx(data, fns, false, 0, [], 1000000), 1000000000, l.relation, put(put(env, l.left, a), l.right, b), eval.fresh()) {
           Ok(x, _) => x == eval.VBool(false),
           Broken(_, _, _, _) => false,
           Cannot(_, _) => false,
@@ -2123,7 +2123,7 @@ fn paired(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.T
 // small candidate results (and the parameters of the result type), two of them accepted by the
 // ensures and confirmed. The witness as shown, [] if none.
 fn comp_search(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, accepted_only: bool) -> seq<string> {
-  search_loop(data, fns, f, accepted_only, new_rnd(5), eval.Ev(0, set_of([])), 0, 0)
+  search_loop(data, fns, f, accepted_only, new_rnd(5), eval.fresh(), 0, 0)
 }
 
 fn search_loop(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, accepted_only: bool, r: Rnd, ev: eval.Ev, tries: nat, ins: nat) -> seq<string>

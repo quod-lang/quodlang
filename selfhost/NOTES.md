@@ -764,13 +764,17 @@ Then `quod reference`, `--version`, the usage and the reading of options of the 
 
 What is left before the native `quod` can replace the F# one, as found on 11 December:
 
-- `quod run`: eval.quod has no mode that runs statement functions without checking them (as
-  `Eval.Evaluator(fns, false, true)` does), does not take `run_by` loops, stops at 400 nested
-  calls, and runs a loop as a recursion that is not a loop in Rust (loop, loop_start,
-  loop_after): a long loop would exhaust the stack. The host's effects (console.say printed at
-  once, clock.ticks, clock.unix, rand.below, net.get, net.post with --allow-host and --header) need
-  a way out of the pure evaluator: a module whose Quod bodies are the models and that the Rust
-  host replaces by the real effects. Then the `.verified` cache of `quod run`.
+- `quod run`: done (src/bin/quod/run.rs). eval.quod has a running mode (Ev.io): statement
+  functions run, run_by is used, obligations are not computed again (the program is proved), a
+  loop is run_loop, one call in tail position (a loop in the Rust code), and calls nest up to
+  10000, as in the F#. The evaluator stays pure: the host answers the clock, rand and the network
+  from the answers it gave so far, in order; at the first call it has not answered the run stops,
+  the host makes it (the network by curl) and runs the program again from the start with one
+  answer more. What console.say writes is printed as it is said. The verdict of a check or a
+  build is remembered in `.quod-cache/NAME.verified` with the F# key (each quod reads the other's).
+  On the examples (console, stdin, rand and clock, files, net with --allow-host and --header, the
+  errors) the output is the F# one. Slower than the F# on long loops: a loop of 3 million turns
+  takes 11 s, 1.5 s in the F# (each turn copies the environment and sorts its names, `restricted`).
 - `quod build` of a program that uses a capability: done. The runtimes are texts of
   selfhost/runtimes.quod (taken from what the F# quod writes: Python, C# 7.3 made modern by
   csharp.modernize, Rust with marks for 64-bit or big integers); 36 builds (5 programs, 6 targets
