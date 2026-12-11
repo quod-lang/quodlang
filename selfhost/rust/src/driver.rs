@@ -403,9 +403,13 @@ pub struct Diagnostic {
     pub file: String, pub fn_name: String, pub line: i64, pub col: i64,
     pub kind: String, pub status: String, pub severity: String, pub property: String,
     pub pairs: Seq<(String, String)>, pub witness: bool, pub evidence: String, pub reason: String, pub message: String,
+    /// where the function ends (notes and proofs); `form`: 0 an error of loading or typing, 1 a note, 2 a proof (what `--json` shows)
+    pub end_line: i64, pub end_col: i64, pub form: u8,
 }
 
-pub struct Report { pub loaded: bool, pub proved: i64, pub determined: i64, pub with_contract: i64, pub lemmas: i64, pub diags: Vec<Diagnostic> }
+pub struct Report { pub loaded: bool, pub proved: i64, pub determined: i64, pub with_contract: i64, pub lemmas: i64, pub diags: Vec<Diagnostic>,
+    /// the typed program, when it loads (what `build` generates code from)
+    pub program: Option<typed::TProgram> }
 
 fn linecol(src: &[char], k: &Int) -> (i64, i64) { linecol_at(src, k.to_i64()) }
 fn linecol_at(src: &[char], k: i64) -> (i64, i64) {
@@ -432,6 +436,7 @@ impl Texts {
         let (l, c) = linecol(t, start);
         (file.clone(), l, c)
     }
+    fn end(&self, fn_name: &str, stop: &Int) -> (i64, i64) { linecol(&self.of_fn(fn_name).1, stop) }
     fn standard(&self, name: &str) -> bool {
         match name.find('.') { Some(k) => self.library.contains(&name[..k]), None => false }
     }
@@ -439,8 +444,10 @@ impl Texts {
 
 fn note(texts: &Texts, n: &style::Note) -> Diagnostic {
     let (file, line, col) = texts.place(&text(&n.fn_name), &n.start);
+    let (end_line, end_col) = texts.end(&text(&n.fn_name), &n.stop);
     Diagnostic { file, fn_name: text(&n.fn_name), line, col, kind: text(&n.kind), status: text(&n.status), severity: text(&n.severity),
-        property: text(&n.property), pairs: Seq::new(), witness: false, evidence: String::new(), reason: String::new(), message: text(&n.message) }
+        property: text(&n.property), pairs: Seq::new(), witness: false, evidence: String::new(), reason: String::new(), message: text(&n.message),
+        end_line, end_col, form: 1 }
 }
 
 fn severity(d: &smt::Diag) -> &'static str {
@@ -455,12 +462,13 @@ fn severity(d: &smt::Diag) -> &'static str {
 fn plain_error(file: &str, src: &[char], start: &Int, kind: &str, message: String, fn_name: String) -> Diagnostic {
     let (line, col) = linecol(src, start);
     Diagnostic { file: file.to_string(), fn_name, line, col, kind: kind.to_string(), status: String::new(), severity: "error".to_string(),
-        property: String::new(), pairs: Seq::new(), witness: false, evidence: String::new(), reason: String::new(), message }
+        property: String::new(), pairs: Seq::new(), witness: false, evidence: String::new(), reason: String::new(), message,
+        end_line: 0, end_col: 0, form: 0 }
 }
 
 /// selfquod.py's verify: parse, load the imports, type-check, prove; the report.
 pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) -> Report {
-    let failed = |ds: Vec<Diagnostic>| Report { loaded: false, proved: 0, determined: 0, with_contract: 0, lemmas: 0, diags: ds };
+    let failed = |ds: Vec<Diagnostic>| Report { loaded: false, proved: 0, determined: 0, with_contract: 0, lemmas: 0, diags: ds, program: None };
     let root_text = chars(&src.root_text);
     mark("start");
     let root = match parser::parse(&root_text) {
@@ -518,6 +526,7 @@ pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) 
         }).collect());
     }
     let prog = c.program;
+    let whole = prog.clone();
     let fns_list = prog.fns.clone();
     let refused = style::before_proofs(&fns_list);
     if !refused.is_empty() { return failed(refused.iter().map(|n| note(&texts, n)).collect()); }
@@ -578,16 +587,17 @@ pub fn verify(src: &Sources, z3: Shared, timeout: i64, require_contracts: bool) 
         let kd = if status == "pinned-input" || status == "returns-argument" { "contract" } else if status == "witness" { "loose" }
             else if COMPLETENESS.contains(&label.as_str()) { "completeness" } else { "proof" };
         let (file, line, col) = texts.place(&text(&d.fn_name), &d.start);
+        let (end_line, end_col) = texts.end(&text(&d.fn_name), &d.stop);
         ds.push(Diagnostic { file, fn_name: text(&d.fn_name), line, col, kind: kd.to_string(), status, severity: severity(d).to_string(),
             property: label, pairs: d.cex.iter().map(|p| (text(&p.name), text(&p.value))).collect(), witness: kd == "completeness",
-            evidence: text(&d.evidence), reason: text(&d.reason), message: text(&d.message) });
+            evidence: text(&d.evidence), reason: text(&d.reason), message: text(&d.message), end_line, end_col, form: 2 });
     }
     ds.extend(style::diagnostics(&data, &fns_list).iter().map(|n| note(&texts, n)));
     if require_contracts { ds.extend(style::required(&fns_list).iter().map(|n| note(&texts, n))); }
     ds.extend(style::review(&data, &fns_list).iter().map(|n| note(&texts, n)));
     mark("style");
     let lemmas = fns_list.iter().filter(|f| f.is_lemma).count() as i64;
-    let mut rep = Report { loaded: true, proved: r.proved, determined: r.determined, with_contract: r.with_contract, lemmas, diags: ds };
+    let mut rep = Report { loaded: true, proved: r.proved, determined: r.determined, with_contract: r.with_contract, lemmas, diags: ds, program: Some(whole) };
     // what the summary needs to know of the standard library travels in the report
     STANDARD.with(|s| *s.borrow_mut() = texts.library.clone());
     rep

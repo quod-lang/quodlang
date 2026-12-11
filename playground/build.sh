@@ -8,7 +8,7 @@
 set -e
 R=$(cd "$(dirname "$0")/.." && pwd)
 Z3WASM=${1:-C:/outils/z3wasm}
-HOST=$R/playground/host
+HOST=$R/selfhost/rust
 OUT=${2:-$R/playground/dist/playground}
 
 # the compiler in Quod, built to Rust (exact integers: a run may go past 64 bits)

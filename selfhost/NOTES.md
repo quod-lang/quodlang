@@ -710,3 +710,29 @@ into `playground/dist` (about 10 MB, not committed). Tried in Chromium: binary_s
 0.3 s, the buggy max_index shows its three errors and their counterexamples, a program importing
 `strings` checks in 7.7 s. Not yet on the site: `pages.yml` publishes `site/` as it is in the
 repository, so the built files have to be committed there or built by the workflow.
+
+## Towards a native `quod` from the compiler in Quod (11 December 2026)
+
+The decision: ship the compiler written in Quod, built to Rust, as a native `quod`, with no Python
+and in time no F#. It shows the language compiles itself, and it is faster (7 to 10 times
+`selfquod.py` on the programs of the bench). The steps, each compared before the next:
+
+1. The crate leaves the playground for `selfhost/rust` (the playground builds from there), and a
+   binary `quod` does what `selfquod.py` does: `check` and `build` (Python, C#, Rust), with its
+   options (`--timeout`, `--z3`, `--json`, `--require-contracts`, `--smt-log`, `-o`, `--target`,
+   `--int`, `--namespace`, `--csharp-version`, `--check-requires`), its texts on stdout and stderr
+   and its exit codes.
+2. The same output as `selfquod.py`, program by program (the 44 of the comparisons), by batches; the
+   same generated files on the examples.
+3. What the F# `quod` has and `selfquod.py` has not, one at a time: `--function`, `--budget`, the
+   proof cache, `--format msbuild`, `--skip-proofs`, `--output-file`, then `run`, `reference`,
+   `seal`, `contract` and `mcp`.
+4. The release builds it for Windows, Linux and macOS, first next to the F# `quod`, then in its
+   place once the tests and the bench give the same results.
+
+Step 1 is done: `selfhost/rust` holds the crate, and `cargo build --release --bin quod` gives a
+`quod` of 10 MB with the standard library inside (`build.rs`), z3 taken beside it, from
+`$QUOD_Z3` or the PATH. On the 44 programs of the comparisons, `quod check` prints what
+`selfquod.py check` printed, line for line, in 0 to 98 s; `--json` is the same on five cases
+(witness, counterexample, `loose`, a parse error, a type error), and `quod build` writes the same
+files for Python, C# and Rust on two examples, and the same refusals.

@@ -2,3 +2,5 @@ src/*.rs
 !src/driver.rs
 !src/host.rs
 target/
+.cargo/
+Cargo.lock
