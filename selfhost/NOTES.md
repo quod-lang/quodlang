@@ -545,3 +545,19 @@ place of `CodegenCSharp.generate`, modes `proved`, `checked`, `big`, `big+checke
    `selfquod.py build --target rust`;
 5. the whole text on the corpus of the C# comparison (764 programs), then `cargo build` of a
    sample, as the Rust tests of the compiler do.
+
+### What was done
+
+- **Step 1 (11 December 2026).** `rust.quod`, about 300 lines: `rs_name` and the keywords,
+  `std_name`, a context `Cx { current, root, big, std, data }` in place of the compiler's
+  thread-local variables, `path_of`, `type_name`, `rs_type`, `param_type`, `field_type` with
+  `holds_by_value` (a walk with a depth, as `codegen.holds`), `escaped` and `text`, `data_decl`
+  (the struct or the enum, its cases sorted by the codes of their names) and the runtime texts
+  written by `host/rust_runtime.fsx`. Compared with the F# generator (the private functions by
+  reflection, the declarations cut out of the whole text of `generateWith`): the same result for
+  1,031 inputs (913 types in five contexts, with and without `--int big` and the plain names of
+  the standard library, names, paths, literals) and the same declarations for the 614 programs of
+  the corpus that load without imports (1,225 texts, `i64` and `big`; 87 programs have types), and
+  for two programs written to reach the full paths (`struct Vec`), raw names, boxes inside tuples
+  and the order of the cases. Verified with `--timeout 60 --budget 30000`: 1,551 obligations with
+  the modules it imports, in 6 min 30 s; no function needed a contract of its own.

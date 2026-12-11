@@ -1,0 +1,306 @@
+// The Rust generator of Quod, written in Quod: the module that src/Quod/CodegenRust.fs is. It reads
+// the typed tree of typecheck.quod and writes, for each module of the program, the Rust that the
+// compiler writes, character for character. What it shares with the other generators (the view of a
+// module, the names of modules, the loops of the functions that end by calling themselves) comes
+// from codegen.quod.
+//
+// This first part holds the names, the paths between modules, the Rust types, the boxed fields, the
+// literals, the declarations of the data types and the runtime text.
+//
+// The compiler keeps the module being generated, the root module and --int big in thread-local
+// variables; here they are a `Cx` value given to the functions that need them.
+
+import typed
+import option
+import strings
+import codegen
+
+// --- names -------------------------------------------------------------------------------------
+
+// Rust keywords: a Quod name equal to one of them is written as a raw identifier, `r#type`.
+fn rs_keyword(n: string) -> bool {
+  n in set_of(["as", "break", "const", "continue", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in",
+               "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "trait", "true",
+               "type", "unsafe", "use", "where", "while", "async", "await", "dyn", "abstract", "become", "box", "do",
+               "final", "macro", "override", "priv", "typeof", "unsized", "virtual", "yield", "try", "gen"])
+}
+
+// The keywords that cannot be raw identifiers.
+fn not_raw(n: string) -> bool {
+  n in set_of(["self", "Self", "super", "crate", "_"])
+}
+
+// A Quod name in Rust: `__q` after a name that cannot be raw or that is one of the compiler's own
+// (no other Quod name ends with `__q`), `r#` before a keyword.
+fn rs_name(n: string) -> string {
+  if not_raw(n) || strings.starts_with(n, "quod_") { n + "__q" }
+  else if rs_keyword(n) { "r#" + n }
+  else { n }
+}
+
+// The Rust items of the generated code that a type or a case of the program could hide: if one of
+// them is declared, the generated code writes the full paths (`::std::vec::Vec`).
+fn std_name(n: string) -> bool {
+  n in set_of(["Vec", "Box", "BTreeMap", "BTreeSet", "String", "Option", "Some", "None"])
+}
+
+// --- the context of a module -------------------------------------------------------------------
+
+// The module being generated ("" for the root file), the Rust module of the root file, --int big,
+// whether the plain names of the standard library can be used (no type or case of the module hides
+// one), and the data types of the whole program, by name.
+struct Cx {
+  current: string,
+  root: string,
+  big: bool,
+  std: bool,
+  data: map<string, typed.Data>,
+}
+
+// The module of a name ("" for the root file): `lib.Option__int` is in `lib`.
+fn module_part(n: string) -> string {
+  if codegen.has_module(n) { codegen.module_of(n) } else { "" }
+}
+
+// The Rust path of an item of Quod module m ("" for the root file), from the module being generated:
+// its own name, or through the parent of both, where every module of a program is declared side by side.
+fn path_of(cx: Cx, m: string, name: string) -> string {
+  if m == cx.current { name }
+  else { "super::" + rs_name(if m == "" { cx.root } else { m }) + "::" + name }
+}
+
+// The name of a data type in Rust (a copy of a generic has its own: `Option_int`).
+fn type_name(cx: Cx, n: string) -> string {
+  path_of(cx, module_part(n), rs_name(codegen.short_name(n)))
+}
+
+fn vec_name(cx: Cx) -> string {
+  if cx.std { "Vec" } else { "::std::vec::Vec" }
+}
+
+fn map_name(cx: Cx) -> string {
+  if cx.std { "BTreeMap" } else { "::std::collections::BTreeMap" }
+}
+
+fn set_name(cx: Cx) -> string {
+  if cx.std { "BTreeSet" } else { "::std::collections::BTreeSet" }
+}
+
+fn box_name(cx: Cx) -> string {
+  if cx.std { "Box" } else { "::std::boxed::Box" }
+}
+
+// --- types -------------------------------------------------------------------------------------
+
+// Values of these types are `Copy`: passed and kept as they are, never borrowed.
+fn is_copy(cx: Cx, t: typed.Ty) -> bool {
+  match t {
+    TInt => !cx.big,
+    TNat => !cx.big,
+    TI32 => true,
+    TI64 => true,
+    TBool => true,
+    TChar => true,
+    TError => true,
+    _ => false,
+  }
+}
+
+// Quod's int and nat, whatever their Rust type.
+fn is_integer(t: typed.Ty) -> bool {
+  t == typed.TInt || t == typed.TNat
+}
+
+fn rs_type(cx: Cx, t: typed.Ty) -> string
+  decreases t
+{
+  match t {
+    TInt => if cx.big { "quod_rt::Int" } else { "i64" },
+    TNat => if cx.big { "quod_rt::Int" } else { "i64" },
+    TI64 => "i64",
+    TError => "i64",
+    TI32 => "i32",
+    TBool => "bool",
+    TChar => "char",
+    TSeq(e) => vec_name(cx) + "<" + rs_type(cx, e) + ">",
+    TMap(k, v) => map_name(cx) + "<" + rs_type(cx, k) + ", " + rs_type(cx, v) + ">",
+    TSet(e) => set_name(cx) + "<" + rs_type(cx, e) + ">",
+    TTuple(ts) => if len(ts) == 1 { "(" + rs_type(cx, ts[0]) + ",)" } else { "(" + rs_types(cx, t, 0) + ")" },
+    TData(n) => type_name(cx, n),
+  }
+}
+
+fn rs_types(cx: Cx, t: typed.Ty, k: nat) -> string
+  decreases t, codegen.arity(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { "" } else { codegen.comma(k) + rs_type(cx, ts[k]) + rs_types(cx, t, k + 1) },
+    _ => "",
+  }
+}
+
+// Does a value of type t hold a value of the data type `target` without a collection in between?
+// Such a field is boxed: a Rust type cannot hold itself by value. A data type is walked once.
+fn by_value(d: map<string, typed.Data>, target: string, t: typed.Ty, depth: nat, seen: set<string>) -> bool
+  decreases depth, t
+{
+  match t {
+    TData(n) =>
+      if n == target { true }
+      else if n in seen || depth == 0 || !(n in d) { false }
+      else { by_value_fields(d, target, t, codegen.case_tys(d[n].cases, 0), 0, depth, add(seen, n)) },
+    TTuple(_) => by_value_parts(d, target, t, depth, seen, 0),
+    _ => false,
+  }
+}
+
+fn by_value_parts(d: map<string, typed.Data>, target: string, t: typed.Ty, depth: nat, seen: set<string>, k: nat) -> bool
+  decreases depth, t, codegen.arity(t) - k
+{
+  match t {
+    TTuple(ts) => k < len(ts) && (by_value(d, target, ts[k], depth, seen) || by_value_parts(d, target, t, depth, seen, k + 1)),
+    _ => false,
+  }
+}
+
+fn by_value_fields(d: map<string, typed.Data>, target: string, t: typed.Ty, fs: seq<typed.Ty>, k: nat, depth: nat, seen: set<string>) -> bool
+  requires 0 < depth
+  decreases depth, t, len(fs) - k
+{
+  k < len(fs) && (by_value(d, target, fs[k], depth - 1, seen) || by_value_fields(d, target, t, fs, k + 1, depth, seen))
+}
+
+fn holds_by_value(cx: Cx, target: string, t: typed.Ty) -> bool {
+  by_value(cx.data, target, t, len(keys(cx.data)) + 1, set_of([]))
+}
+
+// The type of a field of the data type `owner`, boxed when it holds owner by value.
+fn field_type(cx: Cx, owner: string, t: typed.Ty) -> string {
+  if holds_by_value(cx, owner, t) { box_name(cx) + "<" + rs_type(cx, t) + ">" } else { rs_type(cx, t) }
+}
+
+// A parameter: a value of a `Copy` type, a reference to any other.
+fn param_type(cx: Cx, t: typed.Ty) -> string {
+  if is_copy(cx, t) { rs_type(cx, t) } else { "&" + rs_type(cx, t) }
+}
+
+// --- literals ----------------------------------------------------------------------------------
+
+// v in lower-case hexadecimal, without leading zeros.
+fn hex(v: nat) -> string
+  decreases v
+{
+  if v < 16 { [codegen.lower_digit(v)] } else { hex(v / 16) + [codegen.lower_digit(v % 16)] }
+}
+
+// A Unicode scalar value inside a Rust literal between quotes of the given kind.
+fn escaped_one(quote: char, v: int) -> string {
+  if v == 92 { "\\\\" }
+  else if v == 10 { "\\n" }
+  else if v == 13 { "\\r" }
+  else if v == 9 { "\\t" }
+  else if v == code(quote) { "\\" + [quote] }
+  else if 0 <= v && (v < 32 || v == 127) { "\\u{" + hex(v) + "}" }
+  else if 0 <= v && v <= 1114111 && !(55296 <= v && v <= 57343) { [char_of(v)] }
+  else { "?" }
+}
+
+fn escaped(quote: char, scalars: seq<int>) -> string {
+  escaped_from(quote, scalars, 0)
+}
+
+fn escaped_from(quote: char, scalars: seq<int>, k: nat) -> string
+  decreases len(scalars) - k
+{
+  if k >= len(scalars) { "" } else { escaped_one(quote, scalars[k]) + escaped_from(quote, scalars, k + 1) }
+}
+
+// A text value: the runtime makes a `Vec<char>` of a `&str`.
+fn text(scalars: seq<int>) -> string {
+  "quod_rt::text(\"" + escaped('"', scalars) + "\")"
+}
+
+// --- the data types ----------------------------------------------------------------------------
+
+// Two names by the codes of their characters, as the compiler orders the cases of an enum.
+fn before(a: string, b: string, k: nat) -> bool
+  decreases len(a) - k
+{
+  if k >= len(a) { k < len(b) }
+  else if k >= len(b) { false }
+  else if code(a[k]) != code(b[k]) { code(a[k]) < code(b[k]) }
+  else { before(a, b, k + 1) }
+}
+
+// c among the cases xs, sorted by name: after those whose name comes before its own (a stable sort).
+fn insert_case(xs: seq<typed.DCase>, c: typed.DCase, k: nat) -> seq<typed.DCase>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [c] }
+  else if before(c.name, xs[k].name, 0) { [c] + xs[k..] }
+  else { [xs[k]] + insert_case(xs, c, k + 1) }
+}
+
+fn sorted_cases(cs: seq<typed.DCase>, k: nat, acc: seq<typed.DCase>) -> seq<typed.DCase>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { acc } else { sorted_cases(cs, k + 1, insert_case(acc, cs[k], 0)) }
+}
+
+// The fields of a case, one per line after `lead`.
+fn field_lines(cx: Cx, owner: string, fs: seq<typed.DField>, lead: string, k: nat) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { "" }
+  else { lead + rs_name(fs[k].name) + ": " + field_type(cx, owner, fs[k].ty) + ",\n" + field_lines(cx, owner, fs, lead, k + 1) }
+}
+
+fn case_lines(cx: Cx, owner: string, cs: seq<typed.DCase>, k: nat) -> string
+  decreases len(cs) - k
+{
+  if k >= len(cs) { "" }
+  else {
+    "    " + rs_name(codegen.short_name(cs[k].name))
+    + (if len(cs[k].fields) == 0 { ",\n" } else { " {\n" + field_lines(cx, owner, cs[k].fields, "        ", 0) + "    },\n" })
+    + case_lines(cx, owner, cs, k + 1)
+  }
+}
+
+// A struct or an enum of the program, with the traits Quod's values have. Quod orders two cases of
+// an enum by their names: so does the derived Ord, in the order they are written.
+fn data_decl(cx: Cx, d: typed.Data) -> string {
+  "\n#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]\n"
+  + (if d.is_struct {
+       "pub struct " + type_name(cx, d.name) + " {\n"
+       + (if len(d.cases) > 0 { field_lines(cx, d.name, d.cases[0].fields, "    pub ", 0) } else { "" }) + "}\n"
+     }
+     else { "pub enum " + type_name(cx, d.name) + " {\n" + case_lines(cx, d.name, sorted_cases(d.cases, 0, []), 0) + "}\n" })
+}
+
+// --- the runtime -------------------------------------------------------------------------------
+
+// The runtime, in the module of the root file (the others use it from there): what Quod's semantics
+// need that Rust does not write in one expression, with Quod's int as a checked i64 or, with --int
+// big, as an exact integer of its own.
+fn runtime(big: bool) -> string {
+  runtime_head() + (if big { runtime_big() } else { runtime_i64() }) + runtime_tail()
+}
+
+// The texts below are the compiler's, written by host/rust_runtime.fsx: do not edit them by hand.
+
+fn runtime_head() -> string {
+  "\n/// What Quod's semantics need that Rust does not write in one expression.\n#[allow(dead_code)]\npub mod quod_rt {\n    use std::collections::{BTreeMap, BTreeSet};\n"
+}
+
+fn runtime_i64() -> string {
+  "\n    const OVERFLOW: &str = \"Quod int overflow: the value does not fit in 64 bits (build with --int big)\";\n\n    #[inline] pub fn add(a: i64, b: i64) -> i64 { a.checked_add(b).expect(OVERFLOW) }\n    #[inline] pub fn sub(a: i64, b: i64) -> i64 { a.checked_sub(b).expect(OVERFLOW) }\n    #[inline] pub fn mul(a: i64, b: i64) -> i64 { a.checked_mul(b).expect(OVERFLOW) }\n    #[inline] pub fn neg(a: i64) -> i64 { a.checked_neg().expect(OVERFLOW) }\n    /// Euclidean, as in Quod: the remainder is never negative.\n    #[inline] pub fn div(a: i64, b: i64) -> i64 { a.checked_div_euclid(b).expect(OVERFLOW) }\n    #[inline] pub fn rem(a: i64, b: i64) -> i64 { a.checked_rem_euclid(b).expect(OVERFLOW) }\n"
+}
+
+fn runtime_big() -> string {
+  "\n    use std::cmp::Ordering;\n    use std::fmt;\n\n    #[derive(Clone, PartialEq, Eq, Hash)]\n    pub enum Int {\n        S(i64),\n        /// negative?, magnitude (least significant digit first, no leading zero): never fits an i64\n        B(bool, Vec<u32>),\n    }\n\n    fn mag_of(v: i64) -> (bool, Vec<u32>) {\n        let mut m = v.unsigned_abs();\n        let mut d = Vec::new();\n        while m > 0 { d.push(m as u32); m >>= 32; }\n        (v < 0, d)\n    }\n    fn make(neg: bool, mut d: Vec<u32>) -> Int {\n        while d.last() == Some(&0) { d.pop(); }\n        if d.len() <= 2 {\n            let m = d.iter().rev().fold(0u64, |a, &x| (a << 32) | x as u64);\n            if !neg && m <= i64::MAX as u64 { return Int::S(m as i64); }\n            if neg && m <= 1u64 << 63 { return Int::S((m as i128).wrapping_neg() as i64); }\n        }\n        Int::B(neg, d)\n    }\n    fn parts(a: &Int) -> (bool, Vec<u32>) { match a { Int::S(v) => mag_of(*v), Int::B(n, d) => (*n, d.clone()) } }\n    fn cmp_mag(a: &[u32], b: &[u32]) -> Ordering { a.len().cmp(&b.len()).then_with(|| a.iter().rev().cmp(b.iter().rev())) }\n    fn add_mag(a: &[u32], b: &[u32]) -> Vec<u32> {\n        let mut r = Vec::with_capacity(a.len().max(b.len()) + 1);\n        let mut carry = 0u64;\n        for i in 0..a.len().max(b.len()) {\n            let s = carry + *a.get(i).unwrap_or(&0) as u64 + *b.get(i).unwrap_or(&0) as u64;\n            r.push(s as u32);\n            carry = s >> 32;\n        }\n        if carry > 0 { r.push(carry as u32); }\n        r\n    }\n    /// a - b, with a >= b\n    fn sub_mag(a: &[u32], b: &[u32]) -> Vec<u32> {\n        let mut r = Vec::with_capacity(a.len());\n        let mut borrow = 0i64;\n        for i in 0..a.len() {\n            let mut s = a[i] as i64 - *b.get(i).unwrap_or(&0) as i64 - borrow;\n            borrow = if s < 0 { s += 1 << 32; 1 } else { 0 };\n            r.push(s as u32);\n        }\n        while r.last() == Some(&0) { r.pop(); }\n        r\n    }\n    fn mul_mag(a: &[u32], b: &[u32]) -> Vec<u32> {\n        let mut r = vec![0u32; a.len() + b.len()];\n        for (i, &x) in a.iter().enumerate() {\n            let mut carry = 0u64;\n            for (j, &y) in b.iter().enumerate() {\n                let t = r[i + j] as u64 + x as u64 * y as u64 + carry;\n                r[i + j] = t as u32;\n                carry = t >> 32;\n            }\n            let mut k = i + b.len();\n            while carry > 0 { let t = r[k] as u64 + carry; r[k] = t as u32; carry = t >> 32; k += 1; }\n        }\n        while r.last() == Some(&0) { r.pop(); }\n        r\n    }\n    /// Quotient and remainder of magnitudes, b not zero: one bit at a time, for the rare values past an i64.\n    fn divmod_mag(a: &[u32], b: &[u32]) -> (Vec<u32>, Vec<u32>) {\n        let mut q = vec![0u32; a.len()];\n        let mut r: Vec<u32> = Vec::new();\n        for i in (0..a.len() * 32).rev() {\n            let mut carry = (a[i / 32] >> (i % 32)) & 1;\n            for d in r.iter_mut() { let next = *d >> 31; *d = (*d << 1) | carry; carry = next; }\n            if carry > 0 { r.push(carry); }\n            if cmp_mag(&r, b) != Ordering::Less { r = sub_mag(&r, b); q[i / 32] |= 1 << (i % 32); }\n        }\n        while q.last() == Some(&0) { q.pop(); }\n        (q, r)\n    }\n    fn add_parts(a: (bool, Vec<u32>), b: (bool, Vec<u32>)) -> Int {\n        if a.0 == b.0 { make(a.0, add_mag(&a.1, &b.1)) }\n        else if cmp_mag(&a.1, &b.1) != Ordering::Less { make(a.0, sub_mag(&a.1, &b.1)) }\n        else { make(b.0, sub_mag(&b.1, &a.1)) }\n    }\n\n    impl Int {\n        pub fn from(v: i64) -> Int { Int::S(v) }\n        /// A literal past an i64.\n        pub fn parse(s: &str) -> Int {\n            let (neg, digits) = match s.strip_prefix('-') { Some(rest) => (true, rest), None => (false, s) };\n            let mut m: Vec<u32> = Vec::new();\n            for c in digits.chars() {\n                m = add_mag(&mul_mag(&m, &[10]), &[c.to_digit(10).unwrap()]);\n                while m.last() == Some(&0) { m.pop(); }\n            }\n            make(neg, m)\n        }\n        pub fn is_negative(&self) -> bool { match self { Int::S(v) => *v < 0, Int::B(n, _) => *n } }\n        /// The value as an i64: proved to fit where it is asked.\n        pub fn to_i64(&self) -> i64 { match self { Int::S(v) => *v, Int::B(..) => panic!(\"an int past 64 bits where a bounded integer is expected\") } }\n        pub fn to_usize(&self) -> usize { self.to_i64() as usize }\n        /// lo, lo + 1, ..., hi - 1\n        pub fn range(lo: &Int, hi: &Int) -> Range { Range { at: lo.clone(), end: hi.clone() } }\n    }\n\n    pub struct Range { at: Int, end: Int }\n    impl Iterator for Range {\n        type Item = Int;\n        fn next(&mut self) -> Option<Int> {\n            if self.at >= self.end { return None; }\n            let v = self.at.clone();\n            self.at = add(&v, &Int::S(1));\n            Some(v)\n        }\n    }\n\n    impl Ord for Int {\n        fn cmp(&self, other: &Int) -> Ordering {\n            if let (Int::S(x), Int::S(y)) = (self, other) { return x.cmp(y); }\n            let (an, ad) = parts(self);\n            let (bn, bd) = parts(other);\n            match (an, bn) {\n                (false, true) => Ordering::Greater,\n                (true, false) => Ordering::Less,\n                (false, false) => cmp_mag(&ad, &bd),\n                (true, true) => cmp_mag(&bd, &ad),\n            }\n        }\n    }\n    impl PartialOrd for Int { fn partial_cmp(&self, other: &Int) -> Option<Ordering> { Some(self.cmp(other)) } }\n    impl fmt::Debug for Int { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, \"{}\", self) } }\n\n    impl fmt::Display for Int {\n        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {\n            match self {\n                Int::S(v) => write!(f, \"{}\", v),\n                Int::B(neg, d) => {\n                    let mut m = d.clone();\n                    let mut chunks = Vec::new();\n                    while !m.is_empty() {\n                        let mut rem = 0u64;\n                        for x in m.iter_mut().rev() { let t = (rem << 32) | *x as u64; *x = (t / 1_000_000_000) as u32; rem = t % 1_000_000_000; }\n                        while m.last() == Some(&0) { m.pop(); }\n                        chunks.push(rem);\n                    }\n                    let mut s = if *neg { String::from(\"-\") } else { String::new() };\n                    s.push_str(&chunks.last().unwrap().to_string());\n                    for c in chunks.iter().rev().skip(1) { s.push_str(&format!(\"{:09}\", c)); }\n                    write!(f, \"{}\", s)\n                }\n            }\n        }\n    }\n\n    pub fn add(a: &Int, b: &Int) -> Int {\n        if let (Int::S(x), Int::S(y)) = (a, b) { if let Some(v) = x.checked_add(*y) { return Int::S(v); } }\n        add_parts(parts(a), parts(b))\n    }\n    pub fn sub(a: &Int, b: &Int) -> Int {\n        if let (Int::S(x), Int::S(y)) = (a, b) { if let Some(v) = x.checked_sub(*y) { return Int::S(v); } }\n        let (bn, bd) = parts(b);\n        add_parts(parts(a), (!bn && !bd.is_empty(), bd))\n    }\n    pub fn mul(a: &Int, b: &Int) -> Int {\n        if let (Int::S(x), Int::S(y)) = (a, b) { if let Some(v) = x.checked_mul(*y) { return Int::S(v); } }\n        let (an, ad) = parts(a);\n        let (bn, bd) = parts(b);\n        make(an != bn, mul_mag(&ad, &bd))\n    }\n    pub fn neg(a: &Int) -> Int {\n        if let Int::S(x) = a { if let Some(v) = x.checked_neg() { return Int::S(v); } }\n        let (an, ad) = parts(a);\n        make(!an && !ad.is_empty(), ad)\n    }\n    /// Euclidean, as in Quod: the remainder is never negative. b is not zero (proved).\n    fn divmod(a: &Int, b: &Int) -> (Int, Int) {\n        if let (Int::S(x), Int::S(y)) = (a, b) {\n            if let (Some(q), Some(r)) = (x.checked_div_euclid(*y), x.checked_rem_euclid(*y)) { return (Int::S(q), Int::S(r)); }\n        }\n        let (an, ad) = parts(a);\n        let (bn, bd) = parts(b);\n        let (qm, rm) = divmod_mag(&ad, &bd);\n        let q = make(an != bn, qm);\n        let r = make(an, rm);\n        if r.is_negative() {\n            // r + |b|, and the quotient one step away from zero on b's side\n            let abs_b = make(false, bd);\n            if bn { (add(&q, &Int::S(1)), add(&r, &abs_b)) } else { (sub(&q, &Int::S(1)), add(&r, &abs_b)) }\n        } else { (q, r) }\n    }\n    pub fn div(a: &Int, b: &Int) -> Int { divmod(a, b).0 }\n    pub fn rem(a: &Int, b: &Int) -> Int { divmod(a, b).1 }\n"
+}
+
+fn runtime_tail() -> string {
+  "\n    pub fn concat<T: Clone>(a: &[T], b: &[T]) -> Vec<T> {\n        let mut r = Vec::with_capacity(a.len() + b.len());\n        r.extend_from_slice(a);\n        r.extend_from_slice(b);\n        r\n    }\n    pub fn slice<T: Clone>(a: &[T], lo: usize, hi: usize) -> Vec<T> { a[lo..hi].to_vec() }\n    pub fn text(s: &str) -> Vec<char> { s.chars().collect() }\n\n    /// Later entries win, as in Quod.\n    pub fn map_of<K: Ord, V>(items: Vec<(K, V)>) -> BTreeMap<K, V> { items.into_iter().collect() }\n    pub fn set_of<T: Ord>(items: Vec<T>) -> BTreeSet<T> { items.into_iter().collect() }\n    pub fn put<K: Ord + Clone, V: Clone>(m: &BTreeMap<K, V>, k: K, v: V) -> BTreeMap<K, V> { let mut r = m.clone(); r.insert(k, v); r }\n    pub fn map_remove<K: Ord + Clone, V: Clone>(m: &BTreeMap<K, V>, k: &K) -> BTreeMap<K, V> { let mut r = m.clone(); r.remove(k); r }\n    pub fn set_add<T: Ord + Clone>(s: &BTreeSet<T>, x: T) -> BTreeSet<T> { let mut r = s.clone(); r.insert(x); r }\n    pub fn set_remove<T: Ord + Clone>(s: &BTreeSet<T>, x: &T) -> BTreeSet<T> { let mut r = s.clone(); r.remove(x); r }\n    pub fn keys<K: Ord + Clone, V>(m: &BTreeMap<K, V>) -> BTreeSet<K> { m.keys().cloned().collect() }\n    pub fn union<T: Ord + Clone>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> { a.union(b).cloned().collect() }\n    pub fn inter<T: Ord + Clone>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> { a.intersection(b).cloned().collect() }\n    pub fn diff<T: Ord + Clone>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> { a.difference(b).cloned().collect() }\n    pub fn sorted<T: Ord + Clone>(s: &BTreeSet<T>) -> Vec<T> { s.iter().cloned().collect() }\n}\n"
+}
+
