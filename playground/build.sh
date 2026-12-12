@@ -18,7 +18,7 @@ mkdir -p "$HOST/.cargo" && cp "$HOST/cargo-config.toml" "$HOST/.cargo/config.tom
 ( cd "$HOST" && cargo build --release --lib --target wasm32-unknown-unknown )
 
 mkdir -p "$OUT/lib" "$OUT/examples"
-cp "$R/playground/web/index.html" "$R/playground/web/worker.js" "$HOST/target/wasm32-unknown-unknown/release/quodself.wasm" "$OUT/"
+cp "$R/playground/web/index.html" "$R/playground/web/worker.js" "$R/playground/web/process.js" "$HOST/target/wasm32-unknown-unknown/release/quodself.wasm" "$OUT/"
 [ -f "$OUT/../style.css" ] || cp "$R/site/style.css" "$OUT/../"
 cp "$Z3WASM/z3.js" "$Z3WASM/z3.wasm" "$OUT/"
 cp "$R"/stdlib/*.quod "$OUT/lib/"

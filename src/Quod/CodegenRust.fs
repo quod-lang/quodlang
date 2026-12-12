@@ -1284,7 +1284,13 @@ pub struct Process {
 }
 
 impl Process {
-    pub fn new(programs: &[(&str, &str)]) -> Process { Process::with_run(programs, Rc::new(run_whole)) }
+    /// In WebAssembly there is no process: the page gives the programs (see `page`).
+    pub fn new(programs: &[(&str, &str)]) -> Process {
+        #[cfg(target_arch = "wasm32")]
+        return Process::with_run(programs, Rc::new(page::run)).with_start(Rc::new(page::open));
+        #[cfg(not(target_arch = "wasm32"))]
+        Process::with_run(programs, Rc::new(run_whole))
+    }
     pub fn with_run(programs: &[(&str, &str)], run: Run) -> Process {
         Process {
             programs: programs.iter().map(|(n, p)| (n.to_string(), p.to_string())).collect(),
@@ -1294,6 +1300,55 @@ impl Process {
         }
     }
     pub fn with_start(self, open: Open) -> Process { Process { open, ..self } }
+}
+
+/// In WebAssembly, the programs are the page's: it answers four imports of the module "quod_process", start(path)
+/// (a session number, or -1 if it has no such program), write(id, text), read_line(id, ms) (the length of the line it
+/// wrote into the buffer quod_process_line gives, or -1 for none) and stop(id) (the exit code). The arguments are
+/// not passed. A run is a session: its input written, its output read to the end.
+#[cfg(target_arch = "wasm32")]
+mod page {
+    use super::Session;
+    use std::cell::RefCell;
+    #[link(wasm_import_module = "quod_process")]
+    extern "C" {
+        #[link_name = "start"]
+        fn page_start(path: *const u8, len: usize) -> i32;
+        #[link_name = "write"]
+        fn page_write(id: i32, text: *const u8, len: usize);
+        #[link_name = "read_line"]
+        fn page_read_line(id: i32, ms: u32) -> i32;
+        #[link_name = "stop"]
+        fn page_stop(id: i32) -> i32;
+    }
+    thread_local! { static LINE: RefCell<Vec<u8>> = RefCell::new(Vec::new()); }
+    /// The buffer the page writes a line into, of n bytes.
+    #[no_mangle]
+    pub extern "C" fn quod_process_line(n: usize) -> *mut u8 { LINE.with(|l| { *l.borrow_mut() = vec![0u8; n]; l.borrow_mut().as_mut_ptr() }) }
+    struct Page(i32);
+    impl Session for Page {
+        fn write(&mut self, text: &str) { unsafe { page_write(self.0, text.as_ptr(), text.len()) } }
+        fn read_line(&mut self, ms: u64) -> Option<String> {
+            let n = unsafe { page_read_line(self.0, ms.min(u32::MAX as u64) as u32) };
+            if n < 0 { None } else { Some(LINE.with(|l| String::from_utf8_lossy(&l.borrow()[..n as usize]).into_owned())) }
+        }
+        fn stop(&mut self) -> i64 { unsafe { page_stop(self.0) as i64 } }
+    }
+    pub fn open(path: &str, _args: &[String]) -> Option<Box<dyn Session>> {
+        let id = unsafe { page_start(path.as_ptr(), path.len()) };
+        if id < 0 { None } else { Some(Box::new(Page(id))) }
+    }
+    pub fn run(path: &str, args: &[String], input: &str) -> (i64, String, String) {
+        match open(path, args) {
+            None => (-1, String::new(), format!("the page has no program '{}'", path)),
+            Some(mut s) => {
+                s.write(input);
+                let mut out = String::new();
+                while let Some(l) = s.read_line(0) { out.push_str(&l); out.push('\n'); }
+                (s.stop(), out, String::new())
+            }
+        }
+    }
 }
 
 /// A program started for a dialogue: a thread reads its output, line by line, into a channel, so that read_line waits
