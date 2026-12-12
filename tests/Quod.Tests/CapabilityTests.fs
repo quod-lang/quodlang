@@ -664,6 +664,35 @@ let ``a session talks to a program line by line, in the generated Python and in 
         | other -> failwithf "%A" other)
 
 [<Fact>]
+let ``hash.sha256 is SHA-256 in the generated Python and in quod run, its model the same`` () =
+    let program = "import hash\n\nfn key(s: string) -> string {\n  hash.sha256(s)\n}\n"
+    let expected (s: string) =
+        Convert.ToHexString(Security.Cryptography.SHA256.HashData(Text.UTF8Encoding(false).GetBytes s))
+    withMain program (fun dir outcome ->
+        match outcome with
+        | Checked(typed, r) ->
+            match generate (Python false) (Path.Combine(dir, "main.quod")) typed r false with
+            | Result.Error why -> failwith why
+            | Ok g ->
+                File.WriteAllText(Path.Combine(dir, "main.py"), g.Code)
+                for m, text in g.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
+                File.WriteAllText(Path.Combine(dir, "driver.py"), "import main\nprint(main.key('abc'), main.key('\\u00e9\\U0001F600'))\n")
+                let psi = Diagnostics.ProcessStartInfo("python", "-X utf8 driver.py")
+                psi.WorkingDirectory <- dir
+                psi.RedirectStandardOutput <- true
+                psi.UseShellExecute <- false
+                use p = Diagnostics.Process.Start psi
+                let out = p.StandardOutput.ReadToEnd().Replace("\r", "")
+                p.WaitForExit()
+                Assert.Equal(expected "abc" + " " + expected "é😀" + "\n", out)
+            let fns = typed.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList
+            let chars (s: string) = Quod.Eval.VSeq [ for r in s.EnumerateRunes() -> Quod.Eval.VChar r.Value ]
+            Assert.Equal(chars (expected "abc"), Quod.Eval.Evaluator(fns).Run(fns.["key"], [ chars "abc" ]))
+            // the model, run bit by bit, says the same
+            Assert.Equal(chars (expected ""), Quod.Eval.Evaluator(fns).Run(fns.["hash.hex_words"], [ Quod.Eval.Evaluator(fns).Run(fns.["hash.digest"], [ Quod.Eval.Evaluator(fns).Run(fns.["hash.padded"], [ Quod.Eval.VSeq [] ]) ]); Quod.Eval.VInt 0I ]))
+        | other -> failwithf "%A" other)
+
+[<Fact>]
 let ``the generated Python sends to the hosts it was given only, and keeps the status the proofs rely on`` () =
     withMain oneGet (fun dir outcome ->
         match outcome with

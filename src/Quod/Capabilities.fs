@@ -938,6 +938,64 @@ let csharpNetRuntime (ns: string) = csharpNetRuntimeTemplate.Replace("NAMESPACE"
 
 // --- the module `process` in the generated code ------------------------------------------------------
 
+/// hash.py: sha256 as hashlib computes it (the Quod text of stdlib/hash.quod is its definition).
+let pythonHashRuntime =
+    """# Written by quod, with the program: the hash module (stdlib/hash.quod). Not generated from Quod.
+from __future__ import annotations
+
+import hashlib as _quod_hashlib
+
+
+def sha256(s: str) -> str:
+    # the SHA-256 of the UTF-8 bytes of s, in upper-case hex
+    if not isinstance(s, str):
+        raise TypeError("a str is expected")
+    return _quod_hashlib.sha256(s.encode("utf-8")).hexdigest().upper()
+
+
+__all__ = ["sha256"]
+"""
+
+/// Hash.g.cs, in the namespace of the program: sha256 as System.Security.Cryptography computes it.
+let private csharpHashRuntimeTemplate =
+    """// Written by quod, with the program: the hash module (stdlib/hash.quod). Not generated from Quod.
+#pragma warning disable
+using System;
+using System.Collections.Generic;
+using System.Text;
+namespace NAMESPACE
+{
+    public static class Hash
+    {
+        /// <summary>The SHA-256 of the UTF-8 bytes of s, in 64 hex digits, upper case.</summary>
+        public static string Sha256(string s)
+        {
+            if (s == null) throw new ArgumentNullException("s");
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                var bytes = sha.ComputeHash(new UTF8Encoding(false).GetBytes(s));
+                var b = new StringBuilder(64);
+                foreach (var x in bytes) b.Append(x.ToString("X2"));
+                return b.ToString();
+            }
+        }
+        internal static IReadOnlyList<int> _quod_pub_sha256(IReadOnlyList<int> s)
+        {
+            if (s == null) throw new ArgumentNullException("s");
+            var t = new StringBuilder(s.Count);
+            for (int i = 0; i < s.Count; i++) t.Append(char.ConvertFromUtf32(s[i]));
+            var h = Sha256(t.ToString());
+            var r = new List<int>(h.Length);
+            foreach (char c in h) r.Add(c);
+            return r;
+        }
+    }
+}
+"""
+
+/// Hash.g.cs, in the namespace of the program.
+let csharpHashRuntime (ns: string) = csharpHashRuntimeTemplate.Replace("NAMESPACE", ns)
+
 /// process.py: `Process(programs)` runs the programs of the dict, by name (name -> path of the executable); a name that
 /// is not there does not run (exit code -1, the error output says why); `Process(programs, run=f)` runs them through
 /// `f(path, args, input)`, which returns (code, output, error output): a test gives its own.

@@ -34,6 +34,7 @@
     <EmbeddedResource Include="..\..\stdlib\rand.quod" LogicalName="stdlib/rand.quod" />
     <EmbeddedResource Include="..\..\stdlib\net.quod" LogicalName="stdlib/net.quod" />
     <EmbeddedResource Include="..\..\stdlib\process.quod" LogicalName="stdlib/process.quod" />
+    <EmbeddedResource Include="..\..\stdlib\hash.quod" LogicalName="stdlib/hash.quod" />
   </ItemGroup>
 
   <ItemGroup>

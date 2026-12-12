@@ -27,7 +27,7 @@ sys.path.insert(0, PY)
 import parser as quod_parser, typecheck, modules, tree, smt, concrete, codegen, style, capabilities, csharp, rust
 
 VERSION = '1.2.0'
-CAPABILITIES = ('console', 'files', 'clock', 'rand', 'net', 'process')
+CAPABILITIES = ('console', 'files', 'clock', 'rand', 'net', 'process', 'hash')
 Z3 = None
 LOG = None
 

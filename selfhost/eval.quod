@@ -5,6 +5,7 @@
 // body on the way and its postconditions at the return: a broken one is a Violation, with the
 // label and the place of the obligation in the verifier.
 
+import hash
 import option
 import strings
 import typecheck
@@ -251,6 +252,41 @@ fn all_chars(xs: seq<Value>, k: nat) -> bool
   decreases len(xs) - k
 {
   if k >= len(xs) { true } else { match xs[k] { VChar(_) => all_chars(xs, k + 1), _ => false } }
+}
+
+// hash.sha256 is computed as the generated code computes it: stdlib/hash.quod is its definition, which run bit by bit
+// would take minutes (the driver calls the target's own, as the F# Eval does).
+fn hashed(vs: seq<Value>) -> option.Option<Value> {
+  if len(vs) == 1 {
+    match vs[0] {
+      VSeq(xs) => if all_scalars(xs, 0) { option.Some(VSeq(char_values(hash.sha256(plain(xs, 0)), 0))) } else { option.None },
+      _ => option.None,
+    }
+  }
+  else { option.None }
+}
+
+fn hashed_value(vs: seq<Value>) -> Value {
+  match hashed(vs) { Some(v) => v, None => VInt(0) }
+}
+
+fn all_scalars(xs: seq<Value>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  if k >= len(xs) { true } else { match xs[k] { VChar(c) => is_scalar(c) && all_scalars(xs, k + 1), _ => false } }
+}
+
+fn plain(xs: seq<Value>, k: nat) -> string
+  requires all_scalars(xs, k)
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" } else { match xs[k] { VChar(c) => [char_of(c)] + plain(xs, k + 1), _ => "" } }
+}
+
+fn char_values(s: string, k: nat) -> seq<Value>
+  decreases len(s) - k
+{
+  if k >= len(s) { [] } else { [VChar(code(s[k]))] + char_values(s, k + 1) }
 }
 
 fn chars_text(xs: seq<Value>, k: nat) -> string
@@ -611,6 +647,7 @@ fn call(cx: Cx, fuel: nat, e: typed.TExpr, name: string, vs: seq<Value>, ev: Ev)
 {
   if !(name in cx.fns) { Cannot("unknown function " + name, ev) }
   else if fuel == 0 { Cannot(too_deep(name), ev) }
+  else if name == "hash.sha256" && option.is_some(hashed(vs)) { Ok(hashed_value(vs), ev) }
   else if running(ev) { run_call(cx, fuel - 1, name, vs, ev) }
   else if cx.checking {
     match requires_hold(cx, fuel - 1, cx.fns[name], param_env(cx.fns[name].params, vs, 0, map_of([])), 0, e, ev) {
@@ -647,6 +684,7 @@ fn run_call(cx: Cx, fuel: nat, name: string, vs: seq<Value>, ev: Ev) -> R
   decreases fuel, 4
 {
   if fuel == 0 || !(name in cx.fns) { Cannot(too_deep(name), ev) }
+  else if name == "hash.sha256" && option.is_some(hashed(vs)) { Ok(hashed_value(vs), ev) }
   else if is_host(name) {
     match ev.io {
       Some(io) =>

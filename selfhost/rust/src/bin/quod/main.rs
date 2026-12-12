@@ -21,7 +21,7 @@ mod mcp;
 mod run;
 
 const VERSION: &str = env!("QUOD_VERSION");
-const CAPABILITIES: [&str; 6] = ["console", "files", "clock", "rand", "net", "process"];
+const CAPABILITIES: [&str; 7] = ["console", "files", "clock", "rand", "net", "process", "hash"];
 /// The usage of the F# quod, word for word
 const USAGE: &str = r#"usage: quod <command> FILE [options]
   parse   read FILE, report the first syntax error, or print the program back

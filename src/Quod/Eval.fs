@@ -558,6 +558,13 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
                             BigInteger.Remainder(BigInteger(Array.append bytes [| 0uy |]), n)
                     VTuple [ r; VInt drawn ]
                 | _ -> raise (CannotEvaluate "rand.below: n must be positive")
+            // hash.sha256 is computed as the generated code computes it (stdlib/hash.quod is its definition)
+            | _ when name = "hash.sha256" ->
+                match values with
+                | [ s ] ->
+                    let bytes = Security.Cryptography.SHA256.HashData(Text.UTF8Encoding(false).GetBytes(textOf s))
+                    valueOfText (Convert.ToHexString bytes)
+                | _ -> raise (CannotEvaluate "hash.sha256: not a string")
             // a program that runs uses the loop proved equal (`run_by`), as the generated code does
             | _ when runsStatements && not checking && f.RunBy.IsSome && fns.ContainsKey f.RunBy.Value -> ev.Run(fns.[f.RunBy.Value], values)
             | TStmtBody _ when not checking && not runsStatements -> raise (CannotEvaluate("'" + name + "' is a statement function"))

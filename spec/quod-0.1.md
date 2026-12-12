@@ -428,6 +428,9 @@ Their contracts are the specification; `quod check` does not show warnings about
 '`, are read once trimmed. `quod run` computes `split` and `join` with loops (their
   `run_by`), so they take a text of any length.
 - **`maps`**: `get_or(m, k, other) -> V`, `count_up(m, k) -> map<K, nat>`, `merge(a, b)` (for a key in both, the value of `b`). **`console`**, **`files`**, **`clock`**, **`rand`**, **`net`**: the capabilities, above.
+- **`hash`**: `hash.sha256(s) -> string`, the SHA-256 of the UTF-8 bytes of `s`, in 64 hexadecimal digits, upper case. Its Quod text is
+  the definition, which the proofs read; the generated code does not run it (it computes bit by bit) but the target's own:
+  `hashlib` in Python, `System.Security.Cryptography` in C#, a hand-written one in Rust, and `quod run` computes it the same way.
 
 ### Modules
 

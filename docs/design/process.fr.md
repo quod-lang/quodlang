@@ -6,6 +6,7 @@
 43 030 textes (valeurs, messages d'erreur, sorties compacte et indentée) ; seuls les quatre espaces de JSON sont
 admis, comme dans le F#.
 La ligne de commande (`selfhost/cli.quod`, prouvée : les options, la commande choisie, le texte d'usage), identique à `main.rs` sur 100 000 lignes de commande aléatoires.
+Le hachage des clés du cache : `stdlib/hash.quod` définit `hash.sha256` en Quod (le modèle des preuves), le code généré appelle celui de la cible, comme pour les capacités ; l'évaluateur en Quod l'appelle aussi (dans le natif, le SHA-256 écrit à la main). Vérifier `hash` coûte une fois par dossier les exécutions d'essai du modèle (20 s en F#, 2 min en natif, faute de vitesse de l'évaluateur natif).
 
 **Étape 3 faite** (2026-12-12) : `start`, `write`, `read_line`, `stop` dans `stdlib/process.quod`, les
 runtimes Python, C#, Rust, `quod run` et le rejeu MCP (`{"replies": [...], "answers": [...]}`), F# et natif
