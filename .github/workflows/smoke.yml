@@ -1,6 +1,6 @@
 # First contact, on clean machines: downloads the published release and plays the README's quick start.
 # Runs by itself when the release workflow of a tag has published it, by hand (Actions > Smoke test of
-# a release) with the tag to try, or on a change of this file on main (v0.4.1 then); nothing is built
+# a release) with the tag to try, or on a change of this file on main (the latest release then); nothing is built
 # from the sources.
 name: Smoke test of a release
 
@@ -21,7 +21,8 @@ on:
 
 env:
   # the tag of the release workflow that just finished (its head_branch), or the one given by hand
-  TAG: ${{ inputs.tag || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch) || 'v0.4.1' }}
+  # (on a change of this file: the latest release, found by the first step)
+  TAG: ${{ inputs.tag || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch) || '' }}
 
 jobs:
   smoke:
@@ -44,6 +45,14 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: The release to try
+        run: |
+          if [ -z "$TAG" ]; then
+            TAG=$(curl -fsSL https://api.github.com/repos/quod-lang/quodlang/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+            echo "TAG=$TAG" >> "$GITHUB_ENV"
+          fi
+          echo "trying $TAG"
+
       - name: Clone the repository, as a newcomer would
         run: git clone --depth 1 --branch "$TAG" https://github.com/quod-lang/quodlang.git repo
 
@@ -54,7 +63,8 @@ jobs:
           curl -fsSL -o "$file" "https://github.com/quod-lang/quodlang/releases/download/$TAG/$file"
           mkdir pkg
           case "$file" in
-            *.zip) unzip -q "$file" -d pkg ;;
+            # 7z: unzip is not on the Windows runners any more
+            *.zip) 7z x "$file" -opkg > /dev/null ;;
             *) tar -xzf "$file" -C pkg ;;
           esac
           dir=$(find pkg -maxdepth 2 \( -name quod -o -name quod.exe \) -type f | head -1 | xargs dirname)
