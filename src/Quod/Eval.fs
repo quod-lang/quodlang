@@ -211,6 +211,9 @@ let hostHeaderLines (lookup: string -> string option) (host: string) (scheme: st
 /// for the network, has shown what it wrote so far).
 let mutable onSay: string -> unit = ignore
 
+/// Told each line a program that runs says on the error output (console.say_error), as it says it.
+let mutable onSayError: string -> unit = ignore
+
 /// One client per request: a connection that a server has closed, kept in a pool and used again, fails a POST (which is not
 /// tried again), and "Connection: close" does not stop a client from using a connection for the next request.
 let private newHttpClient () =
@@ -372,6 +375,12 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
                 let next = ev.Run(f, values)
                 (match values with
                  | [ _; line ] -> onSay (textOf line)
+                 | _ -> ())
+                next
+            | _ when runsStatements && name = "console.say_error" ->
+                let next = ev.Run(f, values)
+                (match values with
+                 | [ _; line ] -> onSayError (textOf line)
                  | _ -> ())
                 next
             | _ when runsStatements && name = "clock.ticks" ->

@@ -272,8 +272,20 @@ pub fn command(path: &str, o: &Opts) -> i32 {
         Some(f) => f,
         None => { eprintln!("error: {} has no function '{}' to run (quod run FILE [--function NAME] [--files DIR])", path, name); return 2; }
     };
-    if f.params.is_empty() || !f.params.iter().all(|p| capability_name(&p.ty).is_some()) || !is_capability(&f.ret) {
-        eprintln!("error: '{}' must take capabilities and return them: fn {}(c: console.Console, f: files.Files) -> (console.Console, files.Files)", name, name);
+    // main takes the arguments first (`args: seq<string>`), if it wants them, then capabilities; it returns
+    // capabilities, then the exit code (an int), if it gives one
+    let is_args = |t: &Ty| matches!(t, Ty::TSeq { f0 } if matches!(&**f0, Ty::TSeq { f0: c } if matches!(&**c, Ty::TChar)));
+    let is_code = |t: &Ty| matches!(t, Ty::TInt | Ty::TNat | Ty::TI32 | Ty::TI64);
+    let takes_args = f.params.first().map_or(false, |p| is_args(&p.ty));
+    let caps: Vec<&typed::TParam> = f.params.iter().skip(if takes_args { 1 } else { 0 }).collect();
+    let outs: Vec<Ty> = match &f.ret { Ty::TTuple { f0 } => f0.iter().cloned().collect(), t => vec![t.clone()] };
+    let out_caps: Vec<Ty> = if outs.last().map_or(false, |t| is_code(t)) { outs[..outs.len() - 1].to_vec() } else { outs.clone() };
+    let runnable = (!f.params.is_empty() || is_code(&f.ret))
+        && caps.iter().all(|p| capability_name(&p.ty).is_some())
+        && out_caps.iter().all(|t| capability_name(t).is_some())
+        && (!out_caps.is_empty() || outs.len() == 1);
+    if !runnable {
+        eprintln!("error: '{}' must take capabilities and return them: fn {}(c: console.Console, f: files.Files) -> (console.Console, files.Files); it may take the arguments first, args: seq<string> (quod run FILE -- ARGS), and return an exit code last, -> (console.Console, int)", name, name);
         return 2;
     }
     let wants = |t: &str| f.params.iter().any(|p| capability_name(&p.ty).as_deref() == Some(t));
@@ -292,7 +304,9 @@ pub fn command(path: &str, o: &Opts) -> i32 {
         if ls.last().map_or(false, |l| l.is_empty()) { ls.pop(); }
         ls
     } else { Vec::new() };
-    let start: Seq<Value> = f.params.iter().map(|p| match capability_name(&p.ty).unwrap().as_str() {
+    let start: Seq<Value> = f.params.iter().map(|p| match capability_name(&p.ty).unwrap_or_default().as_str() {
+        // the arguments after `--`
+        "" => Value::VSeq { f0: o.program_args.iter().map(|a| text_value(a)).collect() },
         "files.Files" => {
             let mut m = Value::VMap { f0: Seq::new(), f1: Seq::new() };
             for (k, v) in &initial { m = eval::put_entry(&m, &text_value(k), &text_value(v)); }
@@ -311,6 +325,7 @@ pub fn command(path: &str, o: &Opts) -> i32 {
     let mut host = Host { allowed: o.allow_hosts.clone(), headers: o.headers.clone(), start: std::time::Instant::now(), drawn: 0 };
     let mut answers: Vec<Value> = Vec::new();
     let mut printed = 0usize;
+    let mut printed_errors = 0usize;
     let out = loop {
         let r = eval::run(&cx, &Int::from(i64::MAX), f, &start, &eval::running_with(&answers.iter().cloned().collect()));
         let ev = match &r { eval::R::Ok { f1, .. } | eval::R::Cannot { f1, .. } => f1, eval::R::Broken { f3, .. } | eval::R::Returned { f3, .. } => f3 };
@@ -321,6 +336,12 @@ pub fn command(path: &str, o: &Opts) -> i32 {
             for line in io.said.iter().skip(printed) { let _ = writeln!(so, "{}", string_of(line)); }
             let _ = so.flush();
             printed = io.said.len();
+        }
+        if io.said_errors.len() > printed_errors {
+            let mut se = std::io::stderr().lock();
+            for line in io.said_errors.iter().skip(printed_errors) { let _ = writeln!(se, "{}", string_of(line)); }
+            let _ = se.flush();
+            printed_errors = io.said_errors.len();
         }
         match r {
             eval::R::Cannot { .. } if !io.pending.is_empty() => match host.answer(&io.pending[0]) {
@@ -336,6 +357,11 @@ pub fn command(path: &str, o: &Opts) -> i32 {
     // the files first, then what was said (printed as it was said)
     let mut code = 0;
     for part in parts {
+        // the exit code main gives, unless writing the files failed
+        if let Value::VInt { f0: n } = &part {
+            if code == 0 { code = n.to_string().parse::<i64>().map(|v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32).unwrap_or(if n.to_string().starts_with('-') { i32::MIN } else { i32::MAX }); }
+            continue;
+        }
         if let Value::VData { f0, f1 } = &part {
             if text(f0) != "files.Files" || f1.len() != 1 { continue; }
             let final_files: Vec<(String, String)> = match &f1[0] {

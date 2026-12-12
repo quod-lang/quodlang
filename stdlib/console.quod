@@ -1,7 +1,7 @@
 // The console, as a capability: a function writes and reads only through a Console it receives.
 // A Console is used once: `let c2 = console.say(c, "a")` consumes `c`. The model is two lists, the lines
 // written and the lines still to be read, read in contracts as `console.written(c)` and
-// `console.pending(c)`; code cannot read them.
+// `console.pending(c)`; code cannot read them. What goes to the error output (`say_error`) is not in the model.
 import option
 
 struct Console {
@@ -27,6 +27,16 @@ fn say(c: Console, line: string) -> Console
   ensures pending(result) == pending(c)
 {
   Console(c.lines + [line], c.waiting)
+}
+
+// The console, with one more line written to the error output. The model does not hold that output:
+// the proofs know nothing of what goes there (messages for the one who runs the program), and the lines
+// written and to be read stay as they were.
+fn say_error(c: Console, line: string) -> Console
+  ensures written(result) == written(c)
+  ensures pending(result) == pending(c)
+{
+  c
 }
 
 // The next line, and the console that follows; None when there is nothing left to read.

@@ -14,7 +14,9 @@ let private usage =
     + "  seal    record the contracts of FILE in contracts.lock (a person runs it): check, build, run and mcp then refuse\n"
     + "          a program whose sealed contract changed (--fn NAME to seal those only, --remove NAME, --lock FILE,\n"
     + "          --accept to seal only the proposals that check proves: stronger contracts written in place of sealed ones)\n"
-    + "  run     check FILE, then run its main(c: console.Console) and print what it writes (--function NAME for another)\n"
+    + "  run     check FILE, then run its main(c: console.Console) and print what it writes (--function NAME for another);\n"
+    + "          quod run FILE -- ARGS gives ARGS to a main that takes args: seq<string> first, and an int that main\n"
+    + "          returns last is the exit code\n"
     + "  mcp     serve check, build, run and the language reference to an AI agent (MCP, stdio)\n"
     + "  contract FILE CASES --function NAME   evaluate a contract on the arguments and results of a JSON file\n"
     + "  reference [SECTION]   print the language reference (all there is to know to write Quod),\n"
@@ -86,7 +88,9 @@ type private Options =
       /// quod seal --remove NAME (repeated): the functions to take out of the lock
       SealRemove: string list
       /// quod seal --accept: seal the proposals that the check proves, and nothing else
-      SealAccept: bool }
+      SealAccept: bool
+      /// quod run FILE -- ARGS: what follows `--`, given to a main that takes `args: seq<string>`
+      ProgramArgs: string list }
 
 let private parseOptions (args: string list) : Options * string list =
     let rec go (o: Options) (rest: string list) (positional: string list) =
@@ -118,9 +122,11 @@ let private parseOptions (args: string list) : Options * string list =
         | "--files" :: d :: tl -> go { o with FilesDir = Some d } tl positional
         | "--format" :: "msbuild" :: tl -> go { o with BuildFormat = true } tl positional
         | "--runtime-checks" :: tl -> go { o with RuntimeChecks = true } tl positional
+        // the rest is the program's (quod run FILE -- ARGS)
+        | "--" :: tl -> { o with ProgramArgs = tl }, positional
         | x :: tl -> go o tl (positional @ [ x ])
         | [] -> o, positional
-    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None; BigIntegers = false; SkipProofs = false; AllowHosts = []; HostHeaders = []; SealFns = []; SealRemove = []; SealAccept = false } args []
+    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None; BigIntegers = false; SkipProofs = false; AllowHosts = []; HostHeaders = []; SealFns = []; SealRemove = []; SealAccept = false; ProgramArgs = [] } args []
 
 let private report (o: Options) (ds: Diagnostic list) =
     let ds = shown ds
@@ -342,6 +348,18 @@ let private runCommand (file: string) (o0: Options) =
             let errors = Pipeline.errorsOf result
             let name = defaultArg o.Function "main"
             let capabilityName (t: Typed.Ty) = match t with Typed.TyData d when Capabilities.capabilityTypes.Contains d.DataName -> Some d.DataName | _ -> None
+            // main takes the arguments first (`args: seq<string>`), if it wants them, then capabilities; it returns
+            // capabilities, then the exit code (an int), if it gives one
+            let isArgs (p: Typed.TParam) = p.Ty = Typed.TySeq(Typed.TySeq Typed.TyChar)
+            let isCode (t: Typed.Ty) = match t with Typed.TyInt | Typed.TyNat | Typed.TyI32 | Typed.TyI64 -> true | _ -> false
+            let runnable (f: Typed.TFn) =
+                let caps = match f.Params with p :: rest when isArgs p -> rest | ps -> ps
+                let outs = match f.Ret with Typed.TyTuple ts -> ts | t -> [ t ]
+                let outCaps = match List.rev outs with last :: before when isCode last -> List.rev before | _ -> outs
+                (not f.Params.IsEmpty || isCode f.Ret)
+                && caps |> List.forall (fun p -> (capabilityName p.Ty).IsSome)
+                && outCaps |> List.forall (fun t -> (capabilityName t).IsSome)
+                && (not outCaps.IsEmpty || outs.Length = 1)
             if not errors.IsEmpty then
                 Console.Error.WriteLine("rejected: " + Pipeline.summary result + "; the program is not run")
                 if result.NotAttempted > 0 then
@@ -355,7 +373,7 @@ let private runCommand (file: string) (o0: Options) =
                 | None ->
                     Console.Error.WriteLine("error: " + file + " has no function '" + name + "' to run (quod run FILE [--function NAME] [--files DIR])")
                     2
-                | Some f when not f.Params.IsEmpty && f.Params |> List.forall (fun p -> (capabilityName p.Ty).IsSome) && Capabilities.isCapability f.Ret ->
+                | Some f when runnable f ->
                     let wantsFiles = f.Params |> List.exists (fun p -> capabilityName p.Ty = Some Capabilities.filesType)
                     let disk =
                         match o.FilesDir with
@@ -385,6 +403,8 @@ let private runCommand (file: string) (o0: Options) =
                             // a Net: nothing sent yet, nothing to replay (the real requests go to the hosts that were allowed)
                             | Some n when n = Capabilities.netType -> Eval.VData(n, [ Eval.VSeq []; Eval.VSeq [] ])
                             | Some n -> Eval.VData(n, [ Eval.VSeq []; Eval.VSeq(input |> List.map valueOfString) ])
+                            // the arguments after `--`
+                            | None when isArgs p -> Eval.VSeq(o.ProgramArgs |> List.map valueOfString)
                             | None -> Eval.VBool false
                         let fns = typed.Fns |> List.map (fun g -> g.Name, g) |> Map.ofList
                         // a program runs its statement functions, as long as it needs (Ctrl+C stops it)
@@ -392,6 +412,7 @@ let private runCommand (file: string) (o0: Options) =
                         Eval.hostHeaders <- o.HostHeaders
                         // the console lines are written as they are said: a run that stops, or that waits for the network, has shown them
                         Eval.onSay <- (fun line -> Console.WriteLine line; Console.Out.Flush())
+                        Eval.onSayError <- (fun line -> Console.Error.WriteLine line; Console.Error.Flush())
                         let ev = Eval.Evaluator(fns, false, true)
                         ev.StepLimit <- Int32.MaxValue
                         try
@@ -419,6 +440,8 @@ let private runCommand (file: string) (o0: Options) =
                                                 File.WriteAllText(full, v, utf8)
                                         for (k, _) in initial do
                                             if not (after.ContainsKey k) then File.Delete(Path.Combine(root, k))
+                                // the exit code main gives, unless writing the files failed
+                                | Eval.VInt n when code = 0 -> code <- int (System.Numerics.BigInteger.Max(System.Numerics.BigInteger(Int32.MinValue), System.Numerics.BigInteger.Min(System.Numerics.BigInteger(Int32.MaxValue), n)))
                                 | _ -> ()
                             // what was said has been printed as it was said (Eval.onSay)
                             code
@@ -430,7 +453,7 @@ let private runCommand (file: string) (o0: Options) =
                             Console.Error.WriteLine("error: cannot run '" + name + "': " + why)
                             1
                 | Some _ ->
-                    Console.Error.WriteLine("error: '" + name + "' must take capabilities and return them: fn " + name + "(c: console.Console, f: files.Files) -> (console.Console, files.Files)")
+                    Console.Error.WriteLine("error: '" + name + "' must take capabilities and return them: fn " + name + "(c: console.Console, f: files.Files) -> (console.Console, files.Files); it may take the arguments first, args: seq<string> (quod run FILE -- ARGS), and return an exit code last, -> (console.Console, int)")
                     2)
 
 [<EntryPoint>]

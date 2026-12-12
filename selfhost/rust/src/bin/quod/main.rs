@@ -31,7 +31,9 @@ const USAGE: &str = r#"usage: quod <command> FILE [options]
   seal    record the contracts of FILE in contracts.lock (a person runs it): check, build, run and mcp then refuse
           a program whose sealed contract changed (--fn NAME to seal those only, --remove NAME, --lock FILE,
           --accept to seal only the proposals that check proves: stronger contracts written in place of sealed ones)
-  run     check FILE, then run its main(c: console.Console) and print what it writes (--function NAME for another)
+  run     check FILE, then run its main(c: console.Console) and print what it writes (--function NAME for another);
+          quod run FILE -- ARGS gives ARGS to a main that takes args: seq<string> first, and an int that main
+          returns last is the exit code
   mcp     serve check, build, run and the language reference to an AI agent (MCP, stdio)
   contract FILE CASES --function NAME   evaluate a contract on the arguments and results of a JSON file
   reference [SECTION]   print the language reference (all there is to know to write Quod),
@@ -178,6 +180,8 @@ struct Opts {
     csharp_version: Option<String>, big: bool, skip_proofs: bool, lock: Option<String>, seal_fns: Vec<String>,
     seal_accept: bool, seal_remove: Vec<String>, headers: Vec<(String, String)>, allow_hosts: Vec<String>,
     files_dir: Option<String>, msbuild: bool, runtime_checks: bool,
+    /// quod run FILE -- ARGS: what follows `--`, given to a main that takes `args: seq<string>`
+    program_args: Vec<String>,
 }
 
 fn parse_options(args: &[String]) -> (Opts, Vec<String>) {
@@ -213,6 +217,8 @@ fn parse_options(args: &[String]) -> (Opts, Vec<String>) {
                 }
                 k += 2;
             }
+            // the rest is the program's (quod run FILE -- ARGS)
+            "--" => { o.program_args = args[k + 1..].to_vec(); break; }
             _ => { positional.push(args[k].clone()); k += 1; }
         }
     }

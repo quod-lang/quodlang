@@ -154,6 +154,40 @@ let ``what read_line returns is read once, and the console it returns is used on
     rejected "has already been used" "import console\nimport option\n\nfn f(c: console.Console) -> console.Console {\n  let r = console.read_line(c);\n  let a = console.say(r.0, \"x\");\n  console.say(r.0, \"y\")\n}\n"
     rejected "has already been used" "import console\nimport option\n\nfn f(c: console.Console) -> console.Console {\n  let r = console.read_line(c);\n  console.say(c, \"x\")\n}\n"
 
+// --- the error output ------------------------------------------------------------------------------
+
+let private usage =
+    "import console\n\nfn main(c: console.Console) -> console.Console\n"
+    + "  ensures console.written(result) == console.written(c) + [\"done\"]\n"
+    + "  ensures console.pending(result) == console.pending(c)\n"
+    + "{\n  let d = console.say_error(c, \"usage: main\");\n  console.say(d, \"done\")\n}\n"
+
+[<Fact>]
+let ``what goes to the error output is not in the model, and the generated Python writes it there`` () =
+    verified usage
+    // the model holds the lines written: one that would see the error line is refused
+    withMain (usage.Replace("[\"done\"]", "[\"usage: main\", \"done\"]")) (fun _ outcome ->
+        match outcome with
+        | Checked(_, r) -> Assert.True(errorsOf r |> List.exists (fun d -> d.Kind = "proof"))
+        | other -> failwithf "%A" other)
+    withMain usage (fun dir outcome ->
+        match outcome with
+        | Checked(typed, r) ->
+            match generate (Python false) (Path.Combine(dir, "main.quod")) typed r false with
+            | Result.Error why -> failwith why
+            | Ok g ->
+                File.WriteAllText(Path.Combine(dir, "main.py"), g.Code)
+                for m, text in g.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
+                let psi = Diagnostics.ProcessStartInfo("python", "-c \"import io, main, console; o = io.StringIO(); e = io.StringIO(); main.main(console.Console(o, io.StringIO(), e)); print(repr(o.getvalue()), repr(e.getvalue()))\"")
+                psi.WorkingDirectory <- dir
+                psi.RedirectStandardOutput <- true
+                psi.UseShellExecute <- false
+                use p = Diagnostics.Process.Start psi
+                let out = p.StandardOutput.ReadToEnd()
+                p.WaitForExit()
+                Assert.Equal("'done\\n' 'usage: main\\n'", out.Trim())
+        | other -> failwithf "%A" other)
+
 [<Fact>]
 let ``code cannot read what is left to read`` () =
     rejected "code cannot read" "import console\n\nfn f(c: console.Console) -> seq<string> {\n  console.pending(c)\n}\n"

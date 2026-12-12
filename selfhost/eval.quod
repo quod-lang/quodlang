@@ -420,12 +420,14 @@ struct Ev {
 // answers the clock, the random numbers and the network: the answers it gave so far, in order,
 // are replayed; the first call it has not answered yet stops the run (`pending`: the function and
 // its arguments), and the host runs it again once it has. What console.say writes is told to the
-// host as it is said (`said`), so that the host shows it at once.
+// host as it is said (`said`), so that the host shows it at once; what console.say_error writes too
+// (`said_errors`), for the error output.
 struct Io {
   answers: seq<Value>,
   asked: nat,
   said: seq<Value>,
   pending: seq<Value>,
+  said_errors: seq<Value>,
 }
 
 // An evaluation that is not a program that runs.
@@ -435,7 +437,7 @@ fn fresh() -> Ev {
 
 // The start of a program that runs, with the answers the host gave so far.
 fn running_with(answers: seq<Value>) -> Ev {
-  Ev(0, set_of([]), option.Some(Io(answers, 0, [], [])))
+  Ev(0, set_of([]), option.Some(Io(answers, 0, [], [], [])))
 }
 
 fn running(ev: Ev) -> bool {
@@ -653,7 +655,10 @@ fn run_call(cx: Cx, fuel: nat, name: string, vs: seq<Value>, ev: Ev) -> R
   }
   else {
     match run(cx, fuel - 1, ran_by(cx, cx.fns[name]), vs, ev) {
-      Ok(v, ev1) => if name == "console.say" && len(vs) == 2 { Ok(v, told(ev1, vs[1])) } else { Ok(v, ev1) },
+      Ok(v, ev1) =>
+        if name == "console.say" && len(vs) == 2 { Ok(v, told(ev1, vs[1])) }
+        else if name == "console.say_error" && len(vs) == 2 { Ok(v, told_error(ev1, vs[1])) }
+        else { Ok(v, ev1) },
       Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
       Cannot(w_, e_) => Cannot(w_, e_),
       Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
@@ -673,6 +678,14 @@ fn ran_by(cx: Cx, f: typed.TFn) -> typed.TFn {
 fn told(ev: Ev, line: Value) -> Ev {
   match ev.io {
     Some(io) => ev with { io: option.Some(io with { said: io.said + [line] }) },
+    None => ev,
+  }
+}
+
+// A line said on the error output, told to the host.
+fn told_error(ev: Ev, line: Value) -> Ev {
+  match ev.io {
+    Some(io) => ev with { io: option.Some(io with { said_errors: io.said_errors + [line] }) },
     None => ev,
   }
 }

@@ -1003,24 +1003,30 @@ let private capabilityBodies : Map<string, string * Map<string, string>> =
 use std::io::{BufRead, Write};
 use std::rc::Rc;
 
-/// Where a program writes and reads. `Console::new()` is the standard output and input; `Console::with(out, input)`
-/// any (a test gives its own). say and read_line hand back the same Console: the proofs call it the next one,
-/// because a Console is used once.
+/// Where a program writes and reads. `Console::new()` is the standard output, input and error output;
+/// `Console::with(out, input)` and `Console::with_error(out, input, err)` any (a test gives its own). say, say_error
+/// and read_line hand back the same Console: the proofs call it the next one, because a Console is used once.
 #[derive(Clone)]
 pub struct Console {
     out: Rc<RefCell<dyn Write>>,
     input: Rc<RefCell<dyn BufRead>>,
+    err: Rc<RefCell<dyn Write>>,
 }
 
 impl Console {
     pub fn new() -> Console { Console::with(Rc::new(RefCell::new(std::io::stdout())), Rc::new(RefCell::new(std::io::BufReader::new(std::io::stdin())))) }
-    pub fn with(out: Rc<RefCell<dyn Write>>, input: Rc<RefCell<dyn BufRead>>) -> Console { Console { out, input } }
+    pub fn with(out: Rc<RefCell<dyn Write>>, input: Rc<RefCell<dyn BufRead>>) -> Console { Console::with_error(out, input, Rc::new(RefCell::new(std::io::stderr()))) }
+    pub fn with_error(out: Rc<RefCell<dyn Write>>, input: Rc<RefCell<dyn BufRead>>, err: Rc<RefCell<dyn Write>>) -> Console { Console { out, input, err } }
 }
 """,
          Map.ofList [
              "say", """    let text: String = line.iter().collect();
     writeln!(c.out.borrow_mut(), "{}", text).expect("the console cannot be written");
     c.out.borrow_mut().flush().expect("the console cannot be written");
+    c.clone()"""
+             "say_error", """    let text: String = line.iter().collect();
+    writeln!(c.err.borrow_mut(), "{}", text).expect("the error output cannot be written");
+    c.err.borrow_mut().flush().expect("the error output cannot be written");
     c.clone()"""
              "read_line", """    let mut text = String::new();
     let n = c.input.borrow_mut().read_line(&mut text).expect("the console cannot be read");
