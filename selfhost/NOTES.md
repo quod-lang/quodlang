@@ -846,6 +846,6 @@ stage 1 writes its own Rust. The same Rust: stage 1 is shipped. Another Rust (th
 changed since the latest release): stage 2 is built from it and must write the same Rust again, or
 the workflow fails. When stage 0 cannot read the sources (a construction newer than the latest
 release), the F# compiler writes the first Rust, with a warning. The F# compiler is still tested,
-and the workflow says whether it writes the same Rust as the compiler in Quod. First run, on the
-three systems with quod 1.2.0 as stage 0: fixpoint at stage 1, and the F# compiler writes the same
-Rust (19 files).
+and the workflow says whether it writes the same Rust as the compiler in Quod. First run on the three
+systems, with quod 1.2.0 as stage 0: no warning (stage 0 read the sources, and the F# compiler
+writes the same Rust); on Windows, run by hand: fixpoint at stage 1, the same 19 files as the F#.
