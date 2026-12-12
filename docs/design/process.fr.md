@@ -2,6 +2,10 @@
 
 État : proposition relue et acceptée (2026-12-12). **Étape 1 faite** (2026-12-12) : `args: seq<string>` en premier paramètre de `main` (`quod run fichier.quod -- a b`), un `int` rendu en dernier comme code de sortie, et `console.say_error`, dans le compilateur F#, le compilateur en Quod (évaluateur, runtimes Python, C# et Rust) et le `quod` natif, identiques sur six exécutions et cinq cibles de `quod build`. Écart avec la proposition : la sortie d'erreur **n'est pas dans le modèle** (pas de `console.errors(c)`). Un champ de plus dans `Console` obligerait tout contrat existant qui utilise la console à dire aussi ce qu'il fait de ces lignes, sous peine d'être déclaré incomplet : ce serait casser les programmes publiés. Les messages d'erreur sont pour celui qui exécute le programme ; un contrat n'en dit rien.
 
+**Étape 4 commencée** (2026-12-12) : le JSON en Quod (`selfhost/json.quod`, prouvé), identique à `json.rs` sur
+43 030 textes (valeurs, messages d'erreur, sorties compacte et indentée) ; seuls les quatre espaces de JSON sont
+admis, comme dans le F#.
+
 **Étape 3 faite** (2026-12-12) : `start`, `write`, `read_line`, `stop` dans `stdlib/process.quod`, les
 runtimes Python, C#, Rust, `quod run` et le rejeu MCP (`{"replies": [...], "answers": [...]}`), F# et natif
 identiques ; en WebAssembly, le runtime Rust demande ses programmes à la page (`quod_process`), et `playground/web/process.js` sert `z3` avec z3.wasm (essayé dans le navigateur : une session, deux questions, `sat` puis `unsat`). À savoir pour l'étape 4 : une chaîne d'appels prouvée
