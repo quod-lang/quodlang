@@ -31,7 +31,7 @@ let processType = "process.Process"
 let capabilityTypes = set [ capabilityType; filesType; clockType; randType; netType; processType ]
 
 /// The functions that read the model: contracts only.
-let private modelFunctions = set [ "console.written"; "console.pending"; "files.contents"; "clock.last"; "net.sent"; "process.ran" ]
+let private modelFunctions = set [ "console.written"; "console.pending"; "files.contents"; "clock.last"; "net.sent"; "process.ran"; "process.started"; "process.sent" ]
 
 let private isCapabilityData (t: Ty) = match t with TyData d -> capabilityTypes.Contains d.DataName | _ -> false
 
@@ -945,7 +945,11 @@ let pythonProcessRuntime =
     """# Written by quod, with the program: the process capability (stdlib/process.quod). Not generated from Quod.
 from __future__ import annotations
 
+import queue as _quod_queue
 import subprocess as _quod_subprocess
+import threading as _quod_threading
+
+import option as _quod_option
 
 
 def _quod_start(path, args, text):
@@ -957,15 +961,66 @@ def _quod_start(path, args, text):
     return (done.returncode, done.stdout.decode("utf-8", errors="replace"), done.stderr.decode("utf-8", errors="replace"))
 
 
+class _QuodSession:
+    # A program in a dialogue: a thread reads its output, line by line, into a queue, so that read_line can wait for
+    # a line no longer than it is told to.
+
+    def __init__(self, path, args):
+        self._proc = _quod_subprocess.Popen([path] + list(args), stdin=_quod_subprocess.PIPE,
+                                            stdout=_quod_subprocess.PIPE, stderr=_quod_subprocess.DEVNULL)
+        self._lines = _quod_queue.Queue()
+        self._ended = False
+        _quod_threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for raw in self._proc.stdout:
+            self._lines.put(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+        self._lines.put(None)
+
+    def write(self, text):
+        try:
+            self._proc.stdin.write(text.encode("utf-8"))
+            self._proc.stdin.flush()
+        except Exception:
+            pass
+
+    def read_line(self, ms):
+        if self._ended:
+            return None
+        try:
+            line = self._lines.get(timeout=ms / 1000.0)
+        except _quod_queue.Empty:
+            return None
+        if line is None:
+            self._ended = True
+        return line
+
+    def stop(self):
+        try:
+            self._proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            return self._proc.wait(timeout=2)
+        except _quod_subprocess.TimeoutExpired:
+            self._proc.kill()
+            self._proc.wait()
+            return -1
+
+
 class Process:
     # What a program runs other programs through. Process(programs) runs those of the dict, by name (name -> path of
     # the executable): a name that is not there does not run (exit code -1); Process(programs, run=f) runs them
-    # through f(path, args, input), which returns (code, output, error output): a test gives its own. run returns
-    # the same Process: the proofs call it the next one, because a Process is used once.
+    # through f(path, args, input), which returns (code, output, error output), and Process(programs, start=g)
+    # starts the sessions through g(path, args), which returns an object with write(text), read_line(ms) (a str, or
+    # None) and stop() (the exit code): a test gives its own. The functions return the same Process: the proofs call
+    # it the next one, because a Process is used once.
 
-    def __init__(self, programs, run=None):
+    def __init__(self, programs, run=None, start=None):
         self._programs = dict(programs)
         self._start = _quod_start if run is None else run
+        self._open = _QuodSession if start is None else start
+        self._sessions = {}
 
 
 def run(p: Process, name: str, args, input: str):
@@ -980,7 +1035,54 @@ def run(p: Process, name: str, args, input: str):
     return (p, code, out, err)
 
 
-__all__ = ["Process", "run"]
+def start(p: Process, name: str, args):
+    if not isinstance(p, Process):
+        raise TypeError("a Process is expected")
+    if not isinstance(name, str):
+        raise TypeError("a str is expected")
+    path = p._programs.get(name)
+    if path is None:
+        return (p, -1)
+    try:
+        session = p._open(path, list(args))
+    except Exception:
+        return (p, -1)
+    id = len(p._sessions) + 1
+    p._sessions[id] = session
+    return (p, id)
+
+
+def write(p: Process, id: int, text: str):
+    if not isinstance(p, Process):
+        raise TypeError("a Process is expected")
+    if not isinstance(text, str):
+        raise TypeError("a str is expected")
+    session = p._sessions.get(id)
+    if session is not None:
+        session.write(text)
+    return p
+
+
+def read_line(p: Process, id: int, ms: int):
+    if not isinstance(p, Process):
+        raise TypeError("a Process is expected")
+    session = p._sessions.get(id)
+    line = None if session is None else session.read_line(ms)
+    if line is None:
+        return (p, _quod_option.Option__string_None())
+    return (p, _quod_option.Option__string_Some(line))
+
+
+def stop(p: Process, id: int):
+    if not isinstance(p, Process):
+        raise TypeError("a Process is expected")
+    session = p._sessions.pop(id, None)
+    if session is None:
+        return (p, -1)
+    return (p, session.stop())
+
+
+__all__ = ["Process", "run", "start", "write", "read_line", "stop"]
 """
 
 /// ProcessModule.cs, in the namespace of the program: `new ProcessModule.Process(programs)` runs the programs of the
@@ -989,6 +1091,7 @@ let private csharpProcessRuntimeTemplate =
     """// Written by quod, with the program: the process capability (stdlib/process.quod). Not generated from Quod.
 #pragma warning disable
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -1002,14 +1105,82 @@ namespace NAMESPACE
         {
             internal readonly Dictionary<string, string> _programs;
             internal readonly Func<string, IReadOnlyList<string>, string, (long, string, string)> _run;
+            internal readonly Func<string, IReadOnlyList<string>, ISession> _open;
+            internal readonly Dictionary<long, ISession> _sessions = new Dictionary<long, ISession>();
+            internal long _count;
             public Process(IReadOnlyDictionary<string, string> programs) : this(programs, null) { }
             public Process(IReadOnlyDictionary<string, string> programs, Func<string, IReadOnlyList<string>, string, (long, string, string)> run)
             {
                 if (programs == null) throw new ArgumentNullException("programs");
                 _programs = programs.ToDictionary(kv => kv.Key, kv => kv.Value);
                 _run = run ?? Start;
+                _open = Open;
+            }
+            /// <summary>As Process(programs, run), the sessions started through a function (a test gives its own): it returns the session, or throws if the program does not start.</summary>
+            public Process(IReadOnlyDictionary<string, string> programs, Func<string, IReadOnlyList<string>, string, (long, string, string)> run, Func<string, IReadOnlyList<string>, ISession> start)
+                : this(programs, run)
+            {
+                _open = start ?? Open;
             }
         }
+        /// <summary>A program in a dialogue: Write gives it text, ReadLine the next line of its output (null at its end or past the wait), Stop ends it and returns its exit code.</summary>
+        public interface ISession
+        {
+            void Write(string text);
+            string ReadLine(long ms);
+            long Stop();
+        }
+        // a thread reads the output, line by line, into a queue, so that ReadLine waits no longer than it is told to
+        private sealed class Session : ISession
+        {
+            private readonly System.Diagnostics.Process _p;
+            private readonly BlockingCollection<string> _lines = new BlockingCollection<string>();
+            private bool _ended;
+            private static readonly string End = new string('\0', 1);
+            internal Session(string path, IReadOnlyList<string> args)
+            {
+                var utf8 = new UTF8Encoding(false);
+                var info = new System.Diagnostics.ProcessStartInfo(path, string.Join(" ", args.Select(Quote)))
+                {
+                    UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                    StandardOutputEncoding = utf8, StandardErrorEncoding = utf8
+                };
+                _p = System.Diagnostics.Process.Start(info);
+                _p.ErrorDataReceived += (s, e) => { };
+                _p.BeginErrorReadLine();
+                var thread = new System.Threading.Thread(() =>
+                {
+                    try { string line; while ((line = _p.StandardOutput.ReadLine()) != null) _lines.Add(line); }
+                    catch (Exception) { }
+                    _lines.Add(End);
+                });
+                thread.IsBackground = true;
+                thread.Start();
+            }
+            public void Write(string text)
+            {
+                try { var bytes = new UTF8Encoding(false).GetBytes(text); _p.StandardInput.BaseStream.Write(bytes, 0, bytes.Length); _p.StandardInput.BaseStream.Flush(); }
+                catch (Exception) { }
+            }
+            public string ReadLine(long ms)
+            {
+                if (_ended) return null;
+                string line;
+                if (!_lines.TryTake(out line, (int)Math.Min(ms, int.MaxValue))) return null;
+                if (ReferenceEquals(line, End)) { _ended = true; return null; }
+                return line;
+            }
+            public long Stop()
+            {
+                try { _p.StandardInput.Close(); } catch (Exception) { }
+                if (_p.WaitForExit(2000)) return _p.ExitCode;
+                try { _p.Kill(); } catch (Exception) { }
+                _p.WaitForExit();
+                return -1;
+            }
+        }
+        private static ISession Open(string path, IReadOnlyList<string> args) { return new Session(path, args); }
         // an argument as the program reads it back from its command line (the rules of the C runtime, which .NET follows on every system)
         private static string Quote(string a)
         {
@@ -1070,6 +1241,49 @@ namespace NAMESPACE
             var r = p._run(path, args, input);
             return (p, r.Item1, r.Item2 ?? "", r.Item3 ?? "");
         }
+        /// <summary>Starts the program allowed under the name with the arguments, for a dialogue: the Process that follows and the number of the session (1 or more), or -1 if the name is not allowed or the program does not start.</summary>
+        public static (Process, long) Start(Process p, string name, IReadOnlyList<string> args)
+        {
+            if (p == null) throw new ArgumentNullException("p");
+            if (name == null) throw new ArgumentNullException("name");
+            if (args == null) throw new ArgumentNullException("args");
+            string path;
+            if (!p._programs.TryGetValue(name, out path)) return (p, -1);
+            ISession session;
+            try { session = p._open(path, args); }
+            catch (Exception) { return (p, -1); }
+            if (session == null) return (p, -1);
+            p._count++;
+            p._sessions[p._count] = session;
+            return (p, p._count);
+        }
+        /// <summary>Writes the text to the input of the session, as it is; nothing happens for a session that has ended or that is not one.</summary>
+        public static Process Write(Process p, long id, string text)
+        {
+            if (p == null) throw new ArgumentNullException("p");
+            if (text == null) throw new ArgumentNullException("text");
+            ISession session;
+            if (p._sessions.TryGetValue(id, out session)) session.Write(text);
+            return p;
+        }
+        /// <summary>The next line that the session writes, without its end of line: None at its end, for a session that is not one, or when no line came within ms milliseconds.</summary>
+        public static (Process, Option.Option_string) ReadLine(Process p, long id, long ms)
+        {
+            if (p == null) throw new ArgumentNullException("p");
+            ISession session;
+            string line = p._sessions.TryGetValue(id, out session) ? session.ReadLine(ms) : null;
+            if (line == null) return (p, new Option.Option_string.None());
+            return (p, new Option.Option_string.Some(line));
+        }
+        /// <summary>Ends the session: its input is closed and the program is given 2 seconds to end before it is stopped; the exit code (-1 if it was stopped, or for a session that is not one).</summary>
+        public static (Process, long) Stop(Process p, long id)
+        {
+            if (p == null) throw new ArgumentNullException("p");
+            ISession session;
+            if (!p._sessions.TryGetValue(id, out session)) return (p, -1);
+            p._sessions.Remove(id);
+            return (p, session.Stop());
+        }
         private static string _text(IReadOnlyList<int> xs)
         {
             if (xs == null) throw new ArgumentNullException("xs");
@@ -1093,6 +1307,19 @@ namespace NAMESPACE
             if (args == null) throw new ArgumentNullException("args");
             var r = Run(p, _text(name), args.Select(_text).ToList(), _text(input));
             return (r.Item1, r.Item2, _points(r.Item3), _points(r.Item4));
+        }
+        internal static (Process, long) _quod_pub_start(Process p, IReadOnlyList<int> name, IReadOnlyList<IReadOnlyList<int>> args)
+        {
+            if (args == null) throw new ArgumentNullException("args");
+            return Start(p, _text(name), args.Select(_text).ToList());
+        }
+        internal static Process _quod_pub_write(Process p, long id, IReadOnlyList<int> text)
+        {
+            return Write(p, id, _text(text));
+        }
+        internal static (Process, Option.Option_string) _quod_pub_read_line(Process p, long id, long ms)
+        {
+            return ReadLine(p, id, ms);
         }
     }
 }

@@ -331,14 +331,29 @@ let ``quod_run replays a clock and a source of random numbers from the numbers i
 let ``quod_run replays the replies it is given to a process and reports the runs`` () =
     let program =
         "import process\n\nfn ask(p: process.Process) -> (process.Process, int, string, string)\n  ensures process.ran(result.0) == process.ran(p) + [(\"z3\", [\"-in\"], \"(check-sat)\")]\n  loose (a, b) => true\n{\n  process.run(p, \"z3\", [\"-in\"], \"(check-sat)\")\n}\n"
-    let ok, _ = call "quod_run" (withArgs program "\"function\": \"ask\", \"args\": [[[0, \"sat\", \"\"]]]")
+    let ok, _ = call "quod_run" (withArgs program "\"function\": \"ask\", \"args\": [{\"replies\": [[0, \"sat\", \"\"]]}]")
     Assert.Equal("ok", ok.GetProperty("status").GetString())
-    Assert.Equal("[[[\"z3\",[\"-in\"],\"(check-sat)\"]],0,\"sat\",\"\"]", ok.GetProperty("result").GetRawText().Replace(" ", ""))
-    let none, _ = call "quod_run" (withArgs program "\"function\": \"ask\", \"args\": [[]]")
+    Assert.Equal("[{\"runs\":[[\"z3\",[\"-in\"],\"(check-sat)\"]],\"started\":[],\"sent\":[]},0,\"sat\",\"\"]", ok.GetProperty("result").GetRawText().Replace(" ", ""))
+    let none, _ = call "quod_run" (withArgs program "\"function\": \"ask\", \"args\": [{}]")
     // nothing to replay: the run fails, with a reason, and the exit code is -1
     let r = none.GetProperty("result")
     Assert.Equal(-1, r[1].GetInt32())
     Assert.Equal("no reply to replay", r[3].GetString())
+
+/// After 1.2.0 (step 3): quod_run replays a session from the answers it is given, and reports what was started and sent.
+[<Fact>]
+let ``quod_run replays a session from the answers it is given`` () =
+    let program =
+        "import process\nimport option\n\nfn ask(p: process.Process) -> (process.Process, string, int)\n"
+        + "  ensures len(process.sent(result.0)) == len(process.sent(p)) + 1\n  loose (a, b) => true\n{\n"
+        + "  let s = process.start(p, \"z3\", [\"-in\"]);\n  let w = process.write(s.0, s.1, \"(check-sat)\\n\");\n"
+        + "  let r = process.read_line(w, s.1, 1000);\n  let e = process.stop(r.0, s.1);\n  (e.0, option.value_or(r.1, \"none\"), e.1)\n}\n"
+    let ok, _ = call "quod_run" (withArgs program "\"function\": \"ask\", \"args\": [{\"answers\": [[1, \"\"], [1, \"sat\"], [0, \"\"]]}]")
+    Assert.Equal("ok", ok.GetProperty("status").GetString())
+    Assert.Equal("[{\"runs\":[],\"started\":[[\"z3\",[\"-in\"]]],\"sent\":[[1,\"(check-sat)\\n\"]]},\"sat\",0]", ok.GetProperty("result").GetRawText().Replace(" ", ""))
+    // nothing to replay: the session does not start, nothing is read, the code is -1
+    let none, _ = call "quod_run" (withArgs program "\"function\": \"ask\", \"args\": [{}]")
+    Assert.Equal("[{\"runs\":[],\"started\":[[\"z3\",[\"-in\"]]],\"sent\":[[-1,\"(check-sat)\\n\"]]},\"none\",-1]", none.GetProperty("result").GetRawText().Replace(" ", ""))
 
 /// 0.10: quod_run never sends a request: a Net is given the replies it will get, and gives back the requests it was asked to send.
 [<Fact>]

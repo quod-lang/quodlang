@@ -991,6 +991,7 @@ fn has_text(s: string, p: string) -> bool {
 fn reads_model(text: string) -> bool {
   has_text(text, "console.written(") || has_text(text, "console.pending(") || has_text(text, "files.contents(")
   || has_text(text, "clock.last(") || has_text(text, "net.sent(") || has_text(text, "process.ran(")
+  || has_text(text, "process.started(") || has_text(text, "process.sent(")
 }
 
 // A contract checked at run time: a panic that names the function, the property and the values.

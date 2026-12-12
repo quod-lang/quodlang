@@ -3101,7 +3101,7 @@ fn capability_fields(name: string) -> seq<string> {
   else if name == "clock.Clock" { ["last"] }
   else if name == "rand.Rand" { ["state"] }
   else if name == "net.Net" { ["sent", "replies"] }
-  else if name == "process.Process" { ["runs", "replies"] }
+  else if name == "process.Process" { ["runs", "sessions", "writes", "replies", "answers"] }
   else { [] }
 }
 

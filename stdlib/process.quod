@@ -1,15 +1,24 @@
+import option
+
 // Other programs, as a capability: a function runs a program only through a Process it receives. A Process is used
 // once, like a Console, and it is made by whoever runs the program with the programs it may run, by name: the host
 // knows which executable a name stands for, and a name it was not given does not run. This is the most powerful of
 // the capabilities: a program allowed here can do all that it does (z3 reads a file if it is asked to), so the host
 // gives only the programs it trusts with what the Quod program may ask of them. Only text goes in and out.
-// The model is the list of the runs, `process.ran(p)` in contracts, each as (name, arguments, input). Of what a
-// program answers the proofs know nothing: its exit code (-1 when the name is not allowed or the program does not
-// start: the error output says why), its output and its error output are the program's, so a function that returns
-// them declares its freedom with `loose`.
+// A program is run whole (`run`: its input given, its end waited for), or in a session, for a dialogue (`start`,
+// then `write` and `read_line` as often as needed, then `stop`): a solver keeps what it was told from one question
+// to the next.
+// The model, in contracts: `process.ran(p)`, the runs, each as (name, arguments, input); `process.started(p)`, the
+// sessions started, each as (name, arguments); `process.sent(p)`, what was written to them, each as (session, text).
+// Of what a program answers the proofs know nothing: its exit code (-1 when the name is not allowed or the program
+// does not start: the error output says why), its output, its error output, the number of a session and the lines
+// it writes are the program's, so a function that returns them declares its freedom with `loose`.
 struct Process {
   runs: seq<(string, seq<string>, string)>,
+  sessions: seq<(string, seq<string>)>,
+  writes: seq<(int, string)>,
   replies: seq<(int, string, string)>,
+  answers: seq<(int, string)>,
 }
 
 // The runs so far (in contracts only), each as (name, arguments, input).
@@ -18,16 +27,98 @@ fn ran(p: Process) -> seq<(string, seq<string>, string)>
   p.runs
 }
 
+// The sessions started so far (in contracts only), each as (name, arguments), whether it started or not.
+fn started(p: Process) -> seq<(string, seq<string>)>
+{
+  p.sessions
+}
+
+// What was written to the sessions so far (in contracts only), each as (session, text).
+fn sent(p: Process) -> seq<(int, string)>
+{
+  p.writes
+}
+
 // Runs the program allowed under `name` with the arguments, gives it `input` and waits for its end: the Process
 // that follows, the exit code (-1 if the name is not allowed or the program does not start), the output and the
 // error output. In a replay (quod_run), the replies are those that the caller gave, in order.
 fn run(p: Process, name: string, args: seq<string>, input: string) -> (Process, int, string, string)
   ensures ran(result.0) == ran(p) + [(name, args, input)]
+  ensures started(result.0) == started(p)
+  ensures sent(result.0) == sent(p)
   loose (a, b) => true
 {
   if len(p.replies) == 0 {
-    return (Process(p.runs + [(name, args, input)], p.replies), -1, "", "no reply to replay");
+    return (Process(p.runs + [(name, args, input)], p.sessions, p.writes, p.replies, p.answers), -1, "", "no reply to replay");
   }
   let r = p.replies[0];
-  return (Process(p.runs + [(name, args, input)], p.replies[1..]), r.0, r.1, r.2);
+  return (Process(p.runs + [(name, args, input)], p.sessions, p.writes, p.replies[1..], p.answers), r.0, r.1, r.2);
+}
+
+// Starts the program allowed under `name` with the arguments, for a dialogue: the Process that follows and the number
+// of the session (1 or more), or -1 if the name is not allowed or the program does not start. What the program writes
+// to its error output is not kept. In a replay (quod_run), the number is the next of the answers given.
+fn start(p: Process, name: string, args: seq<string>) -> (Process, int)
+  ensures started(result.0) == started(p) + [(name, args)]
+  ensures ran(result.0) == ran(p)
+  ensures sent(result.0) == sent(p)
+  ensures result.1 == -1 || result.1 >= 1
+  loose (a, b) => true
+{
+  let q = Process(p.runs, p.sessions + [(name, args)], p.writes, p.replies, p.answers);
+  if len(p.answers) == 0 {
+    return (q, -1);
+  }
+  let id = p.answers[0].0;
+  let q1 = Process(q.runs, q.sessions, q.writes, q.replies, p.answers[1..]);
+  if id >= 1 {
+    return (q1, id);
+  }
+  return (q1, -1);
+}
+
+// Writes `text` to the input of the session, as it is (a line ends with "\n" if the text has one). Nothing happens
+// for a session that has ended or that is not one.
+fn write(p: Process, id: int, text: string) -> Process
+  ensures sent(result) == sent(p) + [(id, text)]
+  ensures ran(result) == ran(p)
+  ensures started(result) == started(p)
+  loose (a, b) => true
+{
+  Process(p.runs, p.sessions, p.writes + [(id, text)], p.replies, p.answers)
+}
+
+// The next line that the session writes to its output, without its end of line: None when it has ended, when it is
+// not a session, or when no line came within `ms` milliseconds (a line that comes later is read by the next call).
+// In a replay, the next answer: (1, line) for a line, anything else for None.
+fn read_line(p: Process, id: int, ms: nat) -> (Process, option.Option<string>)
+  ensures ran(result.0) == ran(p)
+  ensures started(result.0) == started(p)
+  ensures sent(result.0) == sent(p)
+  loose (a, b) => true
+{
+  if len(p.answers) == 0 {
+    return (p, option.None);
+  }
+  let a = p.answers[0];
+  let q = Process(p.runs, p.sessions, p.writes, p.replies, p.answers[1..]);
+  if a.0 == 1 {
+    return (q, option.Some(a.1));
+  }
+  return (q, option.None);
+}
+
+// Ends the session: its input is closed, and the program is given 2 seconds to end before it is stopped. The
+// Process that follows and the exit code (-1 if the program was stopped, or for a session that is not one). In a
+// replay, the code is the next answer.
+fn stop(p: Process, id: int) -> (Process, int)
+  ensures ran(result.0) == ran(p)
+  ensures started(result.0) == started(p)
+  ensures sent(result.0) == sent(p)
+  loose (a, b) => true
+{
+  if len(p.answers) == 0 {
+    return (p, -1);
+  }
+  return (Process(p.runs, p.sessions, p.writes, p.replies, p.answers[1..]), p.answers[0].0);
 }

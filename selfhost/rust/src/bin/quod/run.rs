@@ -73,7 +73,89 @@ pub fn remember(path: &str, key: &str) {
 // ---------- the host ----------
 
 /// What the host answers with, and what it was told to run with
-struct Host { allowed: Vec<String>, headers: Vec<(String, String)>, programs: Vec<(String, String)>, start: std::time::Instant, drawn: u64 }
+struct Host { allowed: Vec<String>, headers: Vec<(String, String)>, programs: Vec<(String, String)>, start: std::time::Instant, drawn: u64, sessions: Sessions }
+
+/// Eval's sessions (process.start): the programs started, by number, each with the lines of its output as a thread
+/// reads them (None at its end)
+#[derive(Default)]
+struct Sessions { count: i64, open: std::collections::HashMap<i64, (std::process::Child, Option<std::process::ChildStdin>, std::sync::mpsc::Receiver<String>, bool)> }
+
+impl Sessions {
+    /// Eval.startProgram: the number of the session, or -1
+    fn start(&mut self, programs: &[(String, String)], name: &str, args: &[String]) -> i64 {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let path = match programs.iter().find(|(n, _)| n == name) { Some((_, p)) => p, None => return -1 };
+        let mut child = match Command::new(path).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+            Ok(c) => c,
+            Err(_) => return -1,
+        };
+        let input = child.stdin.take();
+        let output = match child.stdout.take() { Some(o) => o, None => return -1 };
+        let (send, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = std::io::BufReader::new(output);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let line = String::from_utf8_lossy(&buf).trim_end_matches(|c: char| c == '\r' || c == '\n').to_string();
+                        if send.send(line).is_err() { break; }
+                    }
+                }
+            }
+        });
+        self.count += 1;
+        self.open.insert(self.count, (child, input, lines, false));
+        self.count
+    }
+
+    /// Eval.writeProgram: the text as it is; nothing for a session that has ended or is not one
+    fn write(&mut self, id: i64, text: &str) {
+        if let Some((_, Some(i), _, _)) = self.open.get_mut(&id) { let _ = i.write_all(text.as_bytes()).and_then(|_| i.flush()); }
+    }
+
+    /// Eval.readProgramLine: the next line, None at the end, past the wait, or for a number that is not a session's
+    fn read_line(&mut self, id: i64, ms: u64) -> Option<String> {
+        let (_, _, lines, ended) = self.open.get_mut(&id)?;
+        if *ended { return None; }
+        match lines.recv_timeout(std::time::Duration::from_millis(ms)) {
+            Ok(l) => Some(l),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            Err(_) => { *ended = true; None }
+        }
+    }
+
+    /// Eval.stopProgram: the input closed, 2 seconds to end, then stopped; the exit code, or -1
+    fn stop(&mut self, id: i64) -> i64 {
+        let (mut child, input, _, _) = match self.open.remove(&id) { Some(x) => x, None => return -1 };
+        drop(input);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match child.try_wait() {
+                Ok(Some(s)) => return s.code().map_or(-1, |c| c as i64),
+                Ok(None) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(10)),
+                _ => { let _ = child.kill(); let _ = child.wait(); return -1; }
+            }
+        }
+    }
+}
+
+/// The Process `n(f1)` with `entry` added to its field k (runs, sessions, writes)
+fn with_entry(n: &Seq<char>, f1: &Seq<Value>, k: usize, entry: Value) -> Result<Value, String> {
+    let mut fields: Vec<Value> = f1.iter().cloned().collect();
+    let mut items: Vec<Value> = match &fields[k] { Value::VSeq { f0 } => f0.iter().cloned().collect(), _ => return Err("not a Process".to_string()) };
+    items.push(entry);
+    fields[k] = Value::VSeq { f0: items.into_iter().collect() };
+    Ok(Value::VData { f0: n.clone(), f1: fields.into_iter().collect() })
+}
+
+/// A number of the program as an i64 (one that does not fit is no session)
+fn small(v: &Value) -> i64 {
+    match v { Value::VInt { f0 } => f0.to_string().parse::<i64>().unwrap_or(-1), _ => -1 }
+}
 
 /// Eval.runProgram: one run of a program allowed by name, its input written while its outputs are read. The exit code,
 /// the output and the error output; -1 and the reason when the name is not allowed or the program does not start.
@@ -153,16 +235,38 @@ impl Host {
                 Ok(tuple(vec![Value::VData { f0: n.clone(), f1: vec![Value::VSeq { f0: sent.into_iter().collect() }, f1[1].clone()].into_iter().collect() },
                     Value::VInt { f0: Int::from(status) }, text_value(&reply)]))
             }
-            ("process.run", [Value::VData { f0: n, f1 }, name, Value::VSeq { f0: args }, input]) if f1.len() == 2 => {
-                let runs = match &f1[0] { Value::VSeq { f0 } => f0.clone(), _ => return Err("process.run: not a Process".to_string()) };
+            ("process.run", [Value::VData { f0: n, f1 }, name, Value::VSeq { f0: args }, input]) if f1.len() == 5 => {
                 let words: Vec<String> = args.iter().map(string_of).collect();
                 let (code, output, error) = run_program(&self.programs, &string_of(name), &words, &string_of(input));
-                let mut runs = runs.iter().cloned().collect::<Vec<_>>();
-                runs.push(tuple(vec![name.clone(), Value::VSeq { f0: args.clone() }, input.clone()]));
-                Ok(tuple(vec![Value::VData { f0: n.clone(), f1: vec![Value::VSeq { f0: runs.into_iter().collect() }, f1[1].clone()].into_iter().collect() },
-                    Value::VInt { f0: Int::from(code) }, text_value(&output), text_value(&error)]))
+                let p = with_entry(n, f1, 0, tuple(vec![name.clone(), Value::VSeq { f0: args.clone() }, input.clone()]))?;
+                Ok(tuple(vec![p, Value::VInt { f0: Int::from(code) }, text_value(&output), text_value(&error)]))
             }
             ("process.run", _) => Err("process.run: not a Process".to_string()),
+            ("process.start", [Value::VData { f0: n, f1 }, name, Value::VSeq { f0: args }]) if f1.len() == 5 => {
+                let words: Vec<String> = args.iter().map(string_of).collect();
+                let id = self.sessions.start(&self.programs, &string_of(name), &words);
+                let p = with_entry(n, f1, 1, tuple(vec![name.clone(), Value::VSeq { f0: args.clone() }]))?;
+                Ok(tuple(vec![p, Value::VInt { f0: Int::from(id) }]))
+            }
+            ("process.start", _) => Err("process.start: not a Process".to_string()),
+            ("process.write", [Value::VData { f0: n, f1 }, id, text]) if f1.len() == 5 => {
+                self.sessions.write(small(id), &string_of(text));
+                with_entry(n, f1, 2, tuple(vec![id.clone(), text.clone()]))
+            }
+            ("process.write", _) => Err("process.write: not a Process".to_string()),
+            ("process.read_line", [p, id, ms]) => {
+                let ms = small(ms).max(0) as u64;
+                let line = self.sessions.read_line(small(id), ms);
+                let o = match line {
+                    Some(l) => Value::VData { f0: "option.Some".chars().collect(), f1: vec![text_value(&l)].into_iter().collect() },
+                    None => Value::VData { f0: "option.None".chars().collect(), f1: Seq::new() },
+                };
+                Ok(tuple(vec![p.clone(), o]))
+            }
+            ("process.stop", [p, id]) => {
+                let code = self.sessions.stop(small(id));
+                Ok(tuple(vec![p.clone(), Value::VInt { f0: Int::from(code) }]))
+            }
             _ => Err("net: not a Net".to_string()),
         }
     }
@@ -350,14 +454,14 @@ pub fn command(path: &str, o: &Opts) -> i32 {
         // a Net: nothing sent yet, nothing to replay (the real requests go to the hosts that were allowed)
         "net.Net" => data("net.Net", vec![Value::VSeq { f0: Seq::new() }, Value::VSeq { f0: Seq::new() }]),
         // a Process: nothing run yet, nothing to replay (the real runs go to the programs that were allowed)
-        "process.Process" => data("process.Process", vec![Value::VSeq { f0: Seq::new() }, Value::VSeq { f0: Seq::new() }]),
+        "process.Process" => data("process.Process", (0..5).map(|_| Value::VSeq { f0: Seq::new() }).collect()),
         n => data(n, vec![Value::VSeq { f0: Seq::new() }, Value::VSeq { f0: input.iter().map(|l| text_value(l)).collect() }]),
     }).collect();
     let fns: quod_rt::Map<Seq<char>, typed::TFn> = prog.fns.iter().map(|g| (g.name.clone(), g.clone())).collect();
     let data_types: quod_rt::Map<Seq<char>, typed::Data> = prog.types.iter().map(|d| (d.name.clone(), d.clone())).collect();
     // a program runs its statement functions, as long as it needs (Ctrl+C stops it)
     let cx = eval::Cx { data: data_types, fns, checking: false, depth: Int::from(0), running: Seq::new(), limit: Int::from(i64::MAX) };
-    let mut host = Host { allowed: o.allow_hosts.clone(), headers: o.headers.clone(), programs: o.allow_programs.clone(), start: std::time::Instant::now(), drawn: 0 };
+    let mut host = Host { allowed: o.allow_hosts.clone(), headers: o.headers.clone(), programs: o.allow_programs.clone(), start: std::time::Instant::now(), drawn: 0, sessions: Sessions::default() };
     let mut answers: Vec<Value> = Vec::new();
     let mut printed = 0usize;
     let mut printed_errors = 0usize;

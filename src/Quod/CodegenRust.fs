@@ -521,7 +521,7 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
     member g.Check(sb: StringBuilder, indent: string, e: TExpr, what: string, f: TFn) =
         let text = Printer.exprText (toSyntax e)
         // the model of a capability is not in the code: such a contract is the proofs' alone
-        if [ "console.written("; "console.pending("; "files.contents("; "clock.last("; "net.sent("; "process.ran(" ] |> List.exists text.Contains then
+        if [ "console.written("; "console.pending("; "files.contents("; "clock.last("; "net.sent("; "process.ran("; "process.started("; "process.sent(" ] |> List.exists text.Contains then
             sb.Append(indent).Append("// not checked: `").Append(text).Append("` reads the model of a capability\n") |> ignore
         else
         let shown =
@@ -1252,32 +1252,110 @@ fn reply(r: (i64, String)) -> (i64, quod_rt::Seq<char>) {
     let (status, text) = reply((n.send)("POST", &url, &lines, Some(&body)));
     (n.clone(), INT(status), text)""" ])
         "process",
-        ("""use std::collections::HashMap;
+        ("""use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::Write;
 use std::rc::Rc;
 
 /// What runs a program: (path of the executable, arguments, input) -> (exit code, output, error output).
 pub type Run = Rc<dyn Fn(&str, &[String], &str) -> (i64, String, String)>;
 
+/// A program in a dialogue: `write` gives it text, `read_line` the next line of its output (None at its end or past
+/// the wait, in milliseconds), `stop` ends it and returns its exit code.
+pub trait Session {
+    fn write(&mut self, text: &str);
+    fn read_line(&mut self, ms: u64) -> Option<String>;
+    fn stop(&mut self) -> i64;
+}
+
+/// What starts a session: (path of the executable, arguments) -> the session, or None if it does not start.
+pub type Open = Rc<dyn Fn(&str, &[String]) -> Option<Box<dyn Session>>>;
+
 /// What a program runs other programs through. `Process::new(programs)` runs those of the list, by name (name, path
 /// of the executable): a name that is not there does not run (exit code -1); `Process::with_run(programs, run)` runs
-/// them through a function (a test gives its own). run hands back the same Process: the proofs call it the next one,
-/// because a Process is used once.
+/// them through a function, and `with_start(open)` starts the sessions through one (a test gives its own). The
+/// functions hand back the same Process: the proofs call it the next one, because a Process is used once.
 #[derive(Clone)]
 pub struct Process {
     programs: HashMap<String, String>,
     run: Run,
+    open: Open,
+    sessions: Rc<RefCell<(i64, HashMap<i64, Box<dyn Session>>)>>,
 }
 
 impl Process {
-    pub fn new(programs: &[(&str, &str)]) -> Process { Process::with_run(programs, Rc::new(start)) }
+    pub fn new(programs: &[(&str, &str)]) -> Process { Process::with_run(programs, Rc::new(run_whole)) }
     pub fn with_run(programs: &[(&str, &str)], run: Run) -> Process {
-        Process { programs: programs.iter().map(|(n, p)| (n.to_string(), p.to_string())).collect(), run }
+        Process {
+            programs: programs.iter().map(|(n, p)| (n.to_string(), p.to_string())).collect(),
+            run,
+            open: Rc::new(open),
+            sessions: Rc::new(RefCell::new((0, HashMap::new()))),
+        }
+    }
+    pub fn with_start(self, open: Open) -> Process { Process { open, ..self } }
+}
+
+/// A program started for a dialogue: a thread reads its output, line by line, into a channel, so that read_line waits
+/// no longer than it is told to.
+struct Child {
+    child: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+    lines: std::sync::mpsc::Receiver<String>,
+    ended: bool,
+}
+
+fn open(path: &str, args: &[String]) -> Option<Box<dyn Session>> {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(path).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let input = child.stdin.take();
+    let output = child.stdout.take()?;
+    let (send, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(output);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buf);
+                    if send.send(line.trim_end_matches(|c: char| c == '\r' || c == '\n').to_string()).is_err() { break; }
+                }
+            }
+        }
+    });
+    Some(Box::new(Child { child, input, lines, ended: false }))
+}
+
+impl Session for Child {
+    fn write(&mut self, text: &str) {
+        if let Some(i) = self.input.as_mut() { let _ = i.write_all(text.as_bytes()).and_then(|_| i.flush()); }
+    }
+    fn read_line(&mut self, ms: u64) -> Option<String> {
+        if self.ended { return None; }
+        match self.lines.recv_timeout(std::time::Duration::from_millis(ms)) {
+            Ok(l) => Some(l),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            Err(_) => { self.ended = true; None }
+        }
+    }
+    fn stop(&mut self) -> i64 {
+        self.input = None;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(s)) => return s.code().map_or(-1, |c| c as i64),
+                Ok(None) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(10)),
+                _ => { let _ = self.child.kill(); let _ = self.child.wait(); return -1; }
+            }
+        }
     }
 }
 
 /// The program, run: its input is written while its outputs are read, so that none of them waits on a full pipe.
-fn start(path: &str, args: &[String], input: &str) -> (i64, String, String) {
+fn run_whole(path: &str, args: &[String], input: &str) -> (i64, String, String) {
     use std::process::{Command, Stdio};
     let mut child = match Command::new(path).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
         Ok(c) => c,
@@ -1303,7 +1381,40 @@ fn start(path: &str, args: &[String], input: &str) -> (i64, String, String) {
     let args: Vec<String> = args.iter().map(|a| a.iter().collect()).collect();
     let input: String = input.iter().collect();
     let (code, out, err) = (p.run)(&path, &args, &input);
-    (p.clone(), INT(code), out.chars().collect(), err.chars().collect())""" ]) ]
+    (p.clone(), INT(code), out.chars().collect(), err.chars().collect())"""
+             "start", """    let name: String = name.iter().collect();
+    let path = match p.programs.get(&name) {
+        Some(x) => x.clone(),
+        None => return (p.clone(), INT(-1)),
+    };
+    let args: Vec<String> = args.iter().map(|a| a.iter().collect()).collect();
+    match (p.open)(&path, &args) {
+        Some(s) => {
+            let mut all = p.sessions.borrow_mut();
+            all.0 += 1;
+            let id = all.0;
+            all.1.insert(id, s);
+            (p.clone(), INT(id))
+        }
+        None => (p.clone(), INT(-1)),
+    }"""
+             "write", """    let text: String = text.iter().collect();
+    let id = I64(id);
+    if let Some(s) = p.sessions.borrow_mut().1.get_mut(&id) { s.write(&text); }
+    p.clone()"""
+             "read_line", """    let id = I64(id);
+    let ms = I64(ms).max(0) as u64;
+    let line = match p.sessions.borrow_mut().1.get_mut(&id) { Some(s) => s.read_line(ms), None => None };
+    match line {
+        Some(l) => (p.clone(), OPTION::Some { f0: l.chars().collect() }),
+        None => (p.clone(), OPTION::None),
+    }"""
+             "stop", """    let id = I64(id);
+    let s = p.sessions.borrow_mut().1.remove(&id);
+    match s {
+        Some(mut s) => (p.clone(), INT(s.stop())),
+        None => (p.clone(), INT(-1)),
+    }""" ]) ]
 
 /// The Rust module of a capability (console, files, clock, rand, net, process): its type and functions written by hand, with
 /// the signatures of the typed module, so that the program calls them as any other module's.

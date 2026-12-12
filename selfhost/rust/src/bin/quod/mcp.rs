@@ -219,7 +219,8 @@ fn value_json(v: &Value) -> Json {
                 ("files.Files", [Value::VMap { f0: ks, f1: vs }]) => Json::Obj(ks.iter().zip(vs.iter()).map(|(k, x)| (text_of(k), Json::Str(text_of(x)))).collect()),
                 ("console.Console", [lines, _]) => value_json(lines),
                 ("net.Net", [sent, _]) => value_json(sent),
-                ("process.Process", [runs, _]) => value_json(runs),
+                ("process.Process", [runs, started, sent, _, _]) =>
+                    Json::Obj(vec![("runs".to_string(), value_json(runs)), ("started".to_string(), value_json(started)), ("sent".to_string(), value_json(sent))]),
                 ("clock.Clock" | "rand.Rand", [n]) => value_json(n),
                 _ => Json::Arr(std::iter::once(Json::Str(name.clone())).chain(f1.iter().map(value_json)).collect()),
             }
@@ -242,8 +243,15 @@ fn typed_json(t: &Ty, v: &Value) -> Json {
             typed_json(&Ty::TSeq { f0: std::rc::Rc::new(string_ty()) }, &f1[0]),
         (Ty::TData { f0 }, Value::VData { f0: n, f1 }) if text(f0) == "net.Net" && n == f0 && f1.len() == 2 =>
             typed_json(&Ty::TSeq { f0: std::rc::Rc::new(Ty::TTuple { f0: vec![string_ty(), string_ty(), string_ty()].into_iter().collect() }) }, &f1[0]),
-        (Ty::TData { f0 }, Value::VData { f0: n, f1 }) if text(f0) == "process.Process" && n == f0 && f1.len() == 2 =>
-            typed_json(&Ty::TSeq { f0: std::rc::Rc::new(Ty::TTuple { f0: vec![string_ty(), Ty::TSeq { f0: std::rc::Rc::new(string_ty()) }, string_ty()].into_iter().collect() }) }, &f1[0]),
+        (Ty::TData { f0 }, Value::VData { f0: n, f1 }) if text(f0) == "process.Process" && n == f0 && f1.len() == 5 => {
+            let seq = |t: Ty| Ty::TSeq { f0: std::rc::Rc::new(t) };
+            let tup = |ts: Vec<Ty>| Ty::TTuple { f0: ts.into_iter().collect() };
+            Json::Obj(vec![
+                ("runs".to_string(), typed_json(&seq(tup(vec![string_ty(), seq(string_ty()), string_ty()])), &f1[0])),
+                ("started".to_string(), typed_json(&seq(tup(vec![string_ty(), seq(string_ty())])), &f1[1])),
+                ("sent".to_string(), typed_json(&seq(tup(vec![Ty::TInt, string_ty()])), &f1[2])),
+            ])
+        }
         _ => value_json(v),
     }
 }

@@ -409,7 +409,7 @@ let private runCommand (file: string) (o0: Options) =
                             // a Net: nothing sent yet, nothing to replay (the real requests go to the hosts that were allowed)
                             | Some n when n = Capabilities.netType -> Eval.VData(n, [ Eval.VSeq []; Eval.VSeq [] ])
                             // a Process: nothing run yet, nothing to replay (the real runs go to the programs that were allowed)
-                            | Some n when n = Capabilities.processType -> Eval.VData(n, [ Eval.VSeq []; Eval.VSeq [] ])
+                            | Some n when n = Capabilities.processType -> Eval.VData(n, List.replicate 5 (Eval.VSeq []))
                             | Some n -> Eval.VData(n, [ Eval.VSeq []; Eval.VSeq(input |> List.map valueOfString) ])
                             // the arguments after `--`
                             | None when isArgs p -> Eval.VSeq(o.ProgramArgs |> List.map valueOfString)

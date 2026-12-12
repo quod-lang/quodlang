@@ -158,7 +158,7 @@ let private capabilityFields (name: string) =
     | "clock.Clock" -> Some [ "last" ]
     | "rand.Rand" -> Some [ "state" ]
     | "net.Net" -> Some [ "sent"; "replies" ]
-    | "process.Process" -> Some [ "runs"; "replies" ]
+    | "process.Process" -> Some [ "runs"; "sessions"; "writes"; "replies"; "answers" ]
     | _ -> None
 
 let rec valueText (v: Value) =
@@ -245,6 +245,81 @@ let runProgram (name: string) (args: string list) (input: string) : int * string
             feed.Wait()
             p.ExitCode, output, error.Result
         with e -> -1, "", "the program cannot start: " + e.Message
+
+/// The sessions of the programs that a program run by `quod run` started (process.start), by number.
+let private sessions = Collections.Generic.Dictionary<int, Diagnostics.Process * Collections.Concurrent.BlockingCollection<string option>>()
+let mutable private sessionCount = 0
+
+/// process.start, as the generated code does it: the number of the session, or -1.
+let startProgram (name: string) (args: string list) : int =
+    match allowedPrograms |> List.tryFind (fun (n, _) -> n = name) with
+    | None -> -1
+    | Some(_, path) ->
+        try
+            let utf8 = Text.UTF8Encoding(false)
+            let info =
+                Diagnostics.ProcessStartInfo(path, UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+                                             RedirectStandardOutput = true, RedirectStandardError = true,
+                                             StandardOutputEncoding = utf8)
+            for a in args do info.ArgumentList.Add a
+            let p = Diagnostics.Process.Start info
+            p.ErrorDataReceived.Add ignore
+            p.BeginErrorReadLine()
+            let lines = new Collections.Concurrent.BlockingCollection<string option>()
+            let reader =
+                Threading.Thread((fun () ->
+                    (try
+                        let mutable line = p.StandardOutput.ReadLine()
+                        while not (isNull line) do
+                            lines.Add(Some line)
+                            line <- p.StandardOutput.ReadLine()
+                     with _ -> ())
+                    lines.Add None), IsBackground = true)
+            reader.Start()
+            sessionCount <- sessionCount + 1
+            sessions.[sessionCount] <- (p, lines)
+            sessionCount
+        with _ -> -1
+
+let private ended = Collections.Generic.HashSet<int>()
+
+/// process.write: the text as it is, to the input of the session; nothing for one that has ended or is not one.
+let writeProgram (id: int) (text: string) =
+    match sessions.TryGetValue id with
+    | true, (p, _) ->
+        try
+            let bytes = Text.UTF8Encoding(false).GetBytes text
+            p.StandardInput.BaseStream.Write(bytes, 0, bytes.Length)
+            p.StandardInput.BaseStream.Flush()
+        with _ -> ()
+    | _ -> ()
+
+/// process.read_line: the next line of the session, None at its end, past the wait, or for one that is not a session.
+let readProgramLine (id: int) (ms: int) : string option =
+    match sessions.TryGetValue id with
+    | true, (_, lines) when not (ended.Contains id) ->
+        let mutable got: string option = None
+        if lines.TryTake(&got, ms) then
+            match got with
+            | Some line -> Some line
+            | None ->
+                ended.Add id |> ignore
+                None
+        else None
+    | _ -> None
+
+/// process.stop: closes the input, gives the program 2 seconds, then stops it; the exit code, or -1.
+let stopProgram (id: int) : int =
+    match sessions.TryGetValue id with
+    | true, (p, _) ->
+        sessions.Remove id |> ignore
+        (try p.StandardInput.Close() with _ -> ())
+        if p.WaitForExit 2000 then p.ExitCode
+        else
+            (try p.Kill true with _ -> ())
+            p.WaitForExit()
+            -1
+    | _ -> -1
 
 /// One client per request: a connection that a server has closed, kept in a pool and used again, fails a POST (which is not
 /// tried again), and "Connection: close" does not stop a client from using a connection for the next request.
@@ -440,11 +515,38 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
                 | _ -> raise (CannotEvaluate("net: not a Net"))
             | _ when runsStatements && name = "process.run" ->
                 match values with
-                | [ VData(n, [ VSeq runs; replies ]); pname; VSeq args; input ] ->
+                | [ VData(n, [ VSeq runs; started; sent; replies; answers ]); pname; VSeq args; input ] ->
                     let code, output, error = runProgram (textOf pname) (args |> List.map textOf) (textOf input)
                     let entry = VTuple [ pname; VSeq args; input ]
-                    VTuple [ VData(n, [ VSeq(runs @ [ entry ]); replies ]); VInt(BigInteger code); valueOfText output; valueOfText error ]
+                    VTuple [ VData(n, [ VSeq(runs @ [ entry ]); started; sent; replies; answers ]); VInt(BigInteger code); valueOfText output; valueOfText error ]
                 | _ -> raise (CannotEvaluate "process.run: not a Process")
+            | _ when runsStatements && name = "process.start" ->
+                match values with
+                | [ VData(n, [ runs; VSeq started; sent; replies; answers ]); pname; VSeq args ] ->
+                    let id = startProgram (textOf pname) (args |> List.map textOf)
+                    VTuple [ VData(n, [ runs; VSeq(started @ [ VTuple [ pname; VSeq args ] ]); sent; replies; answers ]); VInt(BigInteger id) ]
+                | _ -> raise (CannotEvaluate "process.start: not a Process")
+            | _ when runsStatements && name = "process.write" ->
+                match values with
+                | [ VData(n, [ runs; started; VSeq sent; replies; answers ]); VInt id; text ] ->
+                    if id >= BigInteger 1 && id <= BigInteger Int32.MaxValue then writeProgram (int id) (textOf text)
+                    VData(n, [ runs; started; VSeq(sent @ [ VTuple [ VInt id; text ] ]); replies; answers ])
+                | _ -> raise (CannotEvaluate "process.write: not a Process")
+            | _ when runsStatements && name = "process.read_line" ->
+                match values, f.Ret with
+                | [ p; VInt id; VInt ms ], TyTuple [ _; TyData o ] ->
+                    let line =
+                        if id >= BigInteger 1 && id <= BigInteger Int32.MaxValue then readProgramLine (int id) (int (BigInteger.Min(ms, BigInteger Int32.MaxValue)))
+                        else None
+                    let case (suffix: string) = (o.DataCases |> List.find (fun c -> c.CaseName.EndsWith suffix)).CaseName
+                    VTuple [ p; (match line with Some l -> VData(case "Some", [ valueOfText l ]) | None -> VData(case "None", [])) ]
+                | _ -> raise (CannotEvaluate "process.read_line: not a Process")
+            | _ when runsStatements && name = "process.stop" ->
+                match values with
+                | [ p; VInt id ] ->
+                    let code = if id >= BigInteger 1 && id <= BigInteger Int32.MaxValue then stopProgram (int id) else -1
+                    VTuple [ p; VInt(BigInteger code) ]
+                | _ -> raise (CannotEvaluate "process.stop: not a Process")
             | _ when runsStatements && name = "rand.below" ->
                 match values with
                 | [ r; VInt n ] when n.Sign > 0 ->

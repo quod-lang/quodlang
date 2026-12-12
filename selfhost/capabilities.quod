@@ -17,7 +17,7 @@ fn capability_names() -> seq<string> {
 
 // The functions that read the model: contracts only.
 fn model_functions() -> seq<string> {
-  ["console.written", "console.pending", "files.contents", "clock.last", "net.sent", "process.ran"]
+  ["console.written", "console.pending", "files.contents", "clock.last", "net.sent", "process.ran", "process.started", "process.sent"]
 }
 
 fn is_capability_data(t: typed.Ty) -> bool {

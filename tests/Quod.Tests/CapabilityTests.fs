@@ -578,7 +578,7 @@ let private oneRun =
 let ``a process is used once, cannot be built, and cannot be read in code`` () =
     verified oneRun
     rejected "has already been used" "import process\n\nfn bad(p: process.Process) -> (process.Process, int, string, string) {\n  let a = process.run(p, \"x\", [], \"\");\n  process.run(p, \"x\", [], \"\")\n}\n"
-    rejected "cannot be built" "import process\n\nfn bad(p: process.Process) -> process.Process {\n  process.Process([], [])\n}\n"
+    rejected "cannot be built" "import process\n\nfn bad(p: process.Process) -> process.Process {\n  process.Process([], [], [], [], [])\n}\n"
     rejected "reads the model" "import process\n\nfn bad(p: process.Process) -> int {\n  len(process.ran(p))\n}\n"
 
 [<Fact>]
@@ -608,6 +608,59 @@ let ``the generated Python runs the programs it was given only, by name`` () =
                 let out = p.StandardOutput.ReadToEnd().Replace("\r", "")
                 p.WaitForExit()
                 Assert.Equal("0 ['-a', 'b c'] in True\n-1 the program 'tool' is not one that this Process may run\n", out)
+        | other -> failwithf "%A" other)
+
+/// A dialogue with python itself, under the name "py": an upper-casing echo, two lines said and read back, a third read
+/// that waits 200 ms for nothing, then the end. (In one function, the seven calls take z3 about 40 s.)
+let private talk =
+    "import process\nimport option\n\n"
+    + "fn say(p: process.Process, id: int, line: string) -> (process.Process, string)\n"
+    + "  ensures process.started(result.0) == process.started(p)\n  loose (a, b) => true\n{\n"
+    + "  let w = process.write(p, id, line + \"\\n\");\n  let r = process.read_line(w, id, 5000);\n  (r.0, option.value_or(r.1, \"<none>\"))\n}\n\n"
+    + "fn talk(p: process.Process, word: string) -> (process.Process, string, string, string, int)\n"
+    + "  ensures len(process.started(result.0)) == len(process.started(p)) + 1\n  loose (a, b) => true\n{\n"
+    + "  let s = process.start(p, \"py\", [\"-X\", \"utf8\", \"-u\", \"-c\", \"import sys\\nfor l in sys.stdin: print(l.strip().upper(), flush=True)\"]);\n"
+    + "  let a = say(s.0, s.1, \"abc\");\n  let b = say(a.0, s.1, word);\n"
+    + "  let r = process.read_line(b.0, s.1, 200);\n  let e = process.stop(r.0, s.1);\n"
+    + "  (e.0, a.1, b.1, option.value_or(r.1, \"<none>\"), e.1)\n}\n"
+
+/// After 1.2.0 (step 3): a session keeps the program between the lines, in the generated Python and in `quod run`.
+[<Fact>]
+let ``a session talks to a program line by line, in the generated Python and in quod run`` () =
+    withMain talk (fun dir outcome ->
+        match outcome with
+        | Checked(typed, r) ->
+            match generate (Python false) (Path.Combine(dir, "main.quod")) typed r false with
+            | Result.Error why -> failwith why
+            | Ok g ->
+                File.WriteAllText(Path.Combine(dir, "main.py"), g.Code)
+                for m, text in g.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
+                let driver =
+                    [ "import sys, main, process"
+                      "print(main.talk(process.Process({'py': sys.executable}), 'déf')[1:])"
+                      "print(main.talk(process.Process({}), 'déf')[1:])" ]
+                File.WriteAllText(Path.Combine(dir, "driver.py"), "# -*- coding: utf-8 -*-\n" + String.Join("\n", driver), Text.UTF8Encoding(false))
+                let psi = Diagnostics.ProcessStartInfo("python", "-X utf8 driver.py")
+                psi.WorkingDirectory <- dir
+                psi.RedirectStandardOutput <- true
+                psi.StandardOutputEncoding <- Text.UTF8Encoding(false)
+                psi.UseShellExecute <- false
+                use p = Diagnostics.Process.Start psi
+                let out = p.StandardOutput.ReadToEnd().Replace("\r", "")
+                p.WaitForExit()
+                Assert.Equal("('ABC', 'DÉF', '<none>', 0)\n('<none>', '<none>', '<none>', -1)\n", out)
+            let fns = typed.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList
+            let empty = Quod.Eval.VData("process.Process", List.replicate 5 (Quod.Eval.VSeq []))
+            let word = Quod.Eval.VSeq [ for r in "déf".EnumerateRunes() -> Quod.Eval.VChar r.Value ]
+            let text v = match v with Quod.Eval.VSeq cs -> String.Join("", cs |> List.map (function Quod.Eval.VChar c -> Char.ConvertFromUtf32 c | _ -> "")) | _ -> "?"
+            let shown v = match v with Quod.Eval.VTuple [ _; a; b; c; Quod.Eval.VInt code ] -> sprintf "%s %s %s %O" (text a) (text b) (text c) code | other -> sprintf "%A" other
+            Quod.Eval.allowedPrograms <- [ ("py", "python") ]
+            try
+                Assert.Equal("ABC DÉF <none> 0", shown (Quod.Eval.Evaluator(fns, false, true).Run(fns.["talk"], [ empty; word ])))
+                Quod.Eval.allowedPrograms <- []
+                Assert.Equal("<none> <none> <none> -1", shown (Quod.Eval.Evaluator(fns, false, true).Run(fns.["talk"], [ empty; word ])))
+            finally
+                Quod.Eval.allowedPrograms <- []
         | other -> failwithf "%A" other)
 
 [<Fact>]

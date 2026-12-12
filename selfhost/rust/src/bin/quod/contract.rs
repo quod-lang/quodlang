@@ -32,10 +32,16 @@ pub fn read_value(t: &Ty, e: &Json) -> Option<Value> {
         (Ty::TData { f0 }, Json::Arr(_)) if f0.iter().collect::<String>() == "net.Net" =>
             read_value(&seq_of(Ty::TTuple { f0: vec![Ty::TInt, text()].into_iter().collect() }), e)
                 .map(|replies| data("net.Net", vec![Value::VSeq { f0: Seq::new() }, replies])),
-        // a Process is given as the replies it will get, in order: [[0, "output", "error output"]]: quod_run never runs a program
-        (Ty::TData { f0 }, Json::Arr(_)) if f0.iter().collect::<String>() == "process.Process" =>
-            read_value(&seq_of(Ty::TTuple { f0: vec![Ty::TInt, text(), text()].into_iter().collect() }), e)
-                .map(|replies| data("process.Process", vec![Value::VSeq { f0: Seq::new() }, replies])),
+        // a Process is given as what it will get: {"replies": [[0, "output", "error output"]], "answers": [[1, "a line"]]}
+        // (both optional): quod_run never runs a program
+        (Ty::TData { f0 }, Json::Obj(kv)) if f0.iter().collect::<String>() == "process.Process" => {
+            if kv.iter().any(|(k, _)| k != "replies" && k != "answers") { return None; }
+            let part = |key: &str, t: Ty| match kv.iter().find(|(k, _)| k == key) { Some((_, x)) => read_value(&t, x), None => Some(Value::VSeq { f0: Seq::new() }) };
+            let replies = part("replies", seq_of(Ty::TTuple { f0: vec![Ty::TInt, text(), text()].into_iter().collect() }))?;
+            let answers = part("answers", seq_of(Ty::TTuple { f0: vec![Ty::TInt, text()].into_iter().collect() }))?;
+            let empty = || Value::VSeq { f0: Seq::new() };
+            Some(data("process.Process", vec![empty(), empty(), empty(), replies, answers]))
+        }
         (Ty::TData { f0 }, Json::Num(n)) if ["clock.Clock", "rand.Rand"].contains(&f0.iter().collect::<String>().as_str()) =>
             int_of(n).map(|n| data(&f0.iter().collect::<String>(), vec![Value::VInt { f0: n }])),
         (Ty::TData { f0 }, Json::Obj(kv)) if f0.iter().collect::<String>() == "files.Files" => {
