@@ -5,6 +5,7 @@
 **Étape 4 commencée** (2026-12-12) : le JSON en Quod (`selfhost/json.quod`, prouvé), identique à `json.rs` sur
 43 030 textes (valeurs, messages d'erreur, sorties compacte et indentée) ; seuls les quatre espaces de JSON sont
 admis, comme dans le F#.
+La ligne de commande (`selfhost/cli.quod`, prouvée : les options, la commande choisie, le texte d'usage), identique à `main.rs` sur 100 000 lignes de commande aléatoires.
 
 **Étape 3 faite** (2026-12-12) : `start`, `write`, `read_line`, `stop` dans `stdlib/process.quod`, les
 runtimes Python, C#, Rust, `quod run` et le rejeu MCP (`{"replies": [...], "answers": [...]}`), F# et natif

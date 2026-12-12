@@ -1,0 +1,237 @@
+// The command line of quod: the options, read anywhere on the line as Program.parseOptions reads them, the rest
+// positional; then the command they make, or why they make none. The driver's (bin/quod/main.rs).
+import strings
+import option
+
+struct Opts {
+  json: bool,
+  z3: option.Option<string>,
+  timeout: option.Option<string>,
+  budget: option.Option<string>,
+  require_contracts: bool,
+  smt_log: option.Option<string>,
+  target: option.Option<string>,
+  namespace: option.Option<string>,
+  all_requires: bool,
+  out_dir: option.Option<string>,
+  output_file: option.Option<string>,
+  function: option.Option<string>,
+  reverify: bool,
+  csharp_version: option.Option<string>,
+  big: bool,
+  skip_proofs: bool,
+  lock: option.Option<string>,
+  seal_fns: seq<string>,
+  seal_accept: bool,
+  seal_remove: seq<string>,
+  headers: seq<(string, string)>,
+  allow_hosts: seq<string>,
+  allow_programs: seq<(string, string)>,
+  files_dir: option.Option<string>,
+  msbuild: bool,
+  runtime_checks: bool,
+  // quod run FILE -- ARGS: what follows `--`, given to a main that takes `args: seq<string>`
+  program_args: seq<string>,
+}
+
+fn no_options() -> Opts {
+  Opts(false, option.None, option.None, option.None, false, option.None, option.None, option.None, false, option.None,
+       option.None, option.None, false, option.None, false, false, option.None, [], false, [], [], [], [], option.None,
+       false, false, [])
+}
+
+// The options of args, and the arguments that are not options, in order.
+fn parse_options(args: seq<string>) -> (Opts, seq<string>) {
+  options_from(args, 0, no_options(), [])
+}
+
+fn options_from(args: seq<string>, k: nat, o: Opts, positional: seq<string>) -> (Opts, seq<string>)
+  decreases len(args) - k
+{
+  if k >= len(args) { (o, positional) }
+  else if args[k] == "--" { (o with { program_args: args[k + 1..] }, positional) }
+  else if flag(args[k]) { options_from(args, k + 1, flagged(o, args[k]), positional) }
+  else if k + 1 < len(args) && paired(args[k], args[k + 1]) { options_from(args, k + 2, with_pair(o, args[k], args[k + 1]), positional) }
+  else if args[k] == "--header" && k + 2 < len(args) {
+    options_from(args, k + 3, o with { headers: o.headers + [(lower(args[k + 1]), args[k + 2])] }, positional)
+  }
+  else if k + 1 < len(args) && valued(args[k]) { options_from(args, k + 2, with_value(o, args[k], args[k + 1]), positional) }
+  else { options_from(args, k + 1, o, positional + [args[k]]) }
+}
+
+// An option alone.
+fn flag(x: string) -> bool {
+  x == "--json" || x == "--require-contracts" || x == "--reverify" || x == "--skip-proofs" || x == "--accept" || x == "--runtime-checks"
+}
+
+fn flagged(o: Opts, x: string) -> Opts {
+  if x == "--json" { o with { json: true } }
+  else if x == "--require-contracts" { o with { require_contracts: true } }
+  else if x == "--reverify" { o with { reverify: true } }
+  else if x == "--skip-proofs" { o with { skip_proofs: true } }
+  else if x == "--accept" { o with { seal_accept: true } }
+  else { o with { runtime_checks: true } }
+}
+
+// An option whose value is fixed (or, for --allow-program, holds a '=' after a name).
+fn paired(x: string, v: string) -> bool {
+  (x == "--check-requires" && v == "all") || (x == "--int" && (v == "big" || v == "64")) || (x == "--format" && v == "msbuild")
+  || (x == "--allow-program" && strings.find(v, "=") > 0)
+}
+
+fn with_pair(o: Opts, x: string, v: string) -> Opts
+  requires paired(x, v)
+{
+  if x == "--check-requires" { o with { all_requires: true } }
+  else if x == "--int" { o with { big: v == "big" } }
+  else if x == "--format" { o with { msbuild: true } }
+  else { o with { allow_programs: o.allow_programs + [(v[..strings.find(v, "=")], v[strings.find(v, "=") + 1..])] } }
+}
+
+// An option followed by any value.
+fn valued(x: string) -> bool {
+  x == "--z3" || x == "--timeout" || x == "--budget" || x == "--smt-log" || x == "--target" || x == "--namespace" || x == "-o"
+  || x == "--output-file" || x == "--function" || x == "--csharp-version" || x == "--lock" || x == "--fn" || x == "--remove"
+  || x == "--allow-host" || x == "--files"
+}
+
+fn with_value(o: Opts, x: string, v: string) -> Opts {
+  if x == "--z3" { o with { z3: option.Some(v) } }
+  else if x == "--timeout" { o with { timeout: option.Some(v) } }
+  else if x == "--budget" { o with { budget: option.Some(v) } }
+  else if x == "--smt-log" { o with { smt_log: option.Some(v) } }
+  else if x == "--target" { o with { target: option.Some(v) } }
+  else if x == "--namespace" { o with { namespace: option.Some(v) } }
+  else if x == "-o" { o with { out_dir: option.Some(v) } }
+  else if x == "--output-file" { o with { output_file: option.Some(v) } }
+  else if x == "--function" { o with { function: option.Some(v) } }
+  else if x == "--csharp-version" { o with { csharp_version: option.Some(v) } }
+  else if x == "--lock" { o with { lock: option.Some(v) } }
+  else if x == "--fn" { o with { seal_fns: o.seal_fns + [v] } }
+  else if x == "--remove" { o with { seal_remove: o.seal_remove + [v] } }
+  else if x == "--allow-host" { o with { allow_hosts: o.allow_hosts + [lower(v)] } }
+  else { o with { files_dir: option.Some(v) } }
+}
+
+// s with its ASCII capitals made small (host names and header names are ASCII).
+fn lower(s: string) -> string {
+  lower_from(s, 0)
+}
+
+fn lower_from(s: string, k: nat) -> string
+  decreases len(s) - k
+{
+  if k >= len(s) { "" }
+  else if code(s[k]) >= code('A') && code(s[k]) <= code('Z') { [char_of(code(s[k]) + 32)] + lower_from(s, k + 1) }
+  else { [s[k]] + lower_from(s, k + 1) }
+}
+
+fn listed(xs: seq<string>, x: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == x || listed(xs, x, k + 1))
+}
+
+// ---------- the command ----------
+
+enum Command {
+  Parse(string),
+  Check(string),
+  Build(string),
+  // FILE CASES, with --function
+  Contract(string, string),
+  // the title of a section, "" for all
+  Reference(string),
+  Mcp,
+  Seal(string),
+  Run(string),
+  Version,
+  // the usage, on the error output, exit code 2
+  Usage,
+  // a message for the error output, and the exit code
+  Refused(string, int),
+}
+
+// What the command line asks for, as Program.run (main.rs) decides it.
+fn command(o: Opts, args: seq<string>) -> Command {
+  if len(args) == 2 && args[0] == "parse" { Parse(args[1]) }
+  else if o.skip_proofs && !(len(args) >= 1 && args[0] == "build") {
+    Refused("error: --skip-proofs is for build only: a check that proves nothing would say nothing", 2)
+  }
+  else if len(args) == 2 && args[0] == "check" { Check(args[1]) }
+  else if len(args) == 2 && args[0] == "build" { Build(args[1]) }
+  else if len(args) == 3 && args[0] == "contract" && option.is_some(o.function) { Contract(args[1], args[2]) }
+  else if len(args) >= 1 && args[0] == "reference" { Reference(strings.join(args[1..], " ")) }
+  else if len(args) == 1 && args[0] == "mcp" { Mcp }
+  else if len(args) == 2 && args[0] == "seal" { Seal(args[1]) }
+  else if len(args) == 2 && args[0] == "run" { run_command(o, args[1], 0) }
+  else if len(args) == 1 && args[0] == "--version" { Version }
+  else { Usage }
+}
+
+// A header is for a host that is allowed, and it is a header (Name: value).
+fn run_command(o: Opts, file: string, k: nat) -> Command
+  decreases len(o.headers) - k
+{
+  if k >= len(o.headers) { Run(file) }
+  else if !listed(o.allow_hosts, o.headers[k].0, 0) {
+    Refused("error: --header " + o.headers[k].0 + ": the host is not allowed; add --allow-host " + o.headers[k].0, 2)
+  }
+  else if strings.find(o.headers[k].1, ":") <= 0 {
+    Refused("error: --header " + o.headers[k].0 + ": '" + o.headers[k].1 + "' is not a header (Name: value)", 2)
+  }
+  else { run_command(o, file, k + 1) }
+}
+
+fn usage() -> string {
+  strings.join([
+    "usage: quod <command> FILE [options]",
+    "  parse   read FILE, report the first syntax error, or print the program back",
+    "  check   type-check FILE, prove its contracts, check that they are complete (--function NAME: prove that one",
+    "          function only, the others taken as proved)",
+    "  build   check FILE, then generate code (only for a verified program)",
+    "  seal    record the contracts of FILE in contracts.lock (a person runs it): check, build, run and mcp then refuse",
+    "          a program whose sealed contract changed (--fn NAME to seal those only, --remove NAME, --lock FILE,",
+    "          --accept to seal only the proposals that check proves: stronger contracts written in place of sealed ones)",
+    "  run     check FILE, then run its main(c: console.Console) and print what it writes (--function NAME for another);",
+    "          quod run FILE -- ARGS gives ARGS to a main that takes args: seq<string> first, and an int that main",
+    "          returns last is the exit code",
+    "  mcp     serve check, build, run and the language reference to an AI agent (MCP, stdio)",
+    "  contract FILE CASES --function NAME   evaluate a contract on the arguments and results of a JSON file",
+    "  reference [SECTION]   print the language reference (all there is to know to write Quod),",
+    "          or one section of it, e.g. quod reference \"Hints and lemmas\"",
+    "options:",
+    "  --json              diagnostics as JSON",
+    "  --z3 PATH           the z3 executable (default: next to quod, $QUOD_Z3, then PATH)",
+    "  --timeout SECONDS   limit per proof obligation, in solver operations: 4000 per ms (default 10)",
+    "  --budget SECONDS    time limit of the whole check (default 300, 60 for mcp, 0 for none): the obligations",
+    "                      left when it is used up are reported as not attempted",
+    "  --require-contracts a function without a contract, or a 'loose' that accepts every result, is an",
+    "                      error (check, build, mcp); expression functions that another function calls",
+    "                      are explained by their definition",
+    "  --smt-log FILE      write every command sent to z3 to FILE",
+    "  --target TARGET     code generation target (build): python (default), csharp or rust",
+    "  --namespace NAME    namespace of the generated C# (default Quod.Generated)",
+    "  --csharp-version V  the C# the generated code is written in: 7.3 (.NET Framework 4.7.2), 8 ... 14, or latest",
+    "                      (default: latest, the newest the generator knows)",
+    "  --int big           Quod's int exact at any size in the generated code (a BigInteger in C#, an Int of its own in Rust); --int 64,",
+    "                      the default, is a checked 64-bit integer whose overflow throws (Python's are exact)",
+    "  --skip-proofs       build without proving (a development aid, e.g. to regenerate code whose modules",
+    "                      were checked one by one): the output says it was not proved, nothing is cached",
+    "  --check-requires all  also check the quantified requires when a public function is called",
+    "  -o DIR              output directory (build; default: next to FILE)",
+    "  --output-file FILE  the generated file itself (build), instead of -o",
+    "  --format msbuild    diagnostics as MSBuild reads them, each with a code QUOD0001...",
+    "  --reverify          run: prove the program again (by default, a program that `quod check` or `quod run`",
+    "                      verified, and that has not changed since, is run without a new proof); check, build, run: prove",
+    "                      again the imported modules too (by default, those proved earlier and unchanged are not)",
+    "  --allow-host HOST   run: a host that the program may send HTTP requests to (repeat for several): none by default",
+    "  --allow-program NAME=PATH  run: a program that it may run by NAME (repeat for several): none by default",
+    "  --header HOST LINE  run: a header added to every request to HOST, which the program never sees: \"Authorization: Bearer ${TOKEN}\"",
+    "                      (${NAME} is read from the environment: no secret on the command line; HOST must be allowed; https only, or to a server of this machine)",
+    "  --lock FILE         the lock of the sealed contracts (default: contracts.lock next to the program, if there is one)",
+    "  --files DIR        the directory a program run by `quod run` reads and writes (a main that takes a Files)",
+    "  --runtime-checks    build even if some proofs fail: their contracts become run-time",
+    "                      assertions (an underspecified contract still blocks the build)"
+  ], "\n")
+}

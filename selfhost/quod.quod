@@ -11,6 +11,7 @@ import concrete
 import style
 import capabilities
 import json
+import cli
 import csharp
 import rust
 import runtimes
