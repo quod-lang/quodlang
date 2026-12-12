@@ -48,7 +48,8 @@ jobs:
       - name: The release to try
         run: |
           if [ -z "$TAG" ]; then
-            TAG=$(curl -fsSL https://api.github.com/repos/quod-lang/quodlang/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+            # where the page of the latest release redirects (the API limits calls without a token)
+            TAG=$(curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/quod-lang/quodlang/releases/latest | sed 's#.*/tag/##')
             echo "TAG=$TAG" >> "$GITHUB_ENV"
           fi
           echo "trying $TAG"
