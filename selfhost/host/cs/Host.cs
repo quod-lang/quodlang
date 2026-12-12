@@ -531,7 +531,7 @@ static class Host
         var (prog, texts, errs) = Load(path);
         if (prog == null) return (null, errs);
         var fns = prog.Fns;
-        var refused = Style.BeforeProofs(fns).Select(n => Note(texts!, n)).ToList();
+        var refused = Style.BeforeProofs(fns).Concat(Capabilities.Check(prog.Types, fns)).Select(n => Note(texts!, n)).ToList();
         if (refused.Count > 0) return (null, refused);
         var data = new Dictionary<string, Typed.Data>();
         foreach (var d in prog.Types) data[d.Name] = d;

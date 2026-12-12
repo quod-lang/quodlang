@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use super::quod::quod_rt::{Seq, Map, Set};
 use std::rc::Rc;
-use super::{concrete, modules, parser, seal, smt, style, typecheck, typed};
+use super::{capabilities, concrete, modules, parser, seal, smt, style, typecheck, typed};
 use super::option::{Option__map__string__string as OptMap, Option__smt__Diag as OptDiag};
 use super::quod::quod_rt::Int;
 fn int(v: i64) -> Int { Int::from(v) }
@@ -873,7 +873,9 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
     let prog = c.program;
     let whole = without_lemmas(prog.clone());
     let fns_list = prog.fns.clone();
-    let refused = style::before_proofs(&fns_list);
+    // Pipeline: ContractStyle.beforeProofs, then Capabilities.check
+    let mut refused = style::before_proofs(&fns_list);
+    refused.extend(capabilities::check(&prog.types, &fns_list).iter().cloned());
     if !refused.is_empty() { return failed(not_proved(refused.iter().map(|n| note(&texts, n)).collect())); }
     let note_of = |ds: &Vec<Diagnostic>| -> Option<String> { sealing.as_ref().map(|s| seal_note(s, &root, &mods, &src.root_path, &stem, ds)) };
     if settings.skip_proofs {

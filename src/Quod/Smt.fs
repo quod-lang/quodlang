@@ -180,10 +180,14 @@ type Session(z3Path: string, timeoutMs: int, log: TextWriter option, cancel: Thr
 
     /// --smt-log: everything sent to this z3, whichever path it takes. A replay of less is not
     /// the same session. Answers and replacements are comments, which z3 ignores.
+    /// z3 stopped on its own (it crashed: seen on macOS on ARM): writing to it fails, and the check
+    /// that follows is answered as one that hung, by a fresh process (see readFirstLine).
+    let mutable broken = false
+    let mutable stopped = false
     let raw (command: string) =
         if cancelled then raise (SmtFailure "cancelled")
         log |> Option.iter (fun w -> w.WriteLine command)
-        input.WriteLine command
+        try input.WriteLine command with :? IOException -> broken <- true
 
     let replayFrames () =
         for k in 0 .. frames.Count - 1 do
@@ -212,12 +216,29 @@ type Session(z3Path: string, timeoutMs: int, log: TextWriter option, cancel: Thr
         input <- proc.StandardInput
         output <- proc.StandardOutput
         input.AutoFlush <- false
+        broken <- false
         replayFrames ()
         dirty <- false
 
+    /// The first line of the answer to a check; None when z3 hung (past the limit) or stopped: it is
+    /// then replaced by a fresh process holding the same context, and `stopped` says which.
     let readFirstLine () : string option =
+        stopped <- false
+        let flushed = try input.Flush(); true with :? IOException -> false
+        if (broken || not flushed) && not cancelled then
+            log |> Option.iter (fun w -> w.WriteLine "; z3 stopped")
+            stopped <- true
+            replaceProcess Threading.Tasks.Task.CompletedTask
+            None
+        else
         let t = output.ReadLineAsync()
-        if t.Wait(waitMsWith currentTimeout currentFactor) then Some t.Result
+        if t.Wait(waitMsWith currentTimeout currentFactor) then
+            if isNull t.Result && not cancelled then
+                log |> Option.iter (fun w -> w.WriteLine "; z3 stopped")
+                stopped <- true
+                replaceProcess t
+                None
+            else Some t.Result
         elif cancelled then raise (SmtFailure "cancelled")
         else
             replaceProcess t
@@ -247,13 +268,12 @@ type Session(z3Path: string, timeoutMs: int, log: TextWriter option, cancel: Thr
     let mutable timedOut = false
 
     let readResult () =
-        input.Flush()
         let mutable restarted = false
         let result =
             match readFirstLine () with
             | None ->
-                restarted <- true // by the watchdog
-                Unknown "timeout"
+                restarted <- true // by the watchdog, or because z3 stopped
+                if stopped then Unknown "z3 stopped" else Unknown "timeout"
             | Some first ->
             match readAnswerFrom (Some first) with
             | "sat" -> Sat
@@ -355,7 +375,8 @@ type Session(z3Path: string, timeoutMs: int, log: TextWriter option, cancel: Thr
         if terms.IsEmpty || timedOut then []
         else
             s.Raw("(get-value (" + String.Join(" ", terms) + "))")
-            input.Flush()
+            (try input.Flush() with :? IOException -> broken <- true)
+            if broken then [] else
             try
                 match readValuesWithin valuesLimitMs with
                 | None -> []

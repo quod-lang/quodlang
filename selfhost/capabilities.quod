@@ -1,0 +1,424 @@
+// The rules of the capabilities, written in Quod (src/Quod/Capabilities.fs, `check`): a function
+// writes to the console only through a `console.Console` it receives, and for the model of the
+// proofs (the lines written, the files, the requests sent) to be true of the real console, a
+// capability is used once (each operation hands back the next one), cannot be built by a program,
+// cannot be read in code, and is kept nowhere but in a variable, a parameter, a result or a tuple.
+// The modules of the capabilities themselves are trusted: their own functions are not checked.
+
+import strings
+import style
+import typed
+
+// --- the types -----------------------------------------------------------------------------------
+
+fn capability_names() -> seq<string> {
+  ["console.Console", "files.Files", "clock.Clock", "rand.Rand", "net.Net", "process.Process"]
+}
+
+// The functions that read the model: contracts only.
+fn model_functions() -> seq<string> {
+  ["console.written", "console.pending", "files.contents", "clock.last", "net.sent", "process.ran"]
+}
+
+fn is_capability_data(t: typed.Ty) -> bool {
+  match t {
+    TData(n) => listed(capability_names(), n, 0),
+    _ => false,
+  }
+}
+
+// Is a capability held by a value of this type (itself, or a tuple that holds one)?
+fn is_capability(fuel: nat, t: typed.Ty) -> bool
+  decreases fuel, 0
+{
+  if fuel == 0 { false }
+  else {
+    match t {
+      TData(n) => listed(capability_names(), n, 0),
+      TTuple(ts) => any_capability(fuel - 1, ts, 0),
+      _ => false,
+    }
+  }
+}
+
+fn any_capability(fuel: nat, ts: seq<typed.Ty>, k: nat) -> bool
+  decreases fuel, 1, len(ts) - k
+{
+  k < len(ts) && (is_capability(fuel, ts[k]) || any_capability(fuel, ts, k + 1))
+}
+
+// A type that keeps a capability where it could be copied or forgotten: a collection, a type
+// argument, a field.
+fn stores(data: map<string, typed.Data>, fuel: nat, t: typed.Ty) -> bool
+  decreases fuel, 0
+{
+  if fuel == 0 { false }
+  else {
+    match t {
+      TSeq(e) => is_capability(100, e) || stores(data, fuel - 1, e),
+      TSet(e) => is_capability(100, e) || stores(data, fuel - 1, e),
+      TMap(k, v) => is_capability(100, k) || is_capability(100, v) || stores(data, fuel - 1, k) || stores(data, fuel - 1, v),
+      TTuple(ts) => any_stores(data, fuel - 1, ts, 0),
+      TData(n) =>
+        if listed(capability_names(), n, 0) { false }
+        else if n in data { any_held(data, fuel - 1, data[n].args, 0) }
+        else { false },
+      _ => false,
+    }
+  }
+}
+
+fn any_stores(data: map<string, typed.Data>, fuel: nat, ts: seq<typed.Ty>, k: nat) -> bool
+  decreases fuel, 1, len(ts) - k
+{
+  k < len(ts) && (stores(data, fuel, ts[k]) || any_stores(data, fuel, ts, k + 1))
+}
+
+// A type argument that is a capability, or that stores one.
+fn any_held(data: map<string, typed.Data>, fuel: nat, ts: seq<typed.Ty>, k: nat) -> bool
+  decreases fuel, 1, len(ts) - k
+{
+  k < len(ts) && (is_capability(100, ts[k]) || stores(data, fuel, ts[k]) || any_held(data, fuel, ts, k + 1))
+}
+
+fn in_module(name: string) -> bool {
+  strings.starts_with(name, "console.") || strings.starts_with(name, "files.") || strings.starts_with(name, "clock.")
+  || strings.starts_with(name, "rand.") || strings.starts_with(name, "net.") || strings.starts_with(name, "process.")
+}
+
+fn listed(xs: seq<string>, x: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == x || listed(xs, x, k + 1))
+}
+
+// --- the messages --------------------------------------------------------------------------------
+
+fn stored_message() -> string {
+  "a capability (a Console, a Files, a Clock, a Rand, a Net) cannot be put in a sequence, a map, a set or a type argument: it is passed and returned"
+}
+
+fn refused(start: nat, stop: nat, fn_name: string, message: string) -> style.Note {
+  style.Note(start, stop, fn_name, "type", "error", "error", "", message)
+}
+
+// --- what has been used --------------------------------------------------------------------------
+
+// The capabilities used so far (a variable, or a part of a tuple, `r.0`), whether the code that
+// follows can be reached, and the errors.
+struct St {
+  used: seq<string>,
+  dead: bool,
+  notes: seq<style.Note>,
+}
+
+// The name of the variable of a key: `r` for `r.0`.
+fn whole(key: string) -> string {
+  let parts = strings.split(key, '.');
+  if len(parts) > 0 { parts[0] } else { key }
+}
+
+fn taken(used: seq<string>, key: string, k: nat) -> bool
+  decreases len(used) - k
+{
+  k < len(used) && (used[k] == key || used[k] == whole(key) || strings.starts_with(used[k], key + ".") || taken(used, key, k + 1))
+}
+
+fn take(st: St, fn_name: string, key: string, start: nat, stop: nat) -> St {
+  let notes = if taken(st.used, key, 0) {
+    st.notes + [refused(start, stop, fn_name, "'" + key + "' is a capability that has already been used: a capability is used once, so go on with the one that the previous call returned, as in 'let c2 = console.say(c, ...)'")]
+  } else { st.notes };
+  St(st.used + [key], st.dead, notes)
+}
+
+// A name given a new value: what was used under it is gone.
+fn released(used: seq<string>, name: string, k: nat) -> seq<string>
+  decreases len(used) - k
+{
+  if k >= len(used) { [] }
+  else if used[k] == name || strings.starts_with(used[k], name + ".") { released(used, name, k + 1) }
+  else { [used[k]] + released(used, name, k + 1) }
+}
+
+fn release(st: St, name: string) -> St {
+  St(released(st.used, name, 0), st.dead, st.notes)
+}
+
+fn with_error(st: St, start: nat, stop: nat, fn_name: string, message: string) -> St {
+  St(st.used, st.dead, st.notes + [refused(start, stop, fn_name, message)])
+}
+
+// Is each of xs in ys?
+fn within(xs: seq<string>, ys: seq<string>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k >= len(xs) || (listed(ys, xs[k], 0) && within(xs, ys, k + 1))
+}
+
+// The branches of an if or a match, each as (what it used, whether it ends in a return): what is
+// used in any is used after, and a branch that returns counts for nothing. When all return, what
+// follows cannot be reached.
+struct Branch {
+  used: seq<string>,
+  dead: bool,
+}
+
+fn live_used(bs: seq<Branch>, k: nat) -> seq<string>
+  decreases len(bs) - k
+{
+  if k >= len(bs) { [] }
+  else if bs[k].dead { live_used(bs, k + 1) }
+  else { bs[k].used + live_used(bs, k + 1) }
+}
+
+fn all_dead(bs: seq<Branch>, k: nat) -> bool
+  decreases len(bs) - k
+{
+  k >= len(bs) || (bs[k].dead && all_dead(bs, k + 1))
+}
+
+fn join(st: St, bs: seq<Branch>) -> St {
+  if all_dead(bs, 0) { St(st.used, true, st.notes) }
+  else { St(live_used(bs, 0), false, st.notes) }
+}
+
+// --- the code ------------------------------------------------------------------------------------
+
+struct Fx {
+  data: map<string, typed.Data>,
+  fn_name: string,
+}
+
+fn walk(fx: Fx, fuel: nat, e: typed.TExpr, st: St) -> St
+  decreases fuel, 0
+{
+  if fuel == 0 { st }
+  else {
+    match e.kind {
+      KVar(n) => if is_capability(100, e.ty) { take(st, fx.fn_name, n, e.start, e.stop) } else { st },
+      KProj(x, k) => proj(fx, fuel - 1, e, x, k, st),
+      KCall(name, args) =>
+        if listed(model_functions(), name, 0) {
+          with_error(st, e.start, e.stop, fx.fn_name, "'" + name + "' reads the model of a capability, for contracts: code cannot read it (what was written, what is left to read, what the files hold, the last reading of the clock, the requests sent)")
+        }
+        else { walks(fx, fuel - 1, args, 0, st) },
+      KCons(_, args) =>
+        if is_capability_data(e.ty) { with_error(st, e.start, e.stop, fx.fn_name, "a capability (a Console, a Files, a Clock, a Rand, a Net) cannot be built: a program receives it, from whoever runs it") }
+        else { walks(fx, fuel - 1, args, 0, st) },
+      KField(x, _, _) =>
+        if is_capability_data(x.ty) { with_error(st, e.start, e.stop, fx.fn_name, "the model of a capability (the lines of a Console, the files of a Files, the last reading of a Clock, the requests of a Net) is read in contracts, with console.written(c), files.contents(f), clock.last(c) or net.sent(n); code cannot read it") }
+        else { walk(fx, fuel - 1, x, st) },
+      KIf(c, a, b) => if_walk(fx, fuel - 1, c, a, b, st),
+      KMatch(x, arms) => match_walk(fx, fuel - 1, x, arms, st),
+      _ => walks(fx, fuel - 1, style.children(e), 0, st),
+    }
+  }
+}
+
+// x.k: a part of a tuple that holds a capability is used once, as a variable is.
+fn proj(fx: Fx, fuel: nat, e: typed.TExpr, x: typed.TExpr, k: nat, st: St) -> St
+  decreases fuel, 2
+{
+  match x.kind {
+    KVar(n) =>
+      match x.ty {
+        TTuple(ts) =>
+          if is_capability(100, x.ty) {
+            if k < len(ts) && is_capability(100, ts[k]) { take(st, fx.fn_name, n + "." + strings.int_to_string(k), e.start, e.stop) }
+            else if listed(st.used, n, 0) { with_error(st, e.start, e.stop, fx.fn_name, "'" + n + "' has already been used") }
+            else { st }
+          }
+          else { walk(fx, fuel, x, st) },
+        _ => walk(fx, fuel, x, st),
+      },
+    _ => walk(fx, fuel, x, st),
+  }
+}
+
+// One branch, then the other, each from what was used after the condition.
+fn if_walk(fx: Fx, fuel: nat, c: typed.TExpr, a: typed.TExpr, b: typed.TExpr, st: St) -> St
+  decreases fuel, 2
+{
+  let s1 = walk(fx, fuel, c, st);
+  let sa = walk(fx, fuel, a, s1);
+  let sb = walk(fx, fuel, b, St(s1.used, s1.dead, sa.notes));
+  join(sb, [Branch(sa.used, false), Branch(sb.used, false)])
+}
+
+fn match_walk(fx: Fx, fuel: nat, x: typed.TExpr, arms: seq<typed.TArm>, st: St) -> St
+  decreases fuel, 2
+{
+  let s1 = walk(fx, fuel, x, st);
+  let r = arms_walk(fx, fuel, arms, 0, s1.used, s1, []);
+  join(r.st, r.branches)
+}
+
+fn walks(fx: Fx, fuel: nat, xs: seq<typed.TExpr>, k: nat, st: St) -> St
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { st } else { walks(fx, fuel, xs, k + 1, walk(fx, fuel, xs[k], st)) }
+}
+
+struct Arms {
+  st: St,
+  branches: seq<Branch>,
+}
+
+// Each arm from what was used before the match.
+fn arms_walk(fx: Fx, fuel: nat, arms: seq<typed.TArm>, k: nat, start: seq<string>, st: St, acc: seq<Branch>) -> Arms
+  decreases fuel, 1, len(arms) - k
+{
+  if k >= len(arms) { Arms(st, acc) }
+  else {
+    let s = walk(fx, fuel, arms[k].body, St(start, st.dead, st.notes));
+    arms_walk(fx, fuel, arms, k + 1, start, s, acc + [Branch(s.used, false)])
+  }
+}
+
+// --- the statements ------------------------------------------------------------------------------
+
+fn is_lemma_binding(n: string) -> bool {
+  strings.starts_with(n, "lemma.")
+}
+
+fn stmts(fx: Fx, fuel: nat, items: seq<typed.TStmt>, k: nat, st: St) -> St
+  decreases fuel, 1, len(items) - k
+{
+  if k >= len(items) || st.dead { st } else { stmts(fx, fuel, items, k + 1, stmt(fx, fuel, items[k], st)) }
+}
+
+fn stmt(fx: Fx, fuel: nat, s: typed.TStmt, st: St) -> St
+  decreases fuel, 0
+{
+  if fuel == 0 { st }
+  else {
+    match s.kind {
+      TLet(_, n, ty, v) =>
+        if is_lemma_binding(n) { st }
+        else if stores(fx.data, 100, ty) { release(walk(fx, fuel - 1, v, with_error(st, s.start, s.stop, fx.fn_name, stored_message())), n) }
+        else { release(walk(fx, fuel - 1, v, st), n) },
+      TAssign(n, v) => release(walk(fx, fuel - 1, v, st), n),
+      TIf(c, a, b) => if_stmt(fx, fuel - 1, c, a, b, st),
+      TWhile(c, _, _, body) => while_stmt(fx, fuel - 1, s, c, body, st),
+      TAssert(_) => st,
+      TReturn(e) => returned(walk(fx, fuel - 1, e, st)),
+    }
+  }
+}
+
+fn returned(st: St) -> St {
+  St(st.used, true, st.notes)
+}
+
+fn if_stmt(fx: Fx, fuel: nat, c: typed.TExpr, a: seq<typed.TStmt>, b: seq<typed.TStmt>, st: St) -> St
+  decreases fuel, 2
+{
+  let s1 = walk(fx, fuel, c, st);
+  let sa = stmts(fx, fuel, a, 0, s1);
+  let sb = stmts(fx, fuel, b, 0, St(s1.used, false, sa.notes));
+  join(sb, [Branch(sa.used, sa.dead), Branch(sb.used, sb.dead)])
+}
+
+// A loop: each turn must end with the capabilities it started with. What the body declared is
+// gone at the end of the turn (`let r = read_line(d)`, then `d = r.0`).
+fn while_stmt(fx: Fx, fuel: nat, s: typed.TStmt, c: typed.TExpr, body: seq<typed.TStmt>, st: St) -> St
+  decreases fuel, 2
+{
+  let s1 = walk(fx, fuel, c, st);
+  let s2 = stmts(fx, fuel, body, 0, s1);
+  let left = not_local(s2.used, declared(fuel, body, 0), st.used, 0);
+  let notes = if !s2.dead && !within(left, st.used, 0) {
+    s2.notes + [refused(s.start, s.stop, fx.fn_name, "this loop uses a capability and does not hand it back: end the body by assigning the capability it went on with (c = ...), so that each turn starts with one that can be used")]
+  } else { s2.notes };
+  St(s1.used, false, notes)
+}
+
+// The names that the statements declare, those of the branches and of the loops inside too.
+fn declared(fuel: nat, items: seq<typed.TStmt>, k: nat) -> seq<string>
+  decreases fuel, len(items) - k
+{
+  if fuel == 0 || k >= len(items) { [] }
+  else {
+    (match items[k].kind {
+       TLet(_, n, _, _) => [n],
+       TIf(_, a, b) => declared(fuel - 1, a, 0) + declared(fuel - 1, b, 0),
+       TWhile(_, _, _, b) => declared(fuel - 1, b, 0),
+       _ => [],
+     }) + declared(fuel, items, k + 1)
+  }
+}
+
+// What was used, without the keys of the names declared in the body (unless used before the loop).
+fn not_local(used: seq<string>, local: seq<string>, entry: seq<string>, k: nat) -> seq<string>
+  decreases len(used) - k
+{
+  if k >= len(used) { [] }
+  else if listed(local, whole(used[k]), 0) && !listed(entry, used[k], 0) { not_local(used, local, entry, k + 1) }
+  else { [used[k]] + not_local(used, local, entry, k + 1) }
+}
+
+// --- a program -----------------------------------------------------------------------------------
+
+// The errors about the capabilities of a checked program: its types first, then its functions.
+fn check(types: seq<typed.Data>, fns: seq<typed.TFn>) -> seq<style.Note> {
+  let data = data_of(types, 0, map_of([]));
+  type_notes(data, types, 0) + fn_notes(data, fns, 0)
+}
+
+fn data_of(types: seq<typed.Data>, k: nat, acc: map<string, typed.Data>) -> map<string, typed.Data>
+  decreases len(types) - k
+{
+  if k >= len(types) { acc } else { data_of(types, k + 1, put(acc, types[k].name, types[k])) }
+}
+
+// A capability is kept nowhere but in a variable, a parameter, a result or a tuple.
+fn type_notes(data: map<string, typed.Data>, types: seq<typed.Data>, k: nat) -> seq<style.Note>
+  decreases len(types) - k
+{
+  if k >= len(types) { [] }
+  else {
+    (if !listed(capability_names(), types[k].name, 0) && cases_hold(data, types[k].cases, 0) {
+       [refused(0, 0, types[k].name, "'" + types[k].name + "' holds a capability (a Console, a Files, a Clock, a Rand, a Net) in a field: a capability is passed and returned, not stored")]
+     } else { [] }) + type_notes(data, types, k + 1)
+  }
+}
+
+fn cases_hold(data: map<string, typed.Data>, cs: seq<typed.DCase>, k: nat) -> bool
+  decreases len(cs) - k
+{
+  k < len(cs) && (fields_hold(data, cs[k].fields, 0) || cases_hold(data, cs, k + 1))
+}
+
+fn fields_hold(data: map<string, typed.Data>, fs: seq<typed.DField>, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && (is_capability(100, fs[k].ty) || stores(data, 100, fs[k].ty) || fields_hold(data, fs, k + 1))
+}
+
+fn fn_notes(data: map<string, typed.Data>, fns: seq<typed.TFn>, k: nat) -> seq<style.Note>
+  decreases len(fns) - k
+{
+  if k >= len(fns) { [] }
+  else if in_module(fns[k].name) || fns[k].is_lemma { fn_notes(data, fns, k + 1) }
+  else { one_fn(data, fns[k]) + fn_notes(data, fns, k + 1) }
+}
+
+fn one_fn(data: map<string, typed.Data>, f: typed.TFn) -> seq<style.Note> {
+  let fx = Fx(data, f.name);
+  let st = St([], false, param_notes(data, f.name, f.params, 0));
+  let st1 = if stores(data, 100, f.ret) { with_error(st, f.start, f.stop, f.name, stored_message()) } else { st };
+  match f.body {
+    TExprBody(e) => walk(fx, 100000, e, st1).notes,
+    TStmtBody(items) => stmts(fx, 100000, items, 0, st1).notes,
+  }
+}
+
+fn param_notes(data: map<string, typed.Data>, fn_name: string, ps: seq<typed.TParam>, k: nat) -> seq<style.Note>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] }
+  else {
+    (if stores(data, 100, ps[k].ty) { [refused(ps[k].start, ps[k].stop, fn_name, stored_message())] } else { [] })
+    + param_notes(data, fn_name, ps, k + 1)
+  }
+}

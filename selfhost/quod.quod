@@ -9,6 +9,7 @@ import codegen
 import smt
 import concrete
 import style
+import capabilities
 import csharp
 import rust
 import runtimes

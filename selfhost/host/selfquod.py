@@ -24,7 +24,7 @@ if not os.path.exists(os.path.join(PY, 'smt.py')):
                      '    quod build selfhost/quod.quod --target python --timeout 60 --budget 30000 -o selfhost/host/py\n')
     sys.exit(2)
 sys.path.insert(0, PY)
-import parser as quod_parser, typecheck, modules, tree, smt, concrete, codegen, style, csharp, rust
+import parser as quod_parser, typecheck, modules, tree, smt, concrete, codegen, style, capabilities, csharp, rust
 
 VERSION = '1.2.0'
 CAPABILITIES = ('console', 'files', 'clock', 'rand', 'net', 'process')
@@ -433,7 +433,7 @@ def verify(path, timeout, require_contracts):
     prog, texts, errs = load(path)
     if prog is None: return None, errs
     fns = list(prog.fns)
-    refused = [note(texts, n) for n in style.before_proofs(fns)]
+    refused = [note(texts, n) for n in list(style.before_proofs(fns)) + list(capabilities.check(list(prog.types), fns))]
     if refused: return None, refused
     data = {d.name: d for d in prog.types}
     def text_of(f):
