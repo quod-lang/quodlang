@@ -37,6 +37,10 @@ jobs:
           rustup target add wasm32-unknown-unknown
           gh release download z3-wasm-4.12.1 --pattern 'z3.*' --dir z3wasm
           bash playground/build.sh z3wasm site/playground
+      # the same WebAssembly as in the browser, run by Node on the examples: a broken playground is not
+      # published, and the examples and their verdicts go into the page as static HTML
+      - name: Check the playground
+        run: node playground/check.mjs site/playground
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

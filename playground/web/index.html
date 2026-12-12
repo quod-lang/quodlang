@@ -24,6 +24,8 @@
   #report .warn { color: var(--muted); }
   #report a { cursor: pointer; }
   .note { color: var(--muted); font-size: .95rem; }
+  #examples article { margin: 2rem 0; }
+  #examples pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -63,6 +65,13 @@ Everything runs in your browser: the compiler, written in Quod, and the Z3 solve
 <p class="note">Ctrl+Enter checks. Each proof obligation gets 10 seconds; the command line (<code>quod check</code>) is faster
 and runs the program's tests too. The program stays in this browser (it is kept for your next visit; Share link puts it in the link itself); the
 standard library (<code>option</code>, <code>strings</code>, <code>maps</code>…) can be imported, other files cannot.</p>
+
+<section id="examples">
+<h2>The examples, checked</h2>
+<p>The programs of the menu, with what the checker says of each: computed by this playground when the page was
+published.</p>
+<!-- the examples and their verdicts, written by playground/check.mjs -->
+</section>
 </main>
 <footer>
   Quod is free: compiler under Apache 2.0, specification under CC BY 4.0.
