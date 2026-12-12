@@ -836,3 +836,16 @@ the type checker, unions of sets of names), and `quod run` of a long loop about 
 evaluator builds its state again at each step). For a program of ordinary size the native quod is
 faster, since it starts at once. With these changes, three proofs of rust.quod (sub, block, value)
 and one of codegen.gen_items need `--timeout 60`.
+
+## Built by itself (2026-12-12, after 1.2.0)
+
+The release workflow no longer needs the F# compiler to build the native one. Stage 0 is the native
+quod of the latest release (found from the redirect of releases/latest, for the runner's system):
+it writes selfhost/quod.quod as Rust (--int big --skip-proofs), cargo builds it (stage 1), and
+stage 1 writes its own Rust. The same Rust: stage 1 is shipped. Another Rust (the Rust generator
+changed since the latest release): stage 2 is built from it and must write the same Rust again, or
+the workflow fails. When stage 0 cannot read the sources (a construction newer than the latest
+release), the F# compiler writes the first Rust, with a warning. The F# compiler is still tested,
+and the workflow says whether it writes the same Rust as the compiler in Quod. First run, on the
+three systems with quod 1.2.0 as stage 0: fixpoint at stage 1, and the F# compiler writes the same
+Rust (19 files).
