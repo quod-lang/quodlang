@@ -567,6 +567,49 @@ let ``a net is used once, cannot be built, and cannot be read in code`` () =
     rejected "reads the model" "import net\n\nfn bad(n: net.Net) -> int {\n  len(net.sent(n))\n}\n"
     rejected "cannot be put in a sequence" "import net\n\nfn bad(n: net.Net) -> seq<net.Net> {\n  [n]\n}\n"
 
+// --- other programs ------------------------------------------------------------------------------
+
+let private oneRun =
+    "import process\n\nfn ask(p: process.Process, text: string) -> (process.Process, int, string, string)\n"
+    + "  ensures process.ran(result.0) == process.ran(p) + [(\"tool\", [\"-a\", \"b c\"], text)]\n  loose (a, b) => true\n"
+    + "{\n  process.run(p, \"tool\", [\"-a\", \"b c\"], text)\n}\n"
+
+[<Fact>]
+let ``a process is used once, cannot be built, and cannot be read in code`` () =
+    verified oneRun
+    rejected "has already been used" "import process\n\nfn bad(p: process.Process) -> (process.Process, int, string, string) {\n  let a = process.run(p, \"x\", [], \"\");\n  process.run(p, \"x\", [], \"\")\n}\n"
+    rejected "cannot be built" "import process\n\nfn bad(p: process.Process) -> process.Process {\n  process.Process([], [])\n}\n"
+    rejected "reads the model" "import process\n\nfn bad(p: process.Process) -> int {\n  len(process.ran(p))\n}\n"
+
+[<Fact>]
+let ``the generated Python runs the programs it was given only, by name`` () =
+    withMain oneRun (fun dir outcome ->
+        match outcome with
+        | Checked(typed, r) ->
+            match generate (Python false) (Path.Combine(dir, "main.quod")) typed r false with
+            | Result.Error why -> failwith why
+            | Ok g ->
+                File.WriteAllText(Path.Combine(dir, "main.py"), g.Code)
+                for m, text in g.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
+                // python itself, under the name "tool": it prints its arguments and what it read
+                let driver =
+                    [ "import sys, main, process"
+                      "p = process.Process({'tool': sys.executable}, run=lambda path, args, text: process._quod_start(path, ['-c', 'import sys; print(sys.argv[1:], sys.stdin.read())'] + args, text))"
+                      "r = main.ask(p, 'in')"
+                      "print(r[1], r[2].strip(), r[3] == '')"
+                      "r = main.ask(process.Process({}), 'in')"
+                      "print(r[1], r[3])" ]
+                File.WriteAllText(Path.Combine(dir, "driver.py"), String.Join("\n", driver))
+                let psi = Diagnostics.ProcessStartInfo("python", "driver.py")
+                psi.WorkingDirectory <- dir
+                psi.RedirectStandardOutput <- true
+                psi.UseShellExecute <- false
+                use p = Diagnostics.Process.Start psi
+                let out = p.StandardOutput.ReadToEnd().Replace("\r", "")
+                p.WaitForExit()
+                Assert.Equal("0 ['-a', 'b c'] in True\n-1 the program 'tool' is not one that this Process may run\n", out)
+        | other -> failwithf "%A" other)
+
 [<Fact>]
 let ``the generated Python sends to the hosts it was given only, and keeps the status the proofs rely on`` () =
     withMain oneGet (fun dir outcome ->

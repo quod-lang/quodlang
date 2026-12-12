@@ -386,6 +386,28 @@ fn announce(n: net.Net) -> net.Net
 - **`quod_run` of the MCP server never sends a request.** It takes a `Net` as the replies it will get, in order, `[[200, "hello"], [404, "no"]]` (`[]` for none), and returns the requests the program asked for: the model replays, so a test is the same each time and needs no network. With no reply left, a request fails with the status 0 and the reason `no reply to replay`.
 - **What the model leaves out.** The proofs say nothing of what the server does with a request, of what a request costs, or of two requests that cross; and they do not know whether a request sent was received: a status 0 can follow a request that reached the server.
 
+### Capabilities: other programs
+
+*New after 1.2.0 (step 2 of [the design note](../docs/design/process.fr.md)).* `import process` gives the type `process.Process` and one operation, which runs a program, gives it a text on its input, waits for its end, and returns the `Process` that follows, the exit code, the output and the error output:
+
+```rust
+import process
+
+fn version(p: process.Process) -> (process.Process, string)
+  ensures process.ran(result.0) == process.ran(p) + [("z3", ["-version"], "")]
+  loose (a, b) => true
+{
+  let r = process.run(p, "z3", ["-version"], "");
+  (r.0, r.2)
+}
+```
+
+- **Programs are names, not paths.** The program asks for `"z3"`; whoever runs it says which executable that name is, and **a name that was not given does not run**: the exit code is -1 and the error output says why (-1 too when the program does not start). The arguments are passed as they are, without a shell.
+- **The most powerful capability.** A program allowed here can do all that it does: give only programs whose every use by the Quod program is acceptable (z3 reads a file if it is asked to; a shell runs anything). The list of the names allowed is the only barrier.
+- **The model** is the list of the runs, `process.ran(p)` in contracts, each as `(name, arguments, input)`. What a program answers is its own: the proofs know nothing of the exit code, the output or the error output, so a function that returns them declares its freedom with `loose`. Used once, not built, not read in code, like the other capabilities.
+- **`quod run file.quod --allow-program z3=/usr/bin/z3`** (repeat the option for several) lets the program run that executable under that name; **by default it runs none**. `quod_run` of the MCP server never runs a program: it takes a `Process` as the array of the replies it will get, in order (`[[0, "sat\n", ""]]`, `[]` for none: a run then gets -1 and "no reply to replay"), and returns the runs as `[name, arguments, input]`.
+- **Python:** `process.Process({"z3": "/usr/bin/z3"})`, or `process.Process(programs, run=f)` with `f(path, args, input)` returning `(code, output, error output)` (a test gives its own). **C#:** `new ProcessModule.Process(new Dictionary<string, string> { ["z3"] = "/usr/bin/z3" })`, or with a `Func<string, IReadOnlyList<string>, string, (long, string, string)>`; `ProcessModule.Run`. **Rust:** `process::Process::new(&[("z3", "/usr/bin/z3")])` or `Process::with_run(programs, run)`. Text is UTF-8; the input is written while the outputs are read, so a program that writes much before it has read all does not block.
+
 ### The standard library
 
 Modules written in Quod and proved, embedded in the binary; `import name` finds them after the files next to the program.
@@ -605,7 +627,7 @@ Human-readable by default, JSON with `--json`. One entry per finding:
 ```
 quod check file.quod [--json] [--z3 PATH] [--timeout SECONDS] [--budget SECONDS] [--require-contracts]
 quod build file.quod [--target python|csharp|rust] [--int 64|big] [--namespace NAME] [--check-requires all] [-o DIR] [--runtime-checks] [--require-contracts] [--skip-proofs] [--json]
-quod run file.quod [--function NAME] [--files DIR] [--allow-host HOST] [--header HOST LINE] [-- ARGS]   # check, then run main(c: console.Console) and print what it writes; --allow-host: a host that its requests may reach (none by default); ARGS: given to a main that takes args: seq<string>, and an int main returns last is the exit code
+quod run file.quod [--function NAME] [--files DIR] [--allow-host HOST] [--header HOST LINE] [--allow-program NAME=PATH] [-- ARGS]   # check, then run main(c: console.Console) and print what it writes; --allow-host: a host that its requests may reach (none by default); --allow-program: a program that it may run under NAME (none by default); ARGS: given to a main that takes args: seq<string>, and an int main returns last is the exit code
 quod seal file.quod [--fn NAME]... [--remove NAME]... [--lock FILE] [--accept]   # a person records the contracts in contracts.lock (see Sealed contracts); check, build, run and mcp then refuse a contract that is not the sealed one or a proved refinement of it; --accept seals the proved proposals only; --lock FILE names the lock
 quod mcp [--require-contracts] [--lock FILE]  # check, build, run and the reference, served to an AI agent (MCP, stdio)
 quod reference [SECTION]   # the language reference, or one section of it

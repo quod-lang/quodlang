@@ -521,11 +521,11 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
     member g.Check(sb: StringBuilder, indent: string, e: TExpr, what: string, f: TFn) =
         let text = Printer.exprText (toSyntax e)
         // the model of a capability is not in the code: such a contract is the proofs' alone
-        if [ "console.written("; "console.pending("; "files.contents("; "clock.last("; "net.sent(" ] |> List.exists text.Contains then
+        if [ "console.written("; "console.pending("; "files.contents("; "clock.last("; "net.sent("; "process.ran(" ] |> List.exists text.Contains then
             sb.Append(indent).Append("// not checked: `").Append(text).Append("` reads the model of a capability\n") |> ignore
         else
         let shown =
-            (f.Params |> List.filter (fun p -> not (holdsType (function TyData d -> List.contains d.DataName [ "console.Console"; "files.Files"; "clock.Clock"; "rand.Rand"; "net.Net" ] | _ -> false) p.Ty)) |> List.map (fun p -> p.Name, rsName p.Name))
+            (f.Params |> List.filter (fun p -> not (holdsType (function TyData d -> List.contains d.DataName [ "console.Console"; "files.Files"; "clock.Clock"; "rand.Rand"; "net.Net"; "process.Process" ] | _ -> false) p.Ty)) |> List.map (fun p -> p.Name, rsName p.Name))
             @ (if what = "postcondition" then [ "result", "quod_result" ] else [])
         let message = f.Name + ": " + what + " `" + text + "` does not hold (not proved by quod: checked at run time)"
         let format = shown |> List.mapi (fun k (n, _) -> (if k = 0 then "; " else ", ") + n + " = {:?}") |> String.concat ""
@@ -1250,9 +1250,62 @@ fn reply(r: (i64, String)) -> (i64, quod_rt::Seq<char>) {
     let lines = lines(n, &url, headers);
     let body: String = body.iter().collect();
     let (status, text) = reply((n.send)("POST", &url, &lines, Some(&body)));
-    (n.clone(), INT(status), text)""" ]) ]
+    (n.clone(), INT(status), text)""" ])
+        "process",
+        ("""use std::collections::HashMap;
+use std::io::Write;
+use std::rc::Rc;
 
-/// The Rust module of a capability (console, files, clock, rand, net): its type and functions written by hand, with
+/// What runs a program: (path of the executable, arguments, input) -> (exit code, output, error output).
+pub type Run = Rc<dyn Fn(&str, &[String], &str) -> (i64, String, String)>;
+
+/// What a program runs other programs through. `Process::new(programs)` runs those of the list, by name (name, path
+/// of the executable): a name that is not there does not run (exit code -1); `Process::with_run(programs, run)` runs
+/// them through a function (a test gives its own). run hands back the same Process: the proofs call it the next one,
+/// because a Process is used once.
+#[derive(Clone)]
+pub struct Process {
+    programs: HashMap<String, String>,
+    run: Run,
+}
+
+impl Process {
+    pub fn new(programs: &[(&str, &str)]) -> Process { Process::with_run(programs, Rc::new(start)) }
+    pub fn with_run(programs: &[(&str, &str)], run: Run) -> Process {
+        Process { programs: programs.iter().map(|(n, p)| (n.to_string(), p.to_string())).collect(), run }
+    }
+}
+
+/// The program, run: its input is written while its outputs are read, so that none of them waits on a full pipe.
+fn start(path: &str, args: &[String], input: &str) -> (i64, String, String) {
+    use std::process::{Command, Stdio};
+    let mut child = match Command::new(path).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        Ok(c) => c,
+        Err(e) => return (-1, String::new(), format!("the program cannot start: {}", e)),
+    };
+    let mut stdin = child.stdin.take().expect("the input of the program");
+    let text = input.to_string();
+    let feed = std::thread::spawn(move || { let _ = stdin.write_all(text.as_bytes()); });
+    let done = match child.wait_with_output() {
+        Ok(o) => o,
+        Err(e) => return (-1, String::new(), format!("the program cannot be waited for: {}", e)),
+    };
+    let _ = feed.join();
+    (done.status.code().map_or(-1, |c| c as i64), String::from_utf8_lossy(&done.stdout).into_owned(), String::from_utf8_lossy(&done.stderr).into_owned())
+}
+""",
+         Map.ofList [
+             "run", """    let name: String = name.iter().collect();
+    let path = match p.programs.get(&name) {
+        Some(x) => x.clone(),
+        None => return (p.clone(), INT(-1), "".chars().collect(), format!("the program '{}' is not one that this Process may run", name).chars().collect()),
+    };
+    let args: Vec<String> = args.iter().map(|a| a.iter().collect()).collect();
+    let input: String = input.iter().collect();
+    let (code, out, err) = (p.run)(&path, &args, &input);
+    (p.clone(), INT(code), out.chars().collect(), err.chars().collect())""" ]) ]
+
+/// The Rust module of a capability (console, files, clock, rand, net, process): its type and functions written by hand, with
 /// the signatures of the typed module, so that the program calls them as any other module's.
 let capabilityModule (sourceFile: string) (prog: TProgram) (m: string) (root: string) (bigIntegers: bool) : Result<string, string> =
     match capabilityBodies.TryFind m with

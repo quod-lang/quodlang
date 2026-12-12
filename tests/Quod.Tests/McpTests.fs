@@ -326,6 +326,20 @@ let ``quod_run replays a clock and a source of random numbers from the numbers i
     let lasted, _ = call "quod_run" (withArgs program "\"function\": \"elapsed\", \"args\": [100]")
     Assert.Equal("[102,1]", lasted.GetProperty("result").GetRawText())
 
+/// After 1.2.0: quod_run never runs a program: a Process is given the replies it will get, and gives back the runs it was asked for.
+[<Fact>]
+let ``quod_run replays the replies it is given to a process and reports the runs`` () =
+    let program =
+        "import process\n\nfn ask(p: process.Process) -> (process.Process, int, string, string)\n  ensures process.ran(result.0) == process.ran(p) + [(\"z3\", [\"-in\"], \"(check-sat)\")]\n  loose (a, b) => true\n{\n  process.run(p, \"z3\", [\"-in\"], \"(check-sat)\")\n}\n"
+    let ok, _ = call "quod_run" (withArgs program "\"function\": \"ask\", \"args\": [[[0, \"sat\", \"\"]]]")
+    Assert.Equal("ok", ok.GetProperty("status").GetString())
+    Assert.Equal("[[[\"z3\",[\"-in\"],\"(check-sat)\"]],0,\"sat\",\"\"]", ok.GetProperty("result").GetRawText().Replace(" ", ""))
+    let none, _ = call "quod_run" (withArgs program "\"function\": \"ask\", \"args\": [[]]")
+    // nothing to replay: the run fails, with a reason, and the exit code is -1
+    let r = none.GetProperty("result")
+    Assert.Equal(-1, r[1].GetInt32())
+    Assert.Equal("no reply to replay", r[3].GetString())
+
 /// 0.10: quod_run never sends a request: a Net is given the replies it will get, and gives back the requests it was asked to send.
 [<Fact>]
 let ``quod_run replays the replies it is given to a net and reports the requests`` () =

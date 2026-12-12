@@ -3101,6 +3101,7 @@ fn capability_fields(name: string) -> seq<string> {
   else if name == "clock.Clock" { ["last"] }
   else if name == "rand.Rand" { ["state"] }
   else if name == "net.Net" { ["sent", "replies"] }
+  else if name == "process.Process" { ["runs", "replies"] }
   else { [] }
 }
 
@@ -3515,8 +3516,8 @@ fn comp_lines(v: V, f: typed.TFn, r1: string, r2: string, assume: seq<string>, s
 }
 
 // A 'loose' whose relation holds for any two results (total), or whose parts each concern one
-// result only, declares every result acceptable. Not for a function given a Clock, a Rand or a
-// Net: its freedom is the host's.
+// result only, declares every result acceptable. Not for a function given a Clock, a Rand, a Net
+// or a Process: its freedom is the host's.
 fn loose_verdict(data: map<string, typed.Data>, f: typed.TFn, total: bool) -> option.Option<Diag> {
   match f.relax {
     Some(l) =>
@@ -3550,7 +3551,7 @@ fn relates_any(data: map<string, typed.Data>, l: typed.TLoose, cs: seq<typed.TEx
 fn from_host(ps: seq<typed.TParam>, k: nat) -> bool
   decreases len(ps) - k
 {
-  k < len(ps) && (ps[k].ty == typed.TData("clock.Clock") || ps[k].ty == typed.TData("rand.Rand") || ps[k].ty == typed.TData("net.Net") || from_host(ps, k + 1))
+  k < len(ps) && (ps[k].ty == typed.TData("clock.Clock") || ps[k].ty == typed.TData("rand.Rand") || ps[k].ty == typed.TData("net.Net") || ps[k].ty == typed.TData("process.Process") || from_host(ps, k + 1))
 }
 
 // What to report of the completeness check: the solver's answer, and a confirmed witness of two

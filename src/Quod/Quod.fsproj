@@ -33,6 +33,7 @@
     <EmbeddedResource Include="..\..\stdlib\clock.quod" LogicalName="stdlib/clock.quod" />
     <EmbeddedResource Include="..\..\stdlib\rand.quod" LogicalName="stdlib/rand.quod" />
     <EmbeddedResource Include="..\..\stdlib\net.quod" LogicalName="stdlib/net.quod" />
+    <EmbeddedResource Include="..\..\stdlib\process.quod" LogicalName="stdlib/process.quod" />
   </ItemGroup>
 
   <ItemGroup>

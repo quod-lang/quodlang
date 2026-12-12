@@ -913,7 +913,7 @@ struct Out {
 
 // The capability types: their values are not shown in the message of a check.
 fn is_capability_type(n: string) -> bool {
-  n in set_of(["console.Console", "files.Files", "clock.Clock", "rand.Rand", "net.Net"])
+  n in set_of(["console.Console", "files.Files", "clock.Clock", "rand.Rand", "net.Net", "process.Process"])
 }
 
 fn holds_capability(d: map<string, typed.Data>, t: typed.Ty, depth: nat, seen: set<string>) -> bool
@@ -990,7 +990,7 @@ fn has_text(s: string, p: string) -> bool {
 // Does the text of a contract read the model of a capability? Such a contract is the proofs' alone.
 fn reads_model(text: string) -> bool {
   has_text(text, "console.written(") || has_text(text, "console.pending(") || has_text(text, "files.contents(")
-  || has_text(text, "clock.last(") || has_text(text, "net.sent(")
+  || has_text(text, "clock.last(") || has_text(text, "net.sent(") || has_text(text, "process.ran(")
 }
 
 // A contract checked at run time: a panic that names the function, the property and the values.

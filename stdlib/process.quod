@@ -1,0 +1,33 @@
+// Other programs, as a capability: a function runs a program only through a Process it receives. A Process is used
+// once, like a Console, and it is made by whoever runs the program with the programs it may run, by name: the host
+// knows which executable a name stands for, and a name it was not given does not run. This is the most powerful of
+// the capabilities: a program allowed here can do all that it does (z3 reads a file if it is asked to), so the host
+// gives only the programs it trusts with what the Quod program may ask of them. Only text goes in and out.
+// The model is the list of the runs, `process.ran(p)` in contracts, each as (name, arguments, input). Of what a
+// program answers the proofs know nothing: its exit code (-1 when the name is not allowed or the program does not
+// start: the error output says why), its output and its error output are the program's, so a function that returns
+// them declares its freedom with `loose`.
+struct Process {
+  runs: seq<(string, seq<string>, string)>,
+  replies: seq<(int, string, string)>,
+}
+
+// The runs so far (in contracts only), each as (name, arguments, input).
+fn ran(p: Process) -> seq<(string, seq<string>, string)>
+{
+  p.runs
+}
+
+// Runs the program allowed under `name` with the arguments, gives it `input` and waits for its end: the Process
+// that follows, the exit code (-1 if the name is not allowed or the program does not start), the output and the
+// error output. In a replay (quod_run), the replies are those that the caller gave, in order.
+fn run(p: Process, name: string, args: seq<string>, input: string) -> (Process, int, string, string)
+  ensures ran(result.0) == ran(p) + [(name, args, input)]
+  loose (a, b) => true
+{
+  if len(p.replies) == 0 {
+    return (Process(p.runs + [(name, args, input)], p.replies), -1, "", "no reply to replay");
+  }
+  let r = p.replies[0];
+  return (Process(p.runs + [(name, args, input)], p.replies[1..]), r.0, r.1, r.2);
+}

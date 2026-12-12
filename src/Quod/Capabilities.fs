@@ -24,11 +24,14 @@ let randType = "rand.Rand"
 /// The network, by its flattened name.
 let netType = "net.Net"
 
+/// Other programs, by their flattened name.
+let processType = "process.Process"
+
 /// Every capability type: a struct of a module of the standard library, which only that module builds.
-let capabilityTypes = set [ capabilityType; filesType; clockType; randType; netType ]
+let capabilityTypes = set [ capabilityType; filesType; clockType; randType; netType; processType ]
 
 /// The functions that read the model: contracts only.
-let private modelFunctions = set [ "console.written"; "console.pending"; "files.contents"; "clock.last"; "net.sent" ]
+let private modelFunctions = set [ "console.written"; "console.pending"; "files.contents"; "clock.last"; "net.sent"; "process.ran" ]
 
 let private isCapabilityData (t: Ty) = match t with TyData d -> capabilityTypes.Contains d.DataName | _ -> false
 
@@ -50,7 +53,7 @@ let rec private storesCapability (t: Ty) =
     | _ -> false
 
 let private inModule (name: string) =
-    name.StartsWith "console." || name.StartsWith "files." || name.StartsWith "clock." || name.StartsWith "rand." || name.StartsWith "net."
+    name.StartsWith "console." || name.StartsWith "files." || name.StartsWith "clock." || name.StartsWith "rand." || name.StartsWith "net." || name.StartsWith "process."
 
 let private children (e: TExpr) : TExpr list =
     match e.Kind with
@@ -932,3 +935,168 @@ namespace NAMESPACE
 
 /// NetModule.cs, in the namespace of the program: `new NetModule.Net(hosts)`. On .NET Framework, System.Net.Http is a reference of the project.
 let csharpNetRuntime (ns: string) = csharpNetRuntimeTemplate.Replace("NAMESPACE", ns)
+
+// --- the module `process` in the generated code ------------------------------------------------------
+
+/// process.py: `Process(programs)` runs the programs of the dict, by name (name -> path of the executable); a name that
+/// is not there does not run (exit code -1, the error output says why); `Process(programs, run=f)` runs them through
+/// `f(path, args, input)`, which returns (code, output, error output): a test gives its own.
+let pythonProcessRuntime =
+    """# Written by quod, with the program: the process capability (stdlib/process.quod). Not generated from Quod.
+from __future__ import annotations
+
+import subprocess as _quod_subprocess
+
+
+def _quod_start(path, args, text):
+    # the input is written while the outputs are read, so that none of them waits on a full pipe
+    try:
+        done = _quod_subprocess.run([path] + list(args), input=text.encode("utf-8"), capture_output=True)
+    except Exception as e:
+        return (-1, "", "the program cannot start: " + str(e))
+    return (done.returncode, done.stdout.decode("utf-8", errors="replace"), done.stderr.decode("utf-8", errors="replace"))
+
+
+class Process:
+    # What a program runs other programs through. Process(programs) runs those of the dict, by name (name -> path of
+    # the executable): a name that is not there does not run (exit code -1); Process(programs, run=f) runs them
+    # through f(path, args, input), which returns (code, output, error output): a test gives its own. run returns
+    # the same Process: the proofs call it the next one, because a Process is used once.
+
+    def __init__(self, programs, run=None):
+        self._programs = dict(programs)
+        self._start = _quod_start if run is None else run
+
+
+def run(p: Process, name: str, args, input: str):
+    if not isinstance(p, Process):
+        raise TypeError("a Process is expected")
+    if not isinstance(name, str) or not isinstance(input, str):
+        raise TypeError("a str is expected")
+    path = p._programs.get(name)
+    if path is None:
+        return (p, -1, "", "the program '" + name + "' is not one that this Process may run")
+    code, out, err = p._start(path, list(args), input)
+    return (p, code, out, err)
+
+
+__all__ = ["Process", "run"]
+"""
+
+/// ProcessModule.cs, in the namespace of the program: `new ProcessModule.Process(programs)` runs the programs of the
+/// dictionary, by name (name -> path of the executable).
+let private csharpProcessRuntimeTemplate =
+    """// Written by quod, with the program: the process capability (stdlib/process.quod). Not generated from Quod.
+#pragma warning disable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+namespace NAMESPACE
+{
+    public static class ProcessModule
+    {
+        /// <summary>What a program runs other programs through. Process(programs) runs those of the dictionary, by name (name to path of the executable): a name that is not there does not run (exit code -1); Process(programs, run) runs them through a function (a test gives its own). Run returns the same Process: the proofs call it the next one, because a Process is used once.</summary>
+        public sealed class Process
+        {
+            internal readonly Dictionary<string, string> _programs;
+            internal readonly Func<string, IReadOnlyList<string>, string, (long, string, string)> _run;
+            public Process(IReadOnlyDictionary<string, string> programs) : this(programs, null) { }
+            public Process(IReadOnlyDictionary<string, string> programs, Func<string, IReadOnlyList<string>, string, (long, string, string)> run)
+            {
+                if (programs == null) throw new ArgumentNullException("programs");
+                _programs = programs.ToDictionary(kv => kv.Key, kv => kv.Value);
+                _run = run ?? Start;
+            }
+        }
+        // an argument as the program reads it back from its command line (the rules of the C runtime, which .NET follows on every system)
+        private static string Quote(string a)
+        {
+            if (a.Length > 0 && a.IndexOfAny(new[] { ' ', '\t', '\n', '\v', '"' }) < 0) return a;
+            var b = new StringBuilder("\"");
+            int slashes = 0;
+            foreach (char c in a)
+            {
+                if (c == '\\') { slashes++; continue; }
+                if (c == '"') b.Append('\\', slashes * 2 + 1);
+                else b.Append('\\', slashes);
+                slashes = 0;
+                b.Append(c);
+            }
+            b.Append('\\', slashes * 2).Append('"');
+            return b.ToString();
+        }
+        // the input is written while the outputs are read, so that none of them waits on a full pipe
+        private static (long, string, string) Start(string path, IReadOnlyList<string> args, string input)
+        {
+            try
+            {
+                var utf8 = new UTF8Encoding(false);
+                var info = new System.Diagnostics.ProcessStartInfo(path, string.Join(" ", args.Select(Quote)))
+                {
+                    UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                    StandardOutputEncoding = utf8, StandardErrorEncoding = utf8
+                };
+                using (var p = System.Diagnostics.Process.Start(info))
+                {
+                    var error = p.StandardError.ReadToEndAsync();
+                    var feed = Task.Run(() =>
+                    {
+                        try { var bytes = utf8.GetBytes(input); p.StandardInput.BaseStream.Write(bytes, 0, bytes.Length); p.StandardInput.Close(); }
+                        catch (Exception) { }
+                    });
+                    string output = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit();
+                    feed.Wait();
+                    return (p.ExitCode, output, error.Result);
+                }
+            }
+            catch (Exception e)
+            {
+                return (-1, "", "the program cannot start: " + e.Message);
+            }
+        }
+        /// <summary>Runs the program allowed under the name with the arguments, gives it the input and waits for its end: the Process that follows, the exit code (-1 if the name is not allowed or the program does not start), the output and the error output.</summary>
+        public static (Process, long, string, string) Run(Process p, string name, IReadOnlyList<string> args, string input)
+        {
+            if (p == null) throw new ArgumentNullException("p");
+            if (name == null) throw new ArgumentNullException("name");
+            if (args == null) throw new ArgumentNullException("args");
+            if (input == null) throw new ArgumentNullException("input");
+            string path;
+            if (!p._programs.TryGetValue(name, out path)) return (p, -1, "", "the program '" + name + "' is not one that this Process may run");
+            var r = p._run(path, args, input);
+            return (p, r.Item1, r.Item2 ?? "", r.Item3 ?? "");
+        }
+        private static string _text(IReadOnlyList<int> xs)
+        {
+            if (xs == null) throw new ArgumentNullException("xs");
+            var b = new StringBuilder(xs.Count);
+            for (int i = 0; i < xs.Count; i++) b.Append(char.ConvertFromUtf32(xs[i]));
+            return b.ToString();
+        }
+        private static IReadOnlyList<int> _points(string s)
+        {
+            var r = new List<int>(s.Length);
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) { r.Add(char.ConvertToUtf32(s[i], s[i + 1])); i++; }
+                else if (char.IsSurrogate(s[i])) r.Add(0xFFFD);
+                else r.Add(s[i]);
+            }
+            return r;
+        }
+        internal static (Process, long, IReadOnlyList<int>, IReadOnlyList<int>) _quod_pub_run(Process p, IReadOnlyList<int> name, IReadOnlyList<IReadOnlyList<int>> args, IReadOnlyList<int> input)
+        {
+            if (args == null) throw new ArgumentNullException("args");
+            var r = Run(p, _text(name), args.Select(_text).ToList(), _text(input));
+            return (r.Item1, r.Item2, _points(r.Item3), _points(r.Item4));
+        }
+    }
+}
+"""
+
+/// ProcessModule.cs, in the namespace of the program.
+let csharpProcessRuntime (ns: string) = csharpProcessRuntimeTemplate.Replace("NAMESPACE", ns)

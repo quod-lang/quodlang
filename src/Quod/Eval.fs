@@ -158,6 +158,7 @@ let private capabilityFields (name: string) =
     | "clock.Clock" -> Some [ "last" ]
     | "rand.Rand" -> Some [ "state" ]
     | "net.Net" -> Some [ "sent"; "replies" ]
+    | "process.Process" -> Some [ "runs"; "replies" ]
     | _ -> None
 
 let rec valueText (v: Value) =
@@ -213,6 +214,37 @@ let mutable onSay: string -> unit = ignore
 
 /// Told each line a program that runs says on the error output (console.say_error), as it says it.
 let mutable onSayError: string -> unit = ignore
+
+/// --allow-program NAME=PATH: the programs a program run by `quod run` may run, by name (none by default).
+let mutable allowedPrograms: (string * string) list = []
+
+/// One run of a program, as the generated code does it: its input written while its outputs are read. The exit code,
+/// the output and the error output; -1 and the reason when the name is not allowed or the program does not start.
+let runProgram (name: string) (args: string list) (input: string) : int * string * string =
+    match allowedPrograms |> List.tryFind (fun (n, _) -> n = name) with
+    | None -> -1, "", "the program '" + name + "' is not allowed: quod run <file> --allow-program " + name + "=PATH"
+    | Some(_, path) ->
+        try
+            let utf8 = Text.UTF8Encoding(false)
+            let info =
+                Diagnostics.ProcessStartInfo(path, UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+                                             RedirectStandardOutput = true, RedirectStandardError = true,
+                                             StandardOutputEncoding = utf8, StandardErrorEncoding = utf8)
+            for a in args do info.ArgumentList.Add a
+            use p = Diagnostics.Process.Start info
+            let error = p.StandardError.ReadToEndAsync()
+            let feed =
+                Threading.Tasks.Task.Run(fun () ->
+                    try
+                        let bytes = utf8.GetBytes input
+                        p.StandardInput.BaseStream.Write(bytes, 0, bytes.Length)
+                        p.StandardInput.Close()
+                    with _ -> ())
+            let output = p.StandardOutput.ReadToEnd()
+            p.WaitForExit()
+            feed.Wait()
+            p.ExitCode, output, error.Result
+        with e -> -1, "", "the program cannot start: " + e.Message
 
 /// One client per request: a connection that a server has closed, kept in a pool and used again, fails a POST (which is not
 /// tried again), and "Connection: close" does not stop a client from using a connection for the next request.
@@ -406,6 +438,13 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
                     let entry = VTuple [ valueOfText "POST"; url; body ]
                     VTuple [ VData(n, [ VSeq(sent @ [ entry ]); replies ]); VInt(BigInteger status); valueOfText text ]
                 | _ -> raise (CannotEvaluate("net: not a Net"))
+            | _ when runsStatements && name = "process.run" ->
+                match values with
+                | [ VData(n, [ VSeq runs; replies ]); pname; VSeq args; input ] ->
+                    let code, output, error = runProgram (textOf pname) (args |> List.map textOf) (textOf input)
+                    let entry = VTuple [ pname; VSeq args; input ]
+                    VTuple [ VData(n, [ VSeq(runs @ [ entry ]); replies ]); VInt(BigInteger code); valueOfText output; valueOfText error ]
+                | _ -> raise (CannotEvaluate "process.run: not a Process")
             | _ when runsStatements && name = "rand.below" ->
                 match values with
                 | [ r; VInt n ] when n.Sign > 0 ->

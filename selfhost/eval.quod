@@ -200,6 +200,7 @@ fn capability_fields(name: string) -> seq<string> {
   else if name == "clock.Clock" { ["last"] }
   else if name == "rand.Rand" { ["state"] }
   else if name == "net.Net" { ["sent", "replies"] }
+  else if name == "process.Process" { ["runs", "replies"] }
   else { [] }
 }
 
@@ -449,7 +450,7 @@ fn running(ev: Ev) -> bool {
 
 // The functions whose results the host gives while a program runs.
 fn is_host(name: string) -> bool {
-  name == "clock.ticks" || name == "clock.unix" || name == "rand.below" || name == "net.get" || name == "net.post"
+  name == "clock.ticks" || name == "clock.unix" || name == "rand.below" || name == "net.get" || name == "net.post" || name == "process.run"
 }
 
 // The outcome of an evaluation.

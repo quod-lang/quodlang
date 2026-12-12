@@ -12,7 +12,7 @@ using Quod.Self;
 static class Host
 {
     const string VERSION = "1.2.0";
-    static readonly string[] CAPABILITIES = { "console", "files", "clock", "rand", "net" };
+    static readonly string[] CAPABILITIES = { "console", "files", "clock", "rand", "net", "process" };
     static string Z3 = "";
     static string STDLIB = "";
 
@@ -399,7 +399,7 @@ static class Host
         }
     }
 
-    static readonly string[] Plain = { "console", "files", "clock", "rand", "net", "strings", "option" };
+    static readonly string[] Plain = { "console", "files", "clock", "rand", "net", "process", "strings", "option" };
 
     static Run RunProgram(IReadOnlyDictionary<string, Typed.Data> data, IReadOnlyList<Typed.TFn> fnsList, BigInteger timeout, Func<Typed.TFn, string> textOf, bool requireContracts)
     {
@@ -577,8 +577,8 @@ static class Host
         var errors = ds.Where(d => d.Severity == "error").ToList();
         int failed = errors.Count(d => d.Kind == "proof" && d.Status != "inconclusive");
         int unproved = errors.Count(d => d.Kind == "proof" && d.Status == "inconclusive");
-        int under = errors.Count(d => d.Kind == "completeness");
-        int looseAll = ds.Count(d => d.Status == "loose-accepts-all");
+        int under = errors.Count(d => d.Kind == "completeness" && d.Status != "loose-accepts-all");
+        int looseAll = errors.Count(d => d.Status == "loose-accepts-all");
         var styles = string.Join(", ", STYLES.Select(st => (ds.Count(d => d.Kind == "contract" && d.Status == st.Item1 && !Standard(d.Fn)), st.Item2)).Where(x => x.Item1 > 0).Select(x => x.Item1 + x.Item2));
         string Freedom(string fn)
         {

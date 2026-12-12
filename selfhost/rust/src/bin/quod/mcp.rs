@@ -219,6 +219,7 @@ fn value_json(v: &Value) -> Json {
                 ("files.Files", [Value::VMap { f0: ks, f1: vs }]) => Json::Obj(ks.iter().zip(vs.iter()).map(|(k, x)| (text_of(k), Json::Str(text_of(x)))).collect()),
                 ("console.Console", [lines, _]) => value_json(lines),
                 ("net.Net", [sent, _]) => value_json(sent),
+                ("process.Process", [runs, _]) => value_json(runs),
                 ("clock.Clock" | "rand.Rand", [n]) => value_json(n),
                 _ => Json::Arr(std::iter::once(Json::Str(name.clone())).chain(f1.iter().map(value_json)).collect()),
             }
@@ -241,6 +242,8 @@ fn typed_json(t: &Ty, v: &Value) -> Json {
             typed_json(&Ty::TSeq { f0: std::rc::Rc::new(string_ty()) }, &f1[0]),
         (Ty::TData { f0 }, Value::VData { f0: n, f1 }) if text(f0) == "net.Net" && n == f0 && f1.len() == 2 =>
             typed_json(&Ty::TSeq { f0: std::rc::Rc::new(Ty::TTuple { f0: vec![string_ty(), string_ty(), string_ty()].into_iter().collect() }) }, &f1[0]),
+        (Ty::TData { f0 }, Value::VData { f0: n, f1 }) if text(f0) == "process.Process" && n == f0 && f1.len() == 2 =>
+            typed_json(&Ty::TSeq { f0: std::rc::Rc::new(Ty::TTuple { f0: vec![string_ty(), Ty::TSeq { f0: std::rc::Rc::new(string_ty()) }, string_ty()].into_iter().collect() }) }, &f1[0]),
         _ => value_json(v),
     }
 }

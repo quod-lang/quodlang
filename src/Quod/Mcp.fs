@@ -85,6 +85,8 @@ let rec private writeValue (w: Utf8JsonWriter) (v: Eval.Value) =
     | Eval.VData(name, [ lines; _ ]) when name = Capabilities.capabilityType -> writeValue w lines
     // a Net is the requests it sent: an array of [method, url, body]
     | Eval.VData(name, [ sent; _ ]) when name = Capabilities.netType -> writeValue w sent
+    // a Process is the programs it ran: an array of [name, arguments, input]
+    | Eval.VData(name, [ runs; _ ]) when name = Capabilities.processType -> writeValue w runs
     // a Clock is its last reading, a Rand its state: one number (what quod_run replays with, in the model)
     | Eval.VData(name, [ n ]) when name = Capabilities.clockType || name = Capabilities.randType -> writeValue w n
     | Eval.VData(name, xs) ->
@@ -126,6 +128,8 @@ let rec private writeTyped (w: Utf8JsonWriter) (t: Ty) (v: Eval.Value) =
         writeTyped w (TySeq(TySeq TyChar)) lines
     | TyData d, Eval.VData(name, [ sent; _ ]) when d.DataName = Capabilities.netType && name = d.DataName ->
         writeTyped w (TySeq(TyTuple [ TySeq TyChar; TySeq TyChar; TySeq TyChar ])) sent
+    | TyData d, Eval.VData(name, [ runs; _ ]) when d.DataName = Capabilities.processType && name = d.DataName ->
+        writeTyped w (TySeq(TyTuple [ TySeq TyChar; TySeq(TySeq TyChar); TySeq TyChar ])) runs
     | _ -> writeValue w v
 
 /// A JSON argument as a value of type t: integers as numbers (or strings, for big ones), booleans,
@@ -153,6 +157,9 @@ let rec private readValue (t: Ty) (e: JsonElement) : Eval.Value option =
     | TyData d, JsonValueKind.Array when d.DataName = Capabilities.netType ->
         readValue (TySeq(TyTuple [ TyInt; TySeq TyChar ])) e |> Option.map (fun replies -> Eval.VData(d.DataName, [ Eval.VSeq []; replies ]))
     // a Clock is given as its last reading, a Rand as its state: the model replays them, the same each time
+    // a Process is given as the replies it will get, in order: [[0, "output", "error output"]] ([] for none): quod_run never runs a program
+    | TyData d, JsonValueKind.Array when d.DataName = Capabilities.processType ->
+        readValue (TySeq(TyTuple [ TyInt; TySeq TyChar; TySeq TyChar ])) e |> Option.map (fun replies -> Eval.VData(d.DataName, [ Eval.VSeq []; replies ]))
     | TyData d, JsonValueKind.Number when d.DataName = Capabilities.clockType || d.DataName = Capabilities.randType ->
         match BigInteger.TryParse(e.GetRawText()) with
         | true, n -> Some(Eval.VData(d.DataName, [ Eval.VInt n ]))

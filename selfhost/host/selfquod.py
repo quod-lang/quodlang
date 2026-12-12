@@ -27,7 +27,7 @@ sys.path.insert(0, PY)
 import parser as quod_parser, typecheck, modules, tree, smt, concrete, codegen, style, csharp, rust
 
 VERSION = '1.2.0'
-CAPABILITIES = ('console', 'files', 'clock', 'rand', 'net')
+CAPABILITIES = ('console', 'files', 'clock', 'rand', 'net', 'process')
 Z3 = None
 LOG = None
 
@@ -362,7 +362,7 @@ def run_program(data, fns_list, timeout, text_of, require_contracts):
         for f in fns_list:
             if len(f.post) > 0 and not f.is_lemma:
                 v, det = r.completeness(cx, v, f)
-                if not f.name.split('.')[0] in ('console', 'files', 'clock', 'rand', 'net', 'strings', 'option') or '.' not in f.name:
+                if not f.name.split('.')[0] in ('console', 'files', 'clock', 'rand', 'net', 'process', 'strings', 'option') or '.' not in f.name:
                     r.with_contract += 1; r.determined += int(det)
         if require_contracts:
             for f in fns_list:
@@ -478,8 +478,8 @@ def summary(r, ds):
     errors = [d for d in ds if d['severity'] == 'error']
     failed = len([d for d in errors if d['kind'] == 'proof' and d['status'] != 'inconclusive'])
     unproved = len([d for d in errors if d['kind'] == 'proof' and d['status'] == 'inconclusive'])
-    under = len([d for d in errors if d['kind'] == 'completeness'])
-    loose_all = len([d for d in ds if d['status'] == 'loose-accepts-all'])
+    under = len([d for d in errors if d['kind'] == 'completeness' and d['status'] != 'loose-accepts-all'])
+    loose_all = len([d for d in errors if d['status'] == 'loose-accepts-all'])
     counts = [(len([d for d in ds if d['kind'] == 'contract' and d['status'] == st and not standard(d.get('fn', ''))]), text) for st, text in STYLES]
     styles = ', '.join(str(n) + text for n, text in counts if n > 0)
     def freedom(fn):

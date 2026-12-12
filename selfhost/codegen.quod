@@ -58,7 +58,7 @@ fn short_name(n: string) -> string {
 }
 
 fn is_capability(m: string) -> bool {
-  m in set_of(["console", "files", "clock", "rand", "net"])
+  m in set_of(["console", "files", "clock", "rand", "net", "process"])
 }
 
 // What Quod code calls: the implementation, in this module or through another one; a capability,

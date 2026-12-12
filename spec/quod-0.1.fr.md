@@ -379,6 +379,28 @@ fn announce(n: net.Net) -> net.Net
 - **`quod_run` du serveur MCP n'envoie jamais de requête.** Il prend une `Net` sous la forme des réponses qu'elle recevra, dans l'ordre, `[[200, "hello"], [404, "no"]]` (`[]` pour aucune), et rend les requêtes que le programme a demandées : le modèle rejoue, donc un test est le même à chaque fois et n'a pas besoin de réseau. Sans réponse restante, une requête échoue avec le statut 0 et la raison `no reply to replay`.
 - **Ce que le modèle laisse de côté.** Les preuves ne disent rien de ce que le serveur fait d'une requête, de ce qu'elle coûte, ni de deux requêtes qui se croisent ; et elles ne savent pas si une requête envoyée a été reçue : un statut 0 peut suivre une requête arrivée au serveur.
 
+### Capacités : les autres programmes
+
+*Nouveau après la 1.2.0 (étape 2 de [la note de conception](../docs/design/process.fr.md)).* `import process` donne le type `process.Process` et une opération, qui lance un programme, lui donne un texte en entrée, attend sa fin, et rend le `Process` suivant, le code de sortie, la sortie et la sortie d'erreur :
+
+```rust
+import process
+
+fn version(p: process.Process) -> (process.Process, string)
+  ensures process.ran(result.0) == process.ran(p) + [("z3", ["-version"], "")]
+  loose (a, b) => true
+{
+  let r = process.run(p, "z3", ["-version"], "");
+  (r.0, r.2)
+}
+```
+
+- **Les programmes sont des noms, pas des chemins.** Le programme demande `"z3"` ; celui qui l'exécute dit quel exécutable porte ce nom, et **un nom qui n'a pas été donné ne se lance pas** : le code de sortie est -1 et la sortie d'erreur dit pourquoi (-1 aussi quand le programme ne démarre pas). Les arguments passent tels quels, sans shell.
+- **La capacité la plus puissante.** Un programme autorisé ici peut faire tout ce qu'il fait : ne donner que des programmes dont tout usage par le programme Quod est acceptable (z3 lit un fichier si on le lui demande ; un shell lance n'importe quoi). La liste des noms autorisés est la seule barrière.
+- **Le modèle** est la liste des lancements, `process.ran(p)` dans les contrats, chacun sous la forme `(nom, arguments, entrée)`. Ce que répond un programme lui appartient : les preuves ne savent rien du code de sortie, de la sortie ni de la sortie d'erreur, et une fonction qui les rend déclare sa liberté avec `loose`. Utilisé une fois, non construit, non lu dans le code, comme les autres capacités.
+- **`quod run fichier.quod --allow-program z3=/usr/bin/z3`** (répéter l'option pour plusieurs) permet au programme de lancer cet exécutable sous ce nom ; **par défaut, il n'en lance aucun**. `quod_run` du serveur MCP ne lance jamais de programme : il prend un `Process` sous forme du tableau des réponses qu'il recevra, dans l'ordre (`[[0, "sat\n", ""]]`, `[]` pour aucune : un lancement reçoit alors -1 et "no reply to replay"), et rend les lancements sous la forme `[nom, arguments, entrée]`.
+- **Python :** `process.Process({"z3": "/usr/bin/z3"})`, ou `process.Process(programmes, run=f)` avec `f(chemin, args, entrée)` qui rend `(code, sortie, sortie d'erreur)` (un test donne la sienne). **C# :** `new ProcessModule.Process(new Dictionary<string, string> { ["z3"] = "/usr/bin/z3" })`, ou avec une `Func<string, IReadOnlyList<string>, string, (long, string, string)>` ; `ProcessModule.Run`. **Rust :** `process::Process::new(&[("z3", "/usr/bin/z3")])` ou `Process::with_run(programmes, run)`. Le texte est en UTF-8 ; l'entrée est écrite pendant que les sorties sont lues, si bien qu'un programme qui écrit beaucoup avant d'avoir tout lu ne bloque pas.
+
 ### Modules
 
 Depuis la 0.3, un fichier est un module, qui porte le nom du fichier. `import nom`, en tête de fichier, trouve `nom.quod` à côté de lui.
@@ -577,7 +599,7 @@ Lisibles par un humain par défaut, en JSON avec `--json`. Une entrée par const
 ```
 quod check fichier.quod [--json] [--z3 CHEMIN] [--timeout SECONDES] [--budget SECONDES] [--require-contracts]
 quod build fichier.quod [--target python|csharp|rust] [--int 64|big] [--namespace NOM] [--check-requires all] [-o DOSSIER] [--runtime-checks] [--require-contracts] [--skip-proofs] [--json]
-quod run fichier.quod [--function NOM] [--files DOSSIER] [-- ARGS]   # vérifie, puis exécute main(c: console.Console) (ARGS : donnés à un main qui prend args: seq<string> ; un int rendu en dernier est le code de sortie) et affiche ce qu'il écrit
+quod run fichier.quod [--function NOM] [--files DOSSIER] [--allow-program NOM=CHEMIN] [-- ARGS]   # vérifie, puis exécute main(c: console.Console) (--allow-program : un programme qu'il peut lancer sous NOM, aucun par défaut ; ARGS : donnés à un main qui prend args: seq<string> ; un int rendu en dernier est le code de sortie) et affiche ce qu'il écrit
 quod seal fichier.quod [--fn NOM]... [--remove NOM]... [--lock FICHIER] [--accept]   # une personne enregistre les contrats dans contracts.lock (voir Contrats scellés) ; check, build, run et mcp refusent alors un contrat qui n'est ni le contrat scellé ni un raffinement prouvé ; --accept ne scelle que les propositions prouvées ; --lock FICHIER nomme le fichier de scellé
 quod mcp [--require-contracts] [--lock FICHIER]  # vérification, compilation, exécution et référence, servies à un agent IA (MCP, stdio)
 quod reference [SECTION]   # la référence du langage, ou l'une de ses sections

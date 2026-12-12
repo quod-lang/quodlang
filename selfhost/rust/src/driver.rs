@@ -1039,7 +1039,7 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
                 };
             let name = text(&f.name);
             let m = name.split('.').next().unwrap_or("").to_string();
-            if !["console", "files", "clock", "rand", "net", "strings", "option"].contains(&m.as_str()) || !name.contains('.') {
+            if !["console", "files", "clock", "rand", "net", "process", "strings", "option"].contains(&m.as_str()) || !name.contains('.') {
                 r.with_contract += 1;
                 r.determined += det as i64;
             }
@@ -1280,8 +1280,9 @@ pub fn summary(r: &Report) -> String {
     let errors: Seq<&Diagnostic> = ds.iter().filter(|d| d.severity == "error").collect();
     let failed = errors.iter().filter(|d| d.kind == "proof" && d.status != "inconclusive" && d.status != "not-attempted").count();
     let unproved = errors.iter().filter(|d| d.kind == "proof" && d.status == "inconclusive").count();
-    let under = errors.iter().filter(|d| d.kind == "completeness").count();
-    let loose_all = ds.iter().filter(|d| d.status == "loose-accepts-all").count();
+    let under = errors.iter().filter(|d| d.kind == "completeness" && d.status != "loose-accepts-all").count();
+    // errors only, as Pipeline.summary counts them: a warning is shown on its own
+    let loose_all = errors.iter().filter(|d| d.status == "loose-accepts-all").count();
     let styles: Seq<String> = STYLES.iter().map(|(st, t)| (ds.iter().filter(|d| d.kind == "contract" && d.status == *st && !standard(&d.fn_name)).count(), t))
         .filter(|(n, _)| *n > 0).map(|(n, t)| format!("{}{}", n, t)).collect();
     let freedom = |fname: &str| -> String {

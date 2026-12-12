@@ -49,6 +49,7 @@ let private usage =
     + "                      verified, and that has not changed since, is run without a new proof); check, build, run: prove\n"
     + "                      again the imported modules too (by default, those proved earlier and unchanged are not)\n"
     + "  --allow-host HOST   run: a host that the program may send HTTP requests to (repeat for several): none by default\n"
+    + "  --allow-program NAME=PATH  run: a program that it may run by NAME (repeat for several): none by default\n"
     + "  --header HOST LINE  run: a header added to every request to HOST, which the program never sees: \"Authorization: Bearer ${TOKEN}\"\n"
     + "                      (${NAME} is read from the environment: no secret on the command line; HOST must be allowed; https only, or to a server of this machine)\n"
     + "  --lock FILE         the lock of the sealed contracts (default: contracts.lock next to the program, if there is one)\n"
@@ -81,6 +82,8 @@ type private Options =
       SkipProofs: bool
       /// --allow-host: the hosts a program run by `quod run` may contact (none by default)
       AllowHosts: string list
+      /// --allow-program NAME=PATH: the programs a program run by `quod run` may run, by name (none by default)
+      AllowPrograms: (string * string) list
       /// --header HOST LINE: a header that is added to every request to that host, its ${VARIABLES} read from the environment
       HostHeaders: (string * string) list
       /// quod seal --fn NAME (repeated): the functions to seal, instead of every public one with an ensures
@@ -119,6 +122,9 @@ let private parseOptions (args: string list) : Options * string list =
         | "--remove" :: n :: tl -> go { o with SealRemove = o.SealRemove @ [ n ] } tl positional
         | "--header" :: h :: line :: tl -> go { o with HostHeaders = o.HostHeaders @ [ h.ToLowerInvariant(), line ] } tl positional
         | "--allow-host" :: h :: tl -> go { o with AllowHosts = o.AllowHosts @ [ h.ToLowerInvariant() ] } tl positional
+        | "--allow-program" :: np :: tl when np.IndexOf '=' > 0 ->
+            let k = np.IndexOf '='
+            go { o with AllowPrograms = o.AllowPrograms @ [ np.Substring(0, k), np.Substring(k + 1) ] } tl positional
         | "--files" :: d :: tl -> go { o with FilesDir = Some d } tl positional
         | "--format" :: "msbuild" :: tl -> go { o with BuildFormat = true } tl positional
         | "--runtime-checks" :: tl -> go { o with RuntimeChecks = true } tl positional
@@ -126,7 +132,7 @@ let private parseOptions (args: string list) : Options * string list =
         | "--" :: tl -> { o with ProgramArgs = tl }, positional
         | x :: tl -> go o tl (positional @ [ x ])
         | [] -> o, positional
-    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None; BigIntegers = false; SkipProofs = false; AllowHosts = []; HostHeaders = []; SealFns = []; SealRemove = []; SealAccept = false; ProgramArgs = [] } args []
+    go { Json = false; Settings = Pipeline.defaultSettings; Target = "python"; Namespace = None; AllRequires = false; OutDir = None; OutputFile = None; Function = None; BuildFormat = false; RuntimeChecks = false; BudgetGiven = false; FilesDir = None; Reverify = false; CSharpVersion = None; BigIntegers = false; SkipProofs = false; AllowHosts = []; AllowPrograms = []; HostHeaders = []; SealFns = []; SealRemove = []; SealAccept = false; ProgramArgs = [] } args []
 
 let private report (o: Options) (ds: Diagnostic list) =
     let ds = shown ds
@@ -402,6 +408,8 @@ let private runCommand (file: string) (o0: Options) =
                             | Some n when n = Capabilities.clockType || n = Capabilities.randType -> Eval.VData(n, [ Eval.VInt System.Numerics.BigInteger.Zero ])
                             // a Net: nothing sent yet, nothing to replay (the real requests go to the hosts that were allowed)
                             | Some n when n = Capabilities.netType -> Eval.VData(n, [ Eval.VSeq []; Eval.VSeq [] ])
+                            // a Process: nothing run yet, nothing to replay (the real runs go to the programs that were allowed)
+                            | Some n when n = Capabilities.processType -> Eval.VData(n, [ Eval.VSeq []; Eval.VSeq [] ])
                             | Some n -> Eval.VData(n, [ Eval.VSeq []; Eval.VSeq(input |> List.map valueOfString) ])
                             // the arguments after `--`
                             | None when isArgs p -> Eval.VSeq(o.ProgramArgs |> List.map valueOfString)
@@ -409,6 +417,7 @@ let private runCommand (file: string) (o0: Options) =
                         let fns = typed.Fns |> List.map (fun g -> g.Name, g) |> Map.ofList
                         // a program runs its statement functions, as long as it needs (Ctrl+C stops it)
                         Eval.allowedHosts <- o.AllowHosts
+                        Eval.allowedPrograms <- o.AllowPrograms
                         Eval.hostHeaders <- o.HostHeaders
                         // the console lines are written as they are said: a run that stops, or that waits for the network, has shown them
                         Eval.onSay <- (fun line -> Console.WriteLine line; Console.Out.Flush())

@@ -14,7 +14,7 @@ use quodself::eval::{self, Value};
 use quodself::quod::quod_rt::{self, Int, Seq};
 use quodself::typed::{self, Ty};
 
-const CAPABILITY_TYPES: [&str; 5] = ["console.Console", "files.Files", "clock.Clock", "rand.Rand", "net.Net"];
+const CAPABILITY_TYPES: [&str; 6] = ["console.Console", "files.Files", "clock.Clock", "rand.Rand", "net.Net", "process.Process"];
 
 fn capability_name(t: &Ty) -> Option<String> {
     match t { Ty::TData { f0 } if CAPABILITY_TYPES.contains(&text(f0).as_str()) => Some(text(f0)), _ => None }
@@ -73,7 +73,30 @@ pub fn remember(path: &str, key: &str) {
 // ---------- the host ----------
 
 /// What the host answers with, and what it was told to run with
-struct Host { allowed: Vec<String>, headers: Vec<(String, String)>, start: std::time::Instant, drawn: u64 }
+struct Host { allowed: Vec<String>, headers: Vec<(String, String)>, programs: Vec<(String, String)>, start: std::time::Instant, drawn: u64 }
+
+/// Eval.runProgram: one run of a program allowed by name, its input written while its outputs are read. The exit code,
+/// the output and the error output; -1 and the reason when the name is not allowed or the program does not start.
+fn run_program(programs: &[(String, String)], name: &str, args: &[String], input: &str) -> (i64, String, String) {
+    use std::process::{Command, Stdio};
+    let path = match programs.iter().find(|(n, _)| n == name) {
+        Some((_, p)) => p,
+        None => return (-1, String::new(), format!("the program '{}' is not allowed: quod run <file> --allow-program {}=PATH", name, name)),
+    };
+    let mut child = match Command::new(path).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        Ok(c) => c,
+        Err(e) => return (-1, String::new(), format!("the program cannot start: {}", e)),
+    };
+    let mut stdin = child.stdin.take().expect("the input of the program");
+    let text = input.to_string();
+    let feed = std::thread::spawn(move || { let _ = stdin.write_all(text.as_bytes()); });
+    let done = match child.wait_with_output() {
+        Ok(o) => o,
+        Err(e) => return (-1, String::new(), format!("the program cannot start: {}", e)),
+    };
+    let _ = feed.join();
+    (done.status.code().map_or(-1, |c| c as i64), String::from_utf8_lossy(&done.stdout).into_owned(), String::from_utf8_lossy(&done.stderr).into_owned())
+}
 
 impl Host {
     fn random(&mut self) -> u64 {
@@ -130,6 +153,16 @@ impl Host {
                 Ok(tuple(vec![Value::VData { f0: n.clone(), f1: vec![Value::VSeq { f0: sent.into_iter().collect() }, f1[1].clone()].into_iter().collect() },
                     Value::VInt { f0: Int::from(status) }, text_value(&reply)]))
             }
+            ("process.run", [Value::VData { f0: n, f1 }, name, Value::VSeq { f0: args }, input]) if f1.len() == 2 => {
+                let runs = match &f1[0] { Value::VSeq { f0 } => f0.clone(), _ => return Err("process.run: not a Process".to_string()) };
+                let words: Vec<String> = args.iter().map(string_of).collect();
+                let (code, output, error) = run_program(&self.programs, &string_of(name), &words, &string_of(input));
+                let mut runs = runs.iter().cloned().collect::<Vec<_>>();
+                runs.push(tuple(vec![name.clone(), Value::VSeq { f0: args.clone() }, input.clone()]));
+                Ok(tuple(vec![Value::VData { f0: n.clone(), f1: vec![Value::VSeq { f0: runs.into_iter().collect() }, f1[1].clone()].into_iter().collect() },
+                    Value::VInt { f0: Int::from(code) }, text_value(&output), text_value(&error)]))
+            }
+            ("process.run", _) => Err("process.run: not a Process".to_string()),
             _ => Err("net: not a Net".to_string()),
         }
     }
@@ -316,13 +349,15 @@ pub fn command(path: &str, o: &Opts) -> i32 {
         n @ ("clock.Clock" | "rand.Rand") => data(n, vec![Value::VInt { f0: Int::from(0) }]),
         // a Net: nothing sent yet, nothing to replay (the real requests go to the hosts that were allowed)
         "net.Net" => data("net.Net", vec![Value::VSeq { f0: Seq::new() }, Value::VSeq { f0: Seq::new() }]),
+        // a Process: nothing run yet, nothing to replay (the real runs go to the programs that were allowed)
+        "process.Process" => data("process.Process", vec![Value::VSeq { f0: Seq::new() }, Value::VSeq { f0: Seq::new() }]),
         n => data(n, vec![Value::VSeq { f0: Seq::new() }, Value::VSeq { f0: input.iter().map(|l| text_value(l)).collect() }]),
     }).collect();
     let fns: quod_rt::Map<Seq<char>, typed::TFn> = prog.fns.iter().map(|g| (g.name.clone(), g.clone())).collect();
     let data_types: quod_rt::Map<Seq<char>, typed::Data> = prog.types.iter().map(|d| (d.name.clone(), d.clone())).collect();
     // a program runs its statement functions, as long as it needs (Ctrl+C stops it)
     let cx = eval::Cx { data: data_types, fns, checking: false, depth: Int::from(0), running: Seq::new(), limit: Int::from(i64::MAX) };
-    let mut host = Host { allowed: o.allow_hosts.clone(), headers: o.headers.clone(), start: std::time::Instant::now(), drawn: 0 };
+    let mut host = Host { allowed: o.allow_hosts.clone(), headers: o.headers.clone(), programs: o.allow_programs.clone(), start: std::time::Instant::now(), drawn: 0 };
     let mut answers: Vec<Value> = Vec::new();
     let mut printed = 0usize;
     let mut printed_errors = 0usize;

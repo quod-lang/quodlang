@@ -2221,7 +2221,7 @@ fn small_values(data: map<string, typed.Data>, fuel: nat, depth: nat, t: typed.T
         }
         else if n in data { small_cases(data, fuel - 1, depth, data[n].cases, 0) }
         else { [] },
-      TTuple(ts) => tuples_of(take_seqs(products(data, fuel - 1, depth, ts, 0, 1000, [[]]), 30, 0)),
+      TTuple(ts) => tuples_of(take_seqs(products(data, fuel - 1, depth, ts, 0, 1000, 30, [[]]), 30, 0)),
       TSeq(e) =>
         [eval.VSeq([])] + singles(take_values(small_values(data, fuel - 1, depth + 1, e), 12, 0), 0)
         + take_values(seq_pairs(take_values(small_values(data, fuel - 1, depth + 1, e), 12, 0), 0), 20, 0),
@@ -2238,23 +2238,27 @@ fn small_cases(data: map<string, typed.Data>, fuel: nat, depth: nat, cs: seq<typ
   decreases fuel, 2, len(cs) - k
 {
   if k >= len(cs) { [] }
-  else { datas_of(cs[k].name, take_seqs(products(data, fuel, depth, eval.field_tys(cs[k].fields, 0), 0, 3, [[]]), 6, 0), 0) + small_cases(data, fuel, depth, cs, k + 1) }
+  else { datas_of(cs[k].name, take_seqs(products(data, fuel, depth, eval.field_tys(cs[k].fields, 0), 0, 3, 6, [[]]), 6, 0), 0) + small_cases(data, fuel, depth, cs, k + 1) }
 }
 
 // The fold of F#'s smallValues over the types: each prefix, with each of the first `most` small
 // values of the next type.
-fn products(data: map<string, typed.Data>, fuel: nat, depth: nat, ts: seq<typed.Ty>, k: nat, most: nat, acc: seq<seq<eval.Value>>) -> seq<seq<eval.Value>>
+// The first `cap` combinations of a value of each type of ts after those of acc, in order (the last
+// type varies fastest), each type with at most `most` small values. Those first ones are built from
+// the first `cap` of each step: only those are built (the whole product of three strings is 17 576
+// tuples, of which 30 are kept).
+fn products(data: map<string, typed.Data>, fuel: nat, depth: nat, ts: seq<typed.Ty>, k: nat, most: nat, cap: nat, acc: seq<seq<eval.Value>>) -> seq<seq<eval.Value>>
   decreases fuel, 1, len(ts) - k
 {
   if k >= len(ts) { acc }
-  else { products(data, fuel, depth, ts, k + 1, most, extended(acc, take_values(small_values(data, fuel, depth + 1, ts[k]), most, 0), 0)) }
+  else { products(data, fuel, depth, ts, k + 1, most, cap, extended(acc, take_values(small_values(data, fuel, depth + 1, ts[k]), most, 0), cap, 0)) }
 }
 
-fn extended(acc: seq<seq<eval.Value>>, vs: seq<eval.Value>, k: nat) -> seq<seq<eval.Value>>
+fn extended(acc: seq<seq<eval.Value>>, vs: seq<eval.Value>, cap: nat, k: nat) -> seq<seq<eval.Value>>
   decreases len(acc) * len(vs) - k
 {
-  if len(vs) == 0 || k >= len(acc) * len(vs) { [] }
-  else { [acc[k / len(vs)] + [vs[k % len(vs)]]] + extended(acc, vs, k + 1) }
+  if len(vs) == 0 || k >= len(acc) * len(vs) || k >= cap { [] }
+  else { [acc[k / len(vs)] + [vs[k % len(vs)]]] + extended(acc, vs, cap, k + 1) }
 }
 
 fn ints_of(ns: seq<int>, k: nat) -> seq<eval.Value>

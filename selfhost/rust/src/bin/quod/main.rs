@@ -21,7 +21,7 @@ mod mcp;
 mod run;
 
 const VERSION: &str = env!("QUOD_VERSION");
-const CAPABILITIES: [&str; 5] = ["console", "files", "clock", "rand", "net"];
+const CAPABILITIES: [&str; 6] = ["console", "files", "clock", "rand", "net", "process"];
 /// The usage of the F# quod, word for word
 const USAGE: &str = r#"usage: quod <command> FILE [options]
   parse   read FILE, report the first syntax error, or print the program back
@@ -64,6 +64,7 @@ options:
                       verified, and that has not changed since, is run without a new proof); check, build, run: prove
                       again the imported modules too (by default, those proved earlier and unchanged are not)
   --allow-host HOST   run: a host that the program may send HTTP requests to (repeat for several): none by default
+  --allow-program NAME=PATH  run: a program that it may run by NAME (repeat for several): none by default
   --header HOST LINE  run: a header added to every request to HOST, which the program never sees: "Authorization: Bearer ${TOKEN}"
                       (${NAME} is read from the environment: no secret on the command line; HOST must be allowed; https only, or to a server of this machine)
   --lock FILE         the lock of the sealed contracts (default: contracts.lock next to the program, if there is one)
@@ -178,7 +179,7 @@ struct Opts {
     smt_log: Option<String>, target: Option<String>, namespace: Option<String>, all_requires: bool,
     out_dir: Option<String>, output_file: Option<String>, function: Option<String>, reverify: bool,
     csharp_version: Option<String>, big: bool, skip_proofs: bool, lock: Option<String>, seal_fns: Vec<String>,
-    seal_accept: bool, seal_remove: Vec<String>, headers: Vec<(String, String)>, allow_hosts: Vec<String>,
+    seal_accept: bool, seal_remove: Vec<String>, headers: Vec<(String, String)>, allow_hosts: Vec<String>, allow_programs: Vec<(String, String)>,
     files_dir: Option<String>, msbuild: bool, runtime_checks: bool,
     /// quod run FILE -- ARGS: what follows `--`, given to a main that takes `args: seq<string>`
     program_args: Vec<String>,
@@ -204,6 +205,12 @@ fn parse_options(args: &[String]) -> (Opts, Vec<String>) {
             "--int" if two(next.clone(), "big") => { o.big = true; k += 2; }
             "--int" if two(next.clone(), "64") => { o.big = false; k += 2; }
             "--format" if two(next.clone(), "msbuild") => { o.msbuild = true; k += 2; }
+            "--allow-program" if next.as_deref().map_or(false, |v| v.find('=').map_or(false, |i| i > 0)) => {
+                let v = next.unwrap();
+                let i = v.find('=').unwrap();
+                o.allow_programs.push((v[..i].to_string(), v[i + 1..].to_string()));
+                k += 2;
+            }
             "--header" if k + 2 < args.len() => { o.headers.push((args[k + 1].to_lowercase(), args[k + 2].clone())); k += 3; }
             "--z3" | "--timeout" | "--budget" | "--smt-log" | "--target" | "--namespace" | "-o" | "--output-file" | "--function"
             | "--csharp-version" | "--lock" | "--fn" | "--remove" | "--allow-host" | "--files" if next.is_some() => {

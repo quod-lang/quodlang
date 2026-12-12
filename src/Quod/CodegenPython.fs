@@ -191,7 +191,7 @@ let private pyString (scalars: int list) =
 /// made a lexer quadratic). The capabilities are written in Python by hand, and called by their name.
 let private implName (f: string) =
     match Quod.Modules.split f with
-    | Some m, g when Set.contains m (set [ "console"; "files"; "clock"; "rand"; "net" ]) -> "_quod_m_" + m + "." + pyName g
+    | Some m, g when Set.contains m (set [ "console"; "files"; "clock"; "rand"; "net"; "process" ]) -> "_quod_m_" + m + "." + pyName g
     | Some m, g -> "_quod_m_" + m + "._quod_f_" + g
     | None, _ -> "_quod_f_" + f
 
