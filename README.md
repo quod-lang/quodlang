@@ -7,7 +7,7 @@ Search for it as **quodlang**: *quod* alone is a common word. Site: [quod-lang.g
 *Quod erat demonstrandum*: a programming language designed to be **written by AI agents** and
 **checked by machines**. The program comes with its proof.
 
-> **Status: Quod 1.1.0, a young language that is moving.** The compiler checks types, proves
+> **Status: Quod 1.2.0, a young language that is moving.** The compiler checks types, proves
 > contracts with Z3, checks that every contract determines its result, and compiles to Python,
 > C# and Rust. Functions are pure, except those that receive a capability: the console (it writes and reads lines), files, the clock, random numbers or the network. It has maps and sets, recursive types and `match`. Its compiler is also written in Quod and verified, and gives the same results as the shipped one ([selfhost/](selfhost/)). Agents wrote programs
 > of up to 300 lines in it from the reference alone. What was measured is
@@ -205,7 +205,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
 10. **Quod 1.0** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.0.0)): the compiler of Quod is written in Quod and verified, from the text of a program to its verdict: lexer, parser, modules, type checker, verifier and Python generator ([selfhost/](selfhost/), [notes](selfhost/NOTES.md)). The verifier in Quod writes what z3 reads and turns z3's answers into the reports; a small Python host runs z3 and prints. On 41 programs it gives the same reports as `quod check`.
    **Quod 1.0.1** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.0.1)): the C# generator in Quod, the same C# as the compiler's, byte for byte; a crash of the verifier fixed.
    **Quod 1.1** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.1.0)): a Rust backend, towards native code and WASM: modules, the capabilities (the network through rustls), `--int big` and `--runtime-checks`.
-11. **Later**: Quod in the browser (WASM, through Rust), and the Rust generator in Quod. **Quod 2.0 will be written in Quod.**
+   **Quod 1.2** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.2.0)): the `quod` you download is the compiler written in Quod, compiled to native code through its own Rust generator (written in Quod too); the [playground](https://quod-lang.github.io/quodlang/playground/) runs the same compiler and Z3 in the browser, as WebAssembly.
+11. **Later**: the F# compiler, which still builds the native one from the sources in Quod, no longer needed.
 
 Development happens in the open. If you write Dafny, or let agents write code you need to trust,
 issues and discussions are very welcome.

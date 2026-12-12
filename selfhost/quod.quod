@@ -16,7 +16,7 @@ import printer
 import seal
 
 fn version() -> string
-  ensures result == "1.1.0"
+  ensures result == "1.2.0"
 {
-  "1.1.0"
+  "1.2.0"
 }

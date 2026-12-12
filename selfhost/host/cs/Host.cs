@@ -11,7 +11,7 @@ using Quod.Self;
 
 static class Host
 {
-    const string VERSION = "1.1.0";
+    const string VERSION = "1.2.0";
     static readonly string[] CAPABILITIES = { "console", "files", "clock", "rand", "net" };
     static string Z3 = "";
     static string STDLIB = "";

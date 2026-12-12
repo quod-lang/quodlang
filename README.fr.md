@@ -7,7 +7,7 @@ Pour le trouver, cherchez **quodlang** : *quod* seul est un mot courant. Site : 
 *Quod erat demonstrandum* : un langage de programmation conçu pour être **écrit par des agents IA**
 et **vérifié par la machine**. Le programme arrive avec sa démonstration.
 
-> **État : Quod 1.1.0, un langage jeune, qui avance.** Le compilateur vérifie les
+> **État : Quod 1.2.0, un langage jeune, qui avance.** Le compilateur vérifie les
 > types, prouve les contrats avec Z3, contrôle que chaque contrat détermine son résultat, et compile
 > vers Python, C# et Rust. Ses fonctions sont pures, sauf celles qui reçoivent une capacité : la console (elle écrit et lit des lignes), les fichiers, l'horloge, le hasard ou le réseau. Il a des
 > dictionnaires et des ensembles, des types récursifs et `match`. Son compilateur est aussi écrit en Quod et vérifié, et donne les mêmes résultats que celui qui est livré ([selfhost/](selfhost/)). Des agents y ont écrit des programmes de 300 lignes à partir de la
@@ -213,8 +213,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
 10. **Quod 1.0** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.0.0)) : le compilateur de Quod est écrit en Quod et vérifié, du texte d'un programme à son verdict : lexer, parser, modules, vérificateur de types, vérificateur et générateur de Python ([selfhost/](selfhost/), [notes](selfhost/NOTES.md)). Le vérificateur en Quod écrit ce que lit z3 et transforme les réponses de z3 en rapports ; un petit hôte en Python lance z3 et affiche. Sur 41 programmes, il donne les mêmes rapports que `quod check`.
    **Quod 1.0.1** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.0.1)) : le générateur C# en Quod, le même C# que celui du compilateur, octet pour octet ; un plantage du vérificateur corrigé.
    **Quod 1.1** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.1.0)) : une génération Rust, vers le code natif et WASM : modules, capacités (le réseau par rustls), `--int big` et `--runtime-checks`.
-11. **Plus tard** : Quod dans le navigateur (WASM, par Rust), et le générateur Rust en Quod. **Quod 2.0 sera écrit en
-   Quod.**
+   **Quod 1.2** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.2.0)) : le `quod` téléchargé est le compilateur écrit en Quod, compilé en code natif par son propre générateur Rust (écrit en Quod lui aussi) ; le [bac à sable](https://quod-lang.github.io/quodlang/playground/) fait tourner le même compilateur et Z3 dans le navigateur, en WebAssembly.
+11. **Plus tard** : se passer du compilateur F#, qui construit encore le natif à partir des sources en Quod.
 
 Le développement se fait en public. Si vous écrivez du Dafny, ou laissez des agents écrire du code
 auquel vous devez faire confiance, issues et discussions sont les bienvenues.
