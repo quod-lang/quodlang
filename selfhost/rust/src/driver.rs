@@ -23,6 +23,12 @@ pub fn mark(label: &str) {
     }
 }
 
+/// The clock of the budget: none in WebAssembly, where std::time::Instant panics.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_clock() -> Option<std::time::Instant> { Some(std::time::Instant::now()) }
+#[cfg(target_arch = "wasm32")]
+fn start_clock() -> Option<std::time::Instant> { None }
+
 pub fn chars(s: &str) -> Seq<char> { s.chars().collect() }
 fn seq_of<T: Clone>(xs: &[T]) -> Seq<T> { xs.iter().cloned().collect() }
 pub fn text(v: &[char]) -> String { v.iter().collect() }
@@ -185,7 +191,8 @@ pub struct Run {
     pub with_contract: i64,
     /// the time budget of the whole check, in milliseconds (0: none), and the obligations past it
     budget: i64,
-    clock: std::time::Instant,
+    /// started with the budget; WebAssembly has no clock, so no budget there
+    clock: Option<std::time::Instant>,
     skipped_here: i64,
     pub not_attempted: i64,
     /// stopped from outside (quod mcp): as if the budget were used up
@@ -197,7 +204,7 @@ impl Run {
         let mut z3 = Session::new(shared.clone(), 0, timeout);
         z3.init();
         Run { z3, arith: None, shared, data, fns, timeout, li: 0, qi: 0, proved: 0, diags: Seq::new(), f: None, determined: 0, with_contract: 0,
-            budget: 0, clock: std::time::Instant::now(), skipped_here: 0, not_attempted: 0, cancel: None }
+            budget: 0, clock: None, skipped_here: 0, not_attempted: 0, cancel: None }
     }
 
     /// Vcgen.Isolated: the obligation on a second z3, without the axioms.
@@ -228,7 +235,7 @@ impl Run {
 
     /// Milliseconds left in the budget (None: no budget)
     fn remaining(&self) -> Option<i64> {
-        if self.budget <= 0 { None } else { Some(self.budget - self.clock.elapsed().as_millis() as i64) }
+        match self.clock { Some(c) if self.budget > 0 => Some(self.budget - c.elapsed().as_millis() as i64), _ => None }
     }
     pub fn over_budget(&self) -> bool {
         matches!(self.remaining(), Some(r) if r <= 0)
@@ -973,6 +980,7 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
     // run_program
     let mut r = Run::new(z3, data.clone(), fns, timeout);
     r.budget = settings.budget * 1000;
+    r.clock = start_clock();
     r.cancel = settings.cancel.clone();
     let b = smt::begin(&data, &fns_list);
     mark("smt.begin");
