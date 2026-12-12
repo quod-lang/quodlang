@@ -49,11 +49,12 @@ jobs:
           name="z3-${Z3_VERSION}-${{ matrix.z3 }}"
           # the download fails now and then on the Windows runners: tried again, and the archive is tested before use
           for attempt in 1 2 3 4 5; do
-            if curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o z3.zip "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VERSION}/${name}.zip" && unzip -tq z3.zip > /dev/null; then break; fi
+            # the archive tested and unpacked by Python, there on every runner (unzip is not on Windows)
+            if curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o z3.zip "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VERSION}/${name}.zip" && python -m zipfile -t z3.zip > /dev/null; then break; fi
             if [ "$attempt" = 5 ]; then echo "z3 could not be downloaded"; exit 1; fi
             echo "z3 download failed (attempt $attempt), trying again"; rm -f z3.zip; sleep 15
           done
-          unzip -q z3.zip
+          python -m zipfile -e z3.zip .
           mkdir z3dist
           if [ "$RUNNER_OS" = "Windows" ]; then
             # z3.exe needs the C++ runtime that z3 ships next to it
