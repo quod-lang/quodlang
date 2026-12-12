@@ -1,7 +1,7 @@
-# On each system: run the tests of the F# compiler with the pinned z3, let it write the compiler
-# written in Quod (selfhost/) as Rust, build that as the native `quod`, package it with z3 next to
-# it, and check the package in a clean directory. The F# compiler builds the Rust and is tested;
-# the compiler shipped is the one written in Quod. On a tag v*, publish the packages as a release.
+# On each system: run the tests of the F# compiler with the pinned z3; build the compiler written in
+# Quod (selfhost/) by itself: the native quod of the latest release writes it as Rust, cargo builds
+# it, and the result writes it again, until the Rust no longer changes; package it with z3 next to
+# it, and check the package in a clean directory. On a tag v*, publish the packages as a release.
 name: release
 
 on:
@@ -72,17 +72,52 @@ jobs:
       - name: Tests
         run: dotnet test tests/Quod.Tests -c Release -p:PublishAot=false
 
-      - name: The compiler written in Quod, built to Rust
+      - name: The compiler written in Quod, built by itself
         run: |
-          dotnet build src/Quod -c Release -p:PublishAot=false
-          # not proved here: the proofs of the compiler are run before a release, not on every runner
-          dotnet src/Quod/bin/Release/net10.0/quod.dll build selfhost/quod.quod --target rust --int big --skip-proofs -o selfhost/rust/src
-          ( cd selfhost/rust/src && for f in *.rs; do [ "$f" = lib.rs ] || echo "pub mod ${f%.rs};"; done ) > selfhost/rust/src/lib.rs
+          exe=$([ "$RUNNER_OS" = "Windows" ] && echo .exe || true)
           # the C runtime inside quod.exe: nothing to install beside it
           if [ "$RUNNER_OS" = "Windows" ]; then export RUSTFLAGS="-C target-feature=+crt-static"; fi
-          cargo build --release --bin quod --manifest-path selfhost/rust/Cargo.toml
+          # not proved here: the proofs of the compiler are run before a release, not on every runner
+          gen() { local out=$1; shift; "$@" build selfhost/quod.quod --target rust --int big --skip-proofs -o "$out" > /dev/null; }
+          stage() {  # the Rust in $1 built as the native quod, copied to $2
+            cp "$1"/*.rs selfhost/rust/src/
+            ( cd selfhost/rust/src && for f in *.rs; do [ "$f" = lib.rs ] || echo "pub mod ${f%.rs};"; done ) > selfhost/rust/src/lib.rs
+            cargo build --release --bin quod --manifest-path selfhost/rust/Cargo.toml
+            cp "selfhost/rust/target/release/quod$exe" "$2"
+          }
+          # stage 0: the native quod of the latest release, for this system
+          tag=$(curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/quod-lang/quodlang/releases/latest | sed 's#.*/tag/##')
+          ext=$([ "$RUNNER_OS" = "Windows" ] && echo zip || echo tar.gz)
+          curl -fsSL -o stage0.$ext "https://github.com/quod-lang/quodlang/releases/download/$tag/quod-${tag#v}-${{ matrix.rid }}.$ext"
+          mkdir stage0
+          if [ "$RUNNER_OS" = "Windows" ]; then 7z x stage0.zip -ostage0 > /dev/null; else tar xzf stage0.tar.gz -C stage0; fi
+          q0=$(find stage0 -name "quod$exe" -type f | head -1)
+          "$q0" --version
+          # the Rust of the compiler, written by stage 0; by the F# compiler if stage 0 cannot read the
+          # sources (a construction newer than the latest release)
+          if ! gen gen1 "$q0"; then
+            echo "::warning::quod $tag cannot build the sources: the F# compiler writes the first Rust"
+            rm -rf gen1
+            dotnet build src/Quod -c Release -p:PublishAot=false
+            gen gen1 dotnet src/Quod/bin/Release/net10.0/quod.dll
+          fi
+          stage gen1 "quod1$exe"
+          # stage 1 writes its own Rust; when it differs (the Rust generator changed), stage 2 is built
+          # from it, and must write the same Rust again: the compiler shipped is a fixpoint
+          gen gen2 "./quod1$exe"
+          if diff -rq gen1 gen2 > /dev/null; then final="quod1$exe"; echo "fixpoint at stage 1"
+          else
+            stage gen2 "quod2$exe"
+            gen gen3 "./quod2$exe"
+            diff -rq gen2 gen3 || { echo "::error::the compiler built by itself writes another Rust"; exit 1; }
+            final="quod2$exe"; echo "fixpoint at stage 2"
+          fi
+          # the F# compiler, still tested, writes the same Rust (a difference is said, not fatal)
+          dotnet build src/Quod -c Release -p:PublishAot=false > /dev/null
+          dotnet src/Quod/bin/Release/net10.0/quod.dll build selfhost/quod.quod --target rust --int big --skip-proofs -o genfs > /dev/null
+          diff -rq gen2 genfs > /dev/null && echo "the F# compiler writes the same Rust" || echo "::warning::the F# compiler writes another Rust than the compiler in Quod"
           mkdir publish
-          cp selfhost/rust/target/release/quod$([ "$RUNNER_OS" = "Windows" ] && echo .exe) publish/
+          cp "$final" "publish/quod$exe"
           ./publish/quod --version
 
       - name: Package
