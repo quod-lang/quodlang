@@ -451,7 +451,8 @@ def verify(path, timeout, require_contracts):
         if d.reason: j['reason'] = d.reason
         j['message'] = d.message
         ds.append(j)
-    ds += [note(texts, n) for n in style.diagnostics(data, fns)]
+    # under --require-contracts, a missing contract is an error (style.raised)
+    ds += [note(texts, style.raised(n) if require_contracts else n) for n in style.diagnostics(data, fns)]
     if require_contracts: ds += [note(texts, n) for n in style.required(fns)]
     ds += [note(texts, n) for n in style.review(data, fns)]
     lemmas = len([f for f in fns if f.is_lemma])

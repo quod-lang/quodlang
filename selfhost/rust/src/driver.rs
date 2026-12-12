@@ -1097,7 +1097,9 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
                 .map(|l| l.split(", ").any(|u| u == only)).unwrap_or(false)),
         }
     };
-    ds.extend(style::diagnostics(&data, &fns_list).iter().filter(|n| of_only(n)).map(|n| note(&texts, n)));
+    // under --require-contracts, a missing contract is an error (style.raised)
+    ds.extend(style::diagnostics(&data, &fns_list).iter().filter(|n| of_only(n))
+        .map(|n| note(&texts, &if require_contracts { style::raised(n) } else { n.clone() })));
     if require_contracts { ds.extend(style::required(&fns_list).iter().map(|n| note(&texts, n))); }
     ds.extend(style::review(&data, &fns_list).iter().filter(|n| of_only(n)).map(|n| note(&texts, n)));
     mark("style");
