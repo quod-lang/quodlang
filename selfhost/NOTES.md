@@ -849,3 +849,14 @@ release), the F# compiler writes the first Rust, with a warning. The F# compiler
 and the workflow says whether it writes the same Rust as the compiler in Quod. First run on the three
 systems, with quod 1.2.0 as stage 0: no warning (stage 0 read the sources, and the F# compiler
 writes the same Rust); on Windows, run by hand: fixpoint at stage 1, the same 19 files as the F#.
+
+## The C# host removed (12 December 2026)
+
+`selfhost/host/cs` (`Host.cs`, `selfquod.csproj`) is gone. It showed that the compiler written in
+Quod, generated to C#, runs on .NET: a full-size test of the C# generator, done. It was a third
+copy of the driver (with `selfquod.py` and the native shell), untested in CI, and it had not been
+built since the Rust generator (11 December): `rust.quod` holds a `map<string, seq<typed.Ty>>`,
+which neither C# generator writes yet (map values that are sequences of structured types). The
+driver written in Quod (docs/design/process.fr.md, step 4) replaces the hosts; the compiler built
+to C# whole, without a host, takes back that test then, and that limit of the C# generator is to
+lift on the way.

@@ -2,6 +2,12 @@
 
 État : proposition relue et acceptée (2026-12-12). **Étape 1 faite** (2026-12-12) : `args: seq<string>` en premier paramètre de `main` (`quod run fichier.quod -- a b`), un `int` rendu en dernier comme code de sortie, et `console.say_error`, dans le compilateur F#, le compilateur en Quod (évaluateur, runtimes Python, C# et Rust) et le `quod` natif, identiques sur six exécutions et cinq cibles de `quod build`. Écart avec la proposition : la sortie d'erreur **n'est pas dans le modèle** (pas de `console.errors(c)`). Un champ de plus dans `Console` obligerait tout contrat existant qui utilise la console à dire aussi ce qu'il fait de ces lignes, sous peine d'être déclaré incomplet : ce serait casser les programmes publiés. Les messages d'erreur sont pour celui qui exécute le programme ; un contrat n'en dit rien.
 
+**Coque C# retirée** (2026-12-12) : elle ne se construisait plus depuis le générateur Rust (un
+`map<string, seq<typed.Ty>>` de `rust.quod`, que le générateur C# n'écrit pas encore) et n'était
+pas testée. Restent deux coques, le Rust du `quod` natif et `selfquod.py`. À l'étape 4, le
+compilateur entier traduit en C#, sans coque, reprendra ce test, et cette limite du générateur
+C# sera à lever.
+
 **Étape 2 faite** (2026-12-12) : `process.run(p, nom, args, entrée)` dans la bibliothèque standard (`stdlib/process.quod`), les runtimes Python, C# et Rust, l'évaluateur (`quod run --allow-program NOM=CHEMIN`), le rejeu MCP (`quod_run`), dans le compilateur F#, le compilateur en Quod et le `quod` natif : mêmes sorties sur six exécutions, mêmes fichiers sur cinq cibles. Un nom non autorisé, ou un programme qui ne démarre pas, rend -1 et la raison sur la sortie d'erreur (pas d'arrêt du programme, à la différence de `net` : le pilote doit pouvoir dire « z3 introuvable » lui-même). En chemin, deux défauts du natif 1.2.0 corrigés : la recherche concrète de complétude construisait en entier le produit des petites valeurs avant d'en garder 30 (17 576 triplets de chaînes pour `net`) : vérifier un module qui importe `net` ne finissait pas ; et le résumé comptait des avertissements que le F# ne compte pas.
 
 ## Le but
@@ -110,7 +116,7 @@ Proposition, sans nouvelle capacité :
 3. **Les sessions** (`start`, `write`, `read_line`, `stop`), puis le branchement WebAssembly sur z3.wasm.
 4. **Le pilote en Quod, morceau par morceau**, chacun comparé au pilote actuel comme on l'a fait pour le
    compilateur : le JSON, la ligne de commande, le cache et le verrou, la boucle de vérification et ses
-   sessions z3, puis le serveur MCP. Les trois coques disparaissent à la fin : c'est le jalon d'une annonce.
+   sessions z3, puis le serveur MCP. Les coques disparaissent à la fin : c'est le jalon d'une annonce.
 
 ## Doutes à dire
 

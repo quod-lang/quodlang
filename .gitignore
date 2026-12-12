@@ -58,7 +58,6 @@ bench/runs/t11-private/work/*/_py/
 bench/runs/t11-private.log
 
 # the C# of the compiler in Quod, written by quod build (selfhost/NOTES.md)
-selfhost/host/cs/gen/
 
 # the playground, built into the site by playground/build.sh (pages.yml)
 site/playground/
