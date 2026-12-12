@@ -1,0 +1,243 @@
+// The keys of the proof cache and of the verdict that quod run remembers, as Pipeline (F#) and the driver
+// (driver.rs, run.rs) make them, so that the three share a cache. Reading and writing the files is the host's.
+import strings
+import option
+import hash
+
+// What the key of a module is made of: its file as the F# quod names it, its text as written, its imports.
+struct Info {
+  target: string,
+  raw: string,
+  imports: seq<string>,
+}
+
+fn nul() -> string {
+  [char_of(0)]
+}
+
+// The key of module m, with the keys already made (`keys`, kept from one call to the next, as the driver keeps
+// them: with imports in a cycle, what is made first decides), the modules on the way (`stack`); None for a module
+// on the way or without its Info.
+fn key_of(info: map<string, Info>, m: string, keys: map<string, string>, stack: seq<string>, fuel: nat) -> (map<string, string>, option.Option<string>)
+  decreases fuel, 0, 0
+{
+  if m in keys { (keys, option.Some(keys[m])) }
+  else if fuel == 0 || listed(stack, m, 0) || !(m in info) { (keys, option.None) }
+  else { keyed_module(m, info[m], keyed(info, sorted_unique(info[m].imports), 0, keys, stack + [m], fuel - 1, [])) }
+}
+
+fn keyed_module(m: string, i: Info, below: (map<string, string>, seq<string>)) -> (map<string, string>, option.Option<string>) {
+  (put(below.0, m, module_key(m, i, below.1)), option.Some(module_key(m, i, below.1)))
+}
+
+fn module_key(m: string, i: Info, below: seq<string>) -> string {
+  hash.sha256(strings.join([m, i.target, i.raw] + below, nul()))
+}
+
+// "name=key" for the imports from k on (key "?" when there is none), after acc.
+fn keyed(info: map<string, Info>, imports: seq<string>, k: nat, keys: map<string, string>, stack: seq<string>, fuel: nat, acc: seq<string>) -> (map<string, string>, seq<string>)
+  decreases fuel, 1, len(imports) - k
+{
+  if k >= len(imports) { (keys, acc) }
+  else { keyed_next(info, imports, k, stack, fuel, acc, key_of(info, imports[k], keys, stack, fuel)) }
+}
+
+fn keyed_next(info: map<string, Info>, imports: seq<string>, k: nat, stack: seq<string>, fuel: nat, acc: seq<string>, r: (map<string, string>, option.Option<string>)) -> (map<string, string>, seq<string>)
+  requires k < len(imports)
+  decreases fuel, 1, len(imports) - k, 0
+{
+  keyed(info, imports, k + 1, r.0, stack, fuel, acc + [imports[k] + "=" + option.value_or(r.1, "?")])
+}
+
+// The name of the cache entry of each module of ms that has a key, the keys made in the order of ms.
+fn entries(info: map<string, Info>, ms: seq<string>, version: string, require_contracts: bool) -> map<string, string> {
+  entries_from(info, ms, 0, version, require_contracts, map_of([]), map_of([]))
+}
+
+fn entries_from(info: map<string, Info>, ms: seq<string>, k: nat, version: string, rc: bool, keys: map<string, string>, acc: map<string, string>) -> map<string, string>
+  decreases len(ms) - k, 1
+{
+  if k >= len(ms) { acc }
+  else { entry_next(info, ms, k, version, rc, acc, key_of(info, ms[k], keys, [], len(info) + 1)) }
+}
+
+fn entry_next(info: map<string, Info>, ms: seq<string>, k: nat, version: string, rc: bool, acc: map<string, string>, r: (map<string, string>, option.Option<string>)) -> map<string, string>
+  requires k < len(ms)
+  decreases len(ms) - k, 0
+{
+  match r.1 {
+    Some(key) => entries_from(info, ms, k + 1, version, rc, r.0, put(acc, ms[k], entry_name(version, rc, key))),
+    None => entries_from(info, ms, k + 1, version, rc, r.0, acc),
+  }
+}
+
+// The entry of a key: the version, --require-contracts and the key, hashed; its first 32 digits.
+fn entry_name(version: string, require_contracts: bool, key: string) -> string {
+  first32(hash.sha256(version + nul() + (if require_contracts { "True" } else { "False" }) + nul() + key))
+}
+
+fn first32(h: string) -> string {
+  if len(h) >= 32 { h[..32] } else { h }
+}
+
+// The file of the entry of module m in the cache folder dir ("" when m has no entry, as the driver writes it).
+fn entry_file(dir: string, m: string, entry_of: map<string, string>) -> string {
+  dir + "/" + m + "." + (if m in entry_of { entry_of[m] } else { "" }) + ".proved"
+}
+
+// A file of the cache folder that is an entry of module m (an older one is removed when m is remembered again).
+fn is_entry_of(file: string, m: string) -> bool {
+  strings.starts_with(file, m + ".") && strings.ends_with(file, ".proved")
+}
+
+// What an entry says: how many obligations its module had proved (None: not an entry).
+fn proved_in(text: string) -> option.Option<int> {
+  parse_i64(strings.trim(text))
+}
+
+// An i64 as Rust's parse reads it: an optional sign, then digits.
+fn parse_i64(s: string) -> option.Option<int> {
+  if len(s) > 0 && (s[0] == '+' || s[0] == '-') { signed(s[0] == '-', s[1..]) } else { signed(false, s) }
+}
+
+fn signed(negative: bool, d: string) -> option.Option<int> {
+  if len(d) == 0 || !strings.all_digits(d) { option.None }
+  else if negative && strings.parse_int(d) <= 9223372036854775808 { option.Some(-strings.parse_int(d)) }
+  else if !negative && strings.parse_int(d) <= 9223372036854775807 { option.Some(strings.parse_int(d)) }
+  else { option.None }
+}
+
+// The text of a file as the key reads it: without its byte order marks.
+fn as_written(t: string) -> string
+  decreases len(t)
+{
+  if len(t) > 0 && code(t[0]) == 65279 { as_written(t[1..]) } else { t }
+}
+
+// The file of module m as the F# quod names it: beside the program (root_dir, with the separator sep), or stdlib/.
+fn target_of(local: bool, root_dir: string, sep: string, m: string) -> string {
+  if !local { "stdlib/" + m + ".quod" }
+  else if root_dir == "" { m + ".quod" }
+  else if strings.ends_with(root_dir, sep) { root_dir + m + ".quod" }
+  else { root_dir + sep + m + ".quod" }
+}
+
+// The folder of the program's path, before its last / or \ ("" if none); on Windows with \ only.
+fn root_dir(path: string, windows: bool) -> string {
+  if windows { backslashed(prefix(path, last_separator(path, len(path))), 0) } else { prefix(path, last_separator(path, len(path))) }
+}
+
+fn last_separator(p: string, k: nat) -> nat
+  requires k <= len(p)
+  decreases k
+{
+  if k == 0 { 0 } else if p[k - 1] == '/' || p[k - 1] == '\\' { k - 1 } else { last_separator(p, k - 1) }
+}
+
+fn prefix(p: string, n: nat) -> string {
+  if n <= len(p) { p[..n] } else { p }
+}
+
+fn backslashed(s: string, k: nat) -> string
+  decreases len(s) - k
+{
+  if k >= len(s) { "" } else { [if s[k] == '/' { '\\' } else { s[k] }] + backslashed(s, k + 1) }
+}
+
+// The functions written in imported modules, by module, in their order: names (in the order of the program's
+// functions, those written, not copies of generics), each taken by the module before its first dot, when that
+// module is one of modules (it has a text).
+fn by_module(names: seq<string>, modules: seq<string>) -> seq<(string, seq<string>)> {
+  grouped(names, 0, modules, [])
+}
+
+fn grouped(names: seq<string>, k: nat, modules: seq<string>, acc: seq<(string, seq<string>)>) -> seq<(string, seq<string>)>
+  decreases len(names) - k
+{
+  if k >= len(names) { acc }
+  else if strings.find(names[k], ".") < 0 || !listed(modules, names[k][..strings.find(names[k], ".")], 0) { grouped(names, k + 1, modules, acc) }
+  else { grouped(names, k + 1, modules, filed(acc, names[k][..strings.find(names[k], ".")], names[k], 0)) }
+}
+
+fn filed(acc: seq<(string, seq<string>)>, m: string, f: string, k: nat) -> seq<(string, seq<string>)>
+  decreases len(acc) - k
+{
+  if k >= len(acc) { acc + [(m, [f])] }
+  else if acc[k].0 == m { acc[..k] + [(m, acc[k].1 + [f])] + acc[k + 1..] }
+  else { filed(acc, m, f, k + 1) }
+}
+
+// ---------- the verdict of quod run ----------
+
+// The key of a verdict: the version, --require-contracts, the program's text and those of the modules it imports
+// from its folder (name and text, sorted by name), as written.
+fn verdict_key(version: string, require_contracts: bool, source: string, local: seq<(string, string)>) -> string {
+  hash.sha256(strings.join([version, if require_contracts { "True" } else { "False" }, source] + named(sorted_pairs(local)), nul()))
+}
+
+fn named(xs: seq<(string, string)>) -> seq<string>
+  decreases len(xs)
+{
+  if len(xs) == 0 { [] } else { [xs[0].0 + "\n" + xs[0].1] + named(xs[1..]) }
+}
+
+// The verdict file holds the key: is it this one?
+fn is_verdict(text: string, key: string) -> bool {
+  strings.trim(text) == key
+}
+
+// ---------- order ----------
+
+fn listed(xs: seq<string>, x: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == x || listed(xs, x, k + 1))
+}
+
+// a before b, character by character (the order of their UTF-8 bytes)
+fn before(a: string, b: string) -> bool
+  decreases len(a)
+{
+  if len(a) == 0 { len(b) > 0 }
+  else if len(b) == 0 { false }
+  else if code(a[0]) != code(b[0]) { code(a[0]) < code(b[0]) }
+  else { before(a[1..], b[1..]) }
+}
+
+fn sorted_unique(xs: seq<string>) -> seq<string> {
+  unique(sort_from(xs, 0, []), 0)
+}
+
+fn sort_from(xs: seq<string>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { sort_from(xs, k + 1, inserted(acc, xs[k], 0)) }
+}
+
+fn inserted(xs: seq<string>, x: string, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { xs + [x] } else if before(x, xs[k]) { xs[..k] + [x] + xs[k..] } else { inserted(xs, x, k + 1) }
+}
+
+fn unique(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else if k > 0 && xs[k] == xs[k - 1] { unique(xs, k + 1) } else { [xs[k]] + unique(xs, k + 1) }
+}
+
+fn sorted_pairs(xs: seq<(string, string)>) -> seq<(string, string)> {
+  pairs_sorted(xs, 0, [])
+}
+
+fn pairs_sorted(xs: seq<(string, string)>, k: nat, acc: seq<(string, string)>) -> seq<(string, string)>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { pairs_sorted(xs, k + 1, pair_inserted(acc, xs[k], 0)) }
+}
+
+fn pair_inserted(xs: seq<(string, string)>, x: (string, string), k: nat) -> seq<(string, string)>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { xs + [x] } else if before(x.0, xs[k].0) { xs[..k] + [x] + xs[k..] } else { pair_inserted(xs, x, k + 1) }
+}

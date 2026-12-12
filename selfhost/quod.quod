@@ -12,6 +12,7 @@ import style
 import capabilities
 import json
 import cli
+import cache
 import csharp
 import rust
 import runtimes
