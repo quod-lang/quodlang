@@ -1,6 +1,9 @@
 // The Quod compiler written in Quod, built to Rust, on the command line: what `selfquod.py` does,
 // natively. The rules of the language are all in the modules of selfhost/; this file reads the
 // files, runs z3 (one process per session), prints the reports and writes the generated code.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -17,7 +20,7 @@ mod contract;
 mod mcp;
 mod run;
 
-const VERSION: &str = "1.1.0";
+const VERSION: &str = env!("QUOD_VERSION");
 const CAPABILITIES: [&str; 5] = ["console", "files", "clock", "rand", "net"];
 /// The usage of the F# quod, word for word
 const USAGE: &str = r#"usage: quod <command> FILE [options]

@@ -3136,10 +3136,16 @@ fn reach_of(graph: map<string, set<string>>, ns: seq<string>, k: nat) -> set<str
 }
 
 fn reach_all(graph: map<string, set<string>>, names: seq<string>, fuel: nat) -> map<string, set<string>>
-  decreases fuel
+  decreases fuel, 0
 {
-  if fuel == 0 || reach_round(graph, names, 0, graph) == graph { graph }
-  else { reach_all(reach_round(graph, names, 0, graph), names, fuel - 1) }
+  if fuel == 0 { graph } else { reach_next(graph, reach_round(graph, names, 0, graph), names, fuel - 1) }
+}
+
+// One round computed once: the same graph again is the fixpoint.
+fn reach_next(graph: map<string, set<string>>, next: map<string, set<string>>, names: seq<string>, fuel: nat) -> map<string, set<string>>
+  decreases fuel, 1
+{
+  if next == graph { graph } else { reach_all(next, names, fuel) }
 }
 
 fn direct_calls(fs: seq<tree.FnDecl>, names: set<string>, k: nat, acc: map<string, set<string>>) -> map<string, set<string>>

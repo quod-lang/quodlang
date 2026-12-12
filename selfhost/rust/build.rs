@@ -2,6 +2,12 @@
 use std::io::Write;
 
 fn main() {
+    // the version is the compiler's, as the F# compiler says it: one number for both
+    let fs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/Quod/Diagnostics.fs");
+    println!("cargo:rerun-if-changed={}", fs.display());
+    let text = std::fs::read_to_string(&fs).unwrap();
+    let line = text.lines().find(|l| l.starts_with("let quodVersion = \"")).expect("quodVersion in Diagnostics.fs");
+    println!("cargo:rustc-env=QUOD_VERSION={}", line.trim_start_matches("let quodVersion = \"").trim_end().trim_end_matches('"'));
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stdlib");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok())

@@ -405,7 +405,7 @@ let ``a match on a struct, and the fields a tail call reads, compile in Rust`` (
     let code = match Quod.CodegenRust.generateWith "p.quod" typed Set.empty false with Ok c -> c | Result.Error why -> failwith why
     let calls =
         [ "        case(\"pick\", || p0::pick(&p0::P { a: 7, b: false }).to_string());"
-          "        case(\"last\", || p0::last(&p0::Walk::Step { f0: Box::new(p0::Walk::Step { f0: Box::new(p0::Walk::Stop { f0: 100 }), f1: 20, f2: false }), f1: 3, f2: true }, 0).to_string());" ]
+          "        case(\"last\", || p0::last(&p0::Walk::Step { f0: std::rc::Rc::new(p0::Walk::Step { f0: std::rc::Rc::new(p0::Walk::Stop { f0: 100 }), f1: 20, f2: false }), f1: 3, f2: true }, 0).to_string());" ]
     let got = buildAndRun [ "p0", code ] [] calls
     Assert.Equal("-7", got.["pick"])
     Assert.Equal("103", got.["last"])

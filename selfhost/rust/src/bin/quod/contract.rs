@@ -17,7 +17,7 @@ pub fn text_value(s: &str) -> Value { Value::VSeq { f0: s.chars().map(|c| Value:
 
 pub fn data(name: &str, fields: Vec<Value>) -> Value { Value::VData { f0: chars(name), f1: fields.into_iter().collect() } }
 
-fn seq_of(t: Ty) -> Ty { Ty::TSeq { f0: Box::new(t) } }
+fn seq_of(t: Ty) -> Ty { Ty::TSeq { f0: std::rc::Rc::new(t) } }
 
 /// Mcp.readValue: a JSON value as a value of type t, the capabilities given as their models
 pub fn read_value(t: &Ty, e: &Json) -> Option<Value> {

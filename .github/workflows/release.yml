@@ -1,12 +1,13 @@
-# Build quod as a Native AOT binary on each system, run the tests with the pinned z3, package
-# quod with that z3 next to it, and check the package in a clean directory. On a tag v*, publish
-# the packages as a GitHub release.
+# On each system: run the tests of the F# compiler with the pinned z3, let it write the compiler
+# written in Quod (selfhost/) as Rust, build that as the native `quod`, package it with z3 next to
+# it, and check the package in a clean directory. The F# compiler builds the Rust and is tested;
+# the compiler shipped is the one written in Quod. On a tag v*, publish the packages as a release.
 name: release
 
 on:
   push:
     branches: [main]
-    paths: ["src/**", "tests/**", "examples/**", "packaging/**", ".github/workflows/release.yml"]
+    paths: ["src/**", "tests/**", "examples/**", "selfhost/**", "stdlib/**", "packaging/**", ".github/workflows/release.yml"]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -43,10 +44,6 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Native AOT prerequisites (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
-
       - name: Get z3 ${{ env.Z3_VERSION }}
         run: |
           name="z3-${Z3_VERSION}-${{ matrix.z3 }}"
@@ -74,12 +71,18 @@ jobs:
       - name: Tests
         run: dotnet test tests/Quod.Tests -c Release -p:PublishAot=false
 
-      - name: Native AOT build
+      - name: The compiler written in Quod, built to Rust
         run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            export PATH="/c/Program Files (x86)/Microsoft Visual Studio/Installer:$PATH"
-          fi
-          dotnet publish src/Quod -c Release -r ${{ matrix.rid }} -o publish
+          dotnet build src/Quod -c Release -p:PublishAot=false
+          # not proved here: the proofs of the compiler are run before a release, not on every runner
+          dotnet src/Quod/bin/Release/net10.0/quod.dll build selfhost/quod.quod --target rust --int big --skip-proofs -o selfhost/rust/src
+          ( cd selfhost/rust/src && for f in *.rs; do [ "$f" = lib.rs ] || echo "pub mod ${f%.rs};"; done ) > selfhost/rust/src/lib.rs
+          # the C runtime inside quod.exe: nothing to install beside it
+          if [ "$RUNNER_OS" = "Windows" ]; then export RUSTFLAGS="-C target-feature=+crt-static"; fi
+          cargo build --release --bin quod --manifest-path selfhost/rust/Cargo.toml
+          mkdir publish
+          cp selfhost/rust/target/release/quod$([ "$RUNNER_OS" = "Windows" ] && echo .exe) publish/
+          ./publish/quod --version
 
       - name: Package
         run: |

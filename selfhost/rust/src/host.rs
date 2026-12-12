@@ -41,8 +41,8 @@ pub fn front(bundle: &str) -> (i64, usize) {
     if !ld.ok { return (2, 0); }
     let c = typecheck::check_program(&ld.program);
     if !c.errs.is_empty() { return (3, c.errs.len()); }
-    let py = codegen::module_code(&c.program, &chars(""), &chars("main.quod"), &chars("1.1.0"), &chars("proved"));
-    let rs = match rust::module_rust(&c.program, &chars("main.quod"), &chars(""), &chars("main.quod"), false, &chars("1.1.0")) {
+    let py = codegen::module_code(&c.program, &chars(""), &chars("main.quod"), &chars(env!("QUOD_VERSION")), &chars("proved"));
+    let rs = match rust::module_rust(&c.program, &chars("main.quod"), &chars(""), &chars("main.quod"), false, &chars(env!("QUOD_VERSION"))) {
         super::option::Result__string__string::Ok { f0 } => f0.len(),
         super::option::Result__string__string::Err { .. } => 0,
     };

@@ -368,6 +368,7 @@ let private runtimeTail =
         r.extend_from_slice(b);
         seq(r)
     }
+    pub fn concat_in<T: Clone>(mut a: Seq<T>, b: &[T]) -> Seq<T> { a.extend_from_slice(b); a }
     pub fn slice<T: Clone>(a: &[T], lo: usize, hi: usize) -> Seq<T> { seq(a[lo..hi].to_vec()) }
     pub fn text(s: &str) -> Seq<char> { s.chars().collect() }
 
@@ -376,6 +377,11 @@ let private runtimeTail =
     pub fn set_of<T: Ord + Clone>(items: Seq<T>) -> Set<T> { items.iter().cloned().collect() }
     pub fn put<K: Ord + Clone, V: Clone>(m: &Map<K, V>, k: K, v: V) -> Map<K, V> { let mut r = m.clone(); r.insert(k, v); r }
     pub fn map_remove<K: Ord + Clone, V: Clone>(m: &Map<K, V>, k: &K) -> Map<K, V> { let mut r = m.clone(); r.remove(k); r }
+    /// The same, on a value the caller gives up: changed in place when nothing else holds it.
+    pub fn put_in<K: Ord + Clone, V: Clone>(mut m: Map<K, V>, k: K, v: V) -> Map<K, V> { m.insert(k, v); m }
+    pub fn map_remove_in<K: Ord + Clone, V: Clone>(mut m: Map<K, V>, k: &K) -> Map<K, V> { m.remove(k); m }
+    pub fn set_add_in<T: Ord + Clone>(mut s: Set<T>, x: T) -> Set<T> { s.insert(x); s }
+    pub fn set_remove_in<T: Ord + Clone>(mut s: Set<T>, x: &T) -> Set<T> { s.remove(x); s }
     pub fn set_add<T: Ord + Clone>(s: &Set<T>, x: T) -> Set<T> { let mut r = s.clone(); r.insert(x); r }
     pub fn set_remove<T: Ord + Clone>(s: &Set<T>, x: &T) -> Set<T> { let mut r = s.clone(); r.remove(x); r }
     pub fn keys<K: Ord + Clone, V>(m: &Map<K, V>) -> Set<K> { m.keys().cloned().collect() }
@@ -404,14 +410,77 @@ let private dropSame (f: TFn) : TFn =
     | TStmtBody items -> { f with Body = TStmtBody(block items) }
     | TExprBody _ -> f
 
+// ---------- what is read later: a local read for the last time is moved, not cloned ----------
+
+let private children (e: TExpr) : TExpr list =
+    match e.Kind with
+    | EInt _ | EBool _ | EVar _ | EResult -> []
+    | ESeq xs | ETuple xs | ECons(_, xs) | ECol(_, xs) | ECall(_, xs) -> xs
+    | EIndex(a, b) | EConcat(a, b) | EArith(_, a, b) | ECmp(_, a, b) | EEq(a, b) | ELogic(_, a, b) -> [ a; b ]
+    | ESlice(s, lo, hi) -> s :: Option.toList lo @ Option.toList hi
+    | EProj(x, _) | EField(x, _, _) | ELen x | ENeg x | ENot x | EToNat x | EConvert x -> [ x ]
+    | EQuantIn(_, _, c, b) -> [ c; b ]
+    | EQuant(_, _, lo, hi, b) -> [ lo; hi; b ]
+    | EIf(c, a, b) -> [ c; a; b ]
+    | EMatch(x, arms) -> x :: (arms |> List.map (fun (_, _, b) -> b))
+
+/// How many times an expression reads a name (a name bound inside it counts too: fewer moves, never a wrong one).
+let rec private readCount (x: string) (e: TExpr) : int =
+    match e.Kind with
+    | EVar n -> if n = x then 1 else 0
+    | _ -> children e |> List.sumBy (readCount x)
+
+let rec private readsOf (e: TExpr) : Set<string> =
+    match e.Kind with
+    | EVar n -> Set.singleton n
+    | _ -> children e |> List.fold (fun acc c -> Set.union acc (readsOf c)) Set.empty
+
+/// The names a statement reads anywhere, its nested statements included.
+let rec private stmtReads (s: TStmt) : Set<string> =
+    match s.Kind with
+    | SLet(_, _, _, v) | SAssign(_, v) | SAssert v | SReturn v -> readsOf v
+    | SIf(c, a, b) -> Set.unionMany [ readsOf c; listReads a; listReads b ]
+    | SWhile(c, invs, m, body) -> Set.unionMany [ readsOf c; Set.unionMany (List.map readsOf invs); readsOf m; listReads body ]
+
+and private listReads (items: TStmt list) : Set<string> = items |> List.fold (fun acc s -> Set.union acc (stmtReads s)) Set.empty
+
+/// The names whose value is read after the statements, given those read after them (`out`).
+let rec private liveIn (items: TStmt list) (out: Set<string>) : Set<string> =
+    List.foldBack liveStmt items out
+
+and private liveStmt (s: TStmt) (out: Set<string>) : Set<string> =
+    match s.Kind with
+    | SLet(_, n, _, v) | SAssign(n, v) -> Set.union (Set.remove n out) (readsOf v)
+    | SIf(c, a, b) -> Set.unionMany [ readsOf c; liveIn a out; liveIn b out ]
+    | SWhile _ -> loopHead s out
+    | SAssert e -> Set.union out (readsOf e)
+    | SReturn e -> readsOf e
+
+/// What is read from the head of a loop on: at most what the loop reads and what follows it; the body is
+/// read once against that bound, which keeps every name the loop reads again (a fixpoint would be exact).
+and private loopHead (s: TStmt) (out: Set<string>) : Set<string> =
+    match s.Kind with
+    | SWhile(c, invs, m, body) ->
+        let bound = Set.union out (stmtReads s)
+        Set.unionMany [ out; readsOf c; Set.unionMany (List.map readsOf invs); readsOf m; liveIn body bound ]
+    | _ -> out
+
+/// The names an expression reads once that are not read after it: moved where it owns them.
+let private movable (e: TExpr) (after: Set<string>) : Set<string> =
+    readsOf e |> Set.filter (fun x -> readCount x e = 1 && not (after.Contains x))
+
 /// A code generator for one module.
 type private Gen(std: bool, signatures: Map<string, Ty list>) =
     let vec = "quod_rt::Seq"
     let map = "quod_rt::Map"
     let set = "quod_rt::Set"
-    let box = if std then "Box" else "::std::boxed::Box"
+    // a field of a recursive type is shared, not boxed: a value is copied far more often than it is built,
+    // and a copy of an Rc is a count (the interpreter of the compiler copies its trees at every step)
+    let box = if std then "std::rc::Rc" else "::std::rc::Rc"
     /// The variables in scope that hold a reference (`&T`): the parameters and the names a match binds.
     let mutable refs: Set<string> = Set.empty
+    /// The locals the expression being written reads for the last time, once: moved, not cloned.
+    let mutable moves: Set<string> = Set.empty
     let mutable counter = 0
     /// The type of each variable in scope: an assignment converts its value to it.
     let mutable types: Map<string, Ty> = Map.empty
@@ -486,9 +555,20 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
         counter <- counter + 1
         "quod_" + prefix + string counter
 
+    /// A local read here for the last time: owned without a copy.
+    member g.Moves(e: TExpr) : bool =
+        match e.Kind with
+        | EVar n -> moves.Contains n && not (refs.Contains n) && checking.IsNone
+        | _ -> false
+
+    /// The value can be had owned without a copy: a temporary, or a local read for the last time.
+    member g.Ownable(e: TExpr) : bool =
+        g.Moves e || (match e.Kind with EVar _ | EResult | EIndex _ | EProj _ | EField _ -> false | _ -> true)
+
     /// The value, owned.
     member g.Own(e: TExpr) : string =
         if isCopy e.Ty then g.Value e
+        elif g.Moves e then g.Place e
         else
             match e.Kind with
             | EVar _ | EResult | EIndex _ | EProj _ | EField _ -> g.Place e + ".clone()"
@@ -606,20 +686,24 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
         | ELen s -> "(" + g.Place s + ".len() as i64)"
         | ECol(op, args) -> g.Collection(op, args)
         | EQuantIn(q, v, col, body) ->
-            let saved = refs
+            let saved, savedMoves = refs, moves
+            moves <- Set.empty
             let elem = match col.Ty with TySet t -> t | TyMap(k, _) -> k | _ -> TyError
             refs <- if isCopy elem then refs.Remove v else refs.Add v
             let binder = if isCopy elem then "&" + rsName v else rsName v
             let iter = match col.Ty with TyMap _ -> ".keys()" | _ -> ".iter()"
             let text = "(" + g.Place col + iter + (match q with Syntax.Forall -> ".all" | Syntax.Exists -> ".any") + "(|" + binder + "| " + g.Value body + "))"
             refs <- saved
+            moves <- savedMoves
             text
         | EQuant(q, v, lo, hi, body) ->
-            let saved = refs
+            let saved, savedMoves = refs, moves
+            moves <- Set.empty
             refs <- refs.Remove v
             let range = if big.Value then "quod_rt::Int::range(" + g.RefAs(lo, TyInt) + ", " + g.RefAs(hi, TyInt) + ")" else "((" + g.As(lo, TyInt) + ")..(" + g.As(hi, TyInt) + "))"
             let text = range + (match q with Syntax.Forall -> ".all" | Syntax.Exists -> ".any") + "(|" + rsName v + "| " + g.Value body + ")"
             refs <- saved
+            moves <- savedMoves
             text
         | ECall(f, args) ->
             let m, short = Quod.Modules.split f
@@ -649,6 +733,7 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
                 | OMul -> "(" + x + " * " + y + ")"
                 | ODiv -> "(" + x + ").div_euclid(" + y + ")"
                 | OMod -> "(" + x + ").rem_euclid(" + y + ")"
+        | EConcat(a, b) when g.Ownable a -> "quod_rt::concat_in(" + g.Own a + ", " + g.Ref b + ")"
         | EConcat(a, b) -> "quod_rt::concat(" + g.Ref a + ", " + g.Ref b + ")"
         | ECmp(op, a, b) ->
             let o = match op with OLt -> " < " | OLe -> " <= " | OGt -> " > " | OGe -> " >= "
@@ -685,9 +770,13 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
         | SetOf, [ items ] -> "quod_rt::set_of(" + g.Own items + ")"
         | Put, [ m; k; x ] ->
             let kt, vt = match m.Ty with TyMap(kt, vt) -> kt, vt | _ -> k.Ty, x.Ty
-            "quod_rt::put(" + g.Ref m + ", " + g.As(k, kt) + ", " + g.As(x, vt) + ")"
+            if g.Ownable m then "quod_rt::put_in(" + g.Own m + ", " + g.As(k, kt) + ", " + g.As(x, vt) + ")"
+            else "quod_rt::put(" + g.Ref m + ", " + g.As(k, kt) + ", " + g.As(x, vt) + ")"
+        | MapRemove, [ m; k ] when g.Ownable m -> "quod_rt::map_remove_in(" + g.Own m + ", " + g.Ref k + ")"
         | MapRemove, [ m; k ] -> "quod_rt::map_remove(" + g.Ref m + ", " + g.Ref k + ")"
+        | SetAdd, [ s; x ] when g.Ownable s -> "quod_rt::set_add_in(" + g.Own s + ", " + g.Own x + ")"
         | SetAdd, [ s; x ] -> "quod_rt::set_add(" + g.Ref s + ", " + g.Own x + ")"
+        | SetRemove, [ s; x ] when g.Ownable s -> "quod_rt::set_remove_in(" + g.Own s + ", " + g.Ref x + ")"
         | SetRemove, [ s; x ] -> "quod_rt::set_remove(" + g.Ref s + ", " + g.Ref x + ")"
         | Keys, [ m ] -> "quod_rt::keys(" + g.Ref m + ")"
         | Sorted, [ s ] -> "quod_rt::sorted(" + g.Ref s + ")"
@@ -706,13 +795,26 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
         | Subset, [ a; b ] -> g.Place a + ".is_subset(" + g.Ref b + ")"
         | _ -> failwith "internal: an operation on a map or a set that does not fit"
 
-    member g.Stmts(sb: StringBuilder, indent: string, items: TStmt list) =
+    /// The statements, followed by code that reads `after`.
+    member g.Stmts(sb: StringBuilder, indent: string, items: TStmt list, after: Set<string>) =
         // lemma calls are proof steps: erased
-        for s in items |> List.filter (fun s -> match s.Kind with SLet(_, n, _, _) -> not (isLemmaBinding n) | _ -> true) do
-            g.Stmt(sb, indent, s)
+        let rec go (items: TStmt list) =
+            match items with
+            | [] -> ()
+            | s :: rest ->
+                let erased = match s.Kind with SLet(_, n, _, _) -> isLemmaBinding n | _ -> false
+                if not erased then g.Stmt(sb, indent, s, liveIn rest after)
+                go rest
+        go items
 
-    member g.Stmt(sb: StringBuilder, indent: string, s: TStmt) =
+    member g.Stmt(sb: StringBuilder, indent: string, s: TStmt, after: Set<string>) =
         let line (text: string) = sb.Append(indent).Append(text).Append('\n') |> ignore
+        moves <-
+            match s.Kind with
+            | SLet(_, n, _, v) | SAssign(n, v) -> movable v (Set.remove n after)
+            | SReturn e -> movable e Set.empty
+            | SIf(c, a, b) -> movable c (Set.union (liveIn a after) (liveIn b after))
+            | _ -> Set.empty
         match s.Kind with
         // a local is its own: it changes in place where Quod builds a new value from it
         | SAssign(n, { Kind = EConcat({ Kind = EVar n2 }, tail) }) when n2 = n && not (refs.Contains n) ->
@@ -737,12 +839,12 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
         | SIf(c, a, b) ->
             line ("if " + g.Value c + " {")
             let saved, savedTypes = refs, types
-            g.Stmts(sb, indent + "    ", a)
+            g.Stmts(sb, indent + "    ", a, after)
             refs <- saved
             types <- savedTypes
             if not b.IsEmpty then
                 line "} else {"
-                g.Stmts(sb, indent + "    ", b)
+                g.Stmts(sb, indent + "    ", b, after)
                 refs <- saved
                 types <- savedTypes
             line "}"
@@ -751,7 +853,7 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
             let saved, savedTypes = refs, types
             // invariants hold before every iteration and after the last one
             match checking with Some f -> (for inv in invs do g.Check(sb, indent + "    ", inv, "invariant", f)) | None -> ()
-            g.Stmts(sb, indent + "    ", body)
+            g.Stmts(sb, indent + "    ", body, loopHead s after)
             refs <- saved
             types <- savedTypes
             line "}"
@@ -808,8 +910,12 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
             for r in enforced do
                 sb.Append("    assert!(").Append(g.Value r).Append(", \"").Append((f.Name + ": requires " + Printer.exprText (toSyntax r)).Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("{", "{{").Replace("}", "}}")).Append("\");\n") |> ignore
             sb.Append("    quod_f_").Append(f.Name).Append("(").Append(f.Params |> List.map (fun p -> rsName p.Name) |> String.concat ", ").Append(")\n}\n\n") |> ignore
+        // a function without parameters always gives the same value (every function of Quod is pure):
+        // computed once, by `quod_v_name`, then shared
+        let memo = f.Params.IsEmpty && not isChecked && not (isCopy f.Ret)
         // the other modules of the program call it too
-        sb.Append("pub(super) ").Append(signature ("quod_f_" + f.Name)).Append(" {\n") |> ignore
+        if memo then sb.Append(signature ("quod_v_" + f.Name)).Append(" {\n") |> ignore
+        else sb.Append("pub(super) ").Append(signature ("quod_f_" + f.Name)).Append(" {\n") |> ignore
         refs <- f.Params |> List.filter (fun p -> not (isCopy p.Ty)) |> List.map (fun p -> p.Name) |> Set.ofList
         // "quod result" is no name of Quod: the type a return converts to
         types <- f.Params |> List.map (fun p -> p.Name, p.Ty) |> Map.ofList |> Map.add "quod result" f.Ret
@@ -822,16 +928,22 @@ type private Gen(std: bool, signatures: Map<string, Ty list>) =
         if isChecked then
             for r in f.Requires do g.Check(sb, "    ", r, "precondition", f)
         match f.Body with
-        | TExprBody e when isChecked && not f.Ensures.IsEmpty -> g.Stmt(sb, "    ", { Kind = SReturn e; Span = e.Span })
+        | TExprBody e when isChecked && not f.Ensures.IsEmpty -> g.Stmt(sb, "    ", { Kind = SReturn e; Span = e.Span }, Set.empty)
         | TExprBody e -> sb.Append("    ").Append(g.As(e, f.Ret)).Append('\n') |> ignore
         | TStmtBody items ->
-            g.Stmts(sb, "    ", items)
+            g.Stmts(sb, "    ", items, Set.empty)
             // every path returned: Rust does not know it of a loop or of an if whose branches return
             match List.tryLast items with
             | Some { Kind = SReturn _ } -> ()
             | _ -> sb.Append("    unreachable!()\n") |> ignore
         checking <- None
+        moves <- Set.empty
         sb.Append("}\n") |> ignore
+        if memo then
+            let t = g.Type f.Ret
+            sb.Append("pub(super) ").Append(signature ("quod_f_" + f.Name)).Append(" {\n")
+              .Append("    thread_local! { static QUOD_ONCE: ::std::cell::OnceCell<").Append(t).Append("> = ::std::cell::OnceCell::new(); }\n")
+              .Append("    QUOD_ONCE.with(|c| c.get_or_init(quod_v_").Append(f.Name).Append(").clone())\n}\n") |> ignore
 
 /// Generate the Rust module of one Quod module (`m`, None for the root file, whose Rust module is `root`) from
 /// its view (Codegen.moduleView). The modules of a program are declared side by side (`mod app; mod option;`).

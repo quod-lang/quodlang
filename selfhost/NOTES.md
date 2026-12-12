@@ -808,3 +808,31 @@ What is left before the native `quod` can replace the F# one, as found on 11 Dec
   the end of the token where it starts (the Quod parser and type checker give no end).
 - `quod seal`, the lock read by check, build, run and mcp (proposals, refinement lemmas), and
   `quod parse`: they print the program as source (Printer.fs), which has no counterpart in Quod.
+
+## Speed of the native quod (2026-12-12)
+
+Measured with the profiler of Visual Studio (VSDiagnostics, then xperf on its trace; a build with
+`CARGO_PROFILE_RELEASE_DEBUG=true CARGO_PROFILE_RELEASE_STRIP=false`). `quod run` on a loop of
+3,000,000 turns took 11.3 s (F#: 1.5 s): 70% of it was allocation, copies and drops in the
+generated Rust. What changed:
+
+- mimalloc as the allocator of the native binary (not of the WebAssembly module): 11.3 -> 7.1 s.
+- The Rust generator (CodegenRust.fs and rust.quod, identical on the 2,450 modules of the corpus)
+  moves a local read for the last time instead of cloning it: a liveness pass over the statements
+  (`liveIn`/`live_from`, a loop read once against the bound of what it reads), a name read once by
+  the statement and not after it is moved; quantifier closures move nothing. A map, set or sequence
+  that can be given up is changed in place (`put_in`, `concat_in`, `map_remove_in`, `set_add_in`,
+  `set_remove_in`). rustc checks every move: a wrong one does not compile. 7.1 -> 6.5 s.
+- The fields of a recursive type are `Rc`, not `Box`: the interpreter and the checker copy their
+  trees at every step, and a copy of an Rc is a count. 6.5 -> 5.3 s.
+- A function without parameters is computed once and shared (`thread_local!` and `OnceCell`): the
+  lexer built its lists of keywords and symbols at each comparison. `quod parse` of eval.quod:
+  0.49 -> 0.06 s (F#: 0.14 s).
+- typecheck.reach_all computed each round of its fixpoint twice. The build of the compiler (to
+  Python, --skip-proofs): 14.8 -> 6.8 s (F#: 1.2 s).
+
+Left: the build of a very large program is about 6 times slower than the F# one (the reach sets of
+the type checker, unions of sets of names), and `quod run` of a long loop about 3.4 times (the
+evaluator builds its state again at each step). For a program of ordinary size the native quod is
+faster, since it starts at once. With these changes, three proofs of rust.quod (sub, block, value)
+and one of codegen.gen_items need `--timeout 60`.

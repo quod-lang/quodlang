@@ -89,8 +89,10 @@ fn set_name(cx: Cx) -> string {
   "quod_rt::Set"
 }
 
+// A field of a recursive type is shared, not boxed: a value is copied far more often than it is built,
+// and a copy of an Rc is a count.
 fn box_name(cx: Cx) -> string {
-  if cx.std { "Box" } else { "::std::boxed::Box" }
+  if cx.std { "std::rc::Rc" } else { "::std::rc::Rc" }
 }
 
 // --- types -------------------------------------------------------------------------------------
@@ -289,6 +291,8 @@ struct Sc {
   refs: set<string>,
   types: map<string, typed.Ty>,
   checking: bool,
+  // the locals the expression being written reads for the last time, once: moved, not cloned
+  moves: set<string>,
 }
 
 // The compiler names the field of an enum that a tail call made a loop reads `quod_f<n>`, with a
@@ -467,11 +471,26 @@ fn place(cx: Cx, sc: Sc, n: nat, e: typed.TExpr) -> string
   if is_path(e) { place_path(cx, sc, n, e) } else { "(" + value(cx, sc, n, e) + ")" }
 }
 
-// The value, owned: a variable or an element that is not `Copy` is cloned.
+// A local read here for the last time: owned without a copy.
+fn moves(sc: Sc, e: typed.TExpr) -> bool {
+  match e.kind { KVar(x) => x in sc.moves && !(x in sc.refs) && !sc.checking, _ => false }
+}
+
+// The value can be had owned without a copy: a temporary, or a local read for the last time.
+fn ownable(sc: Sc, e: typed.TExpr) -> bool {
+  moves(sc, e) || !is_path(e)
+}
+
+fn no_moves(sc: Sc) -> Sc {
+  sc with { moves: set_of([]) }
+}
+
+// The value, owned: a variable or an element that is not `Copy` is cloned, unless read for the last time.
 fn own(cx: Cx, sc: Sc, n: nat, e: typed.TExpr) -> string
   decreases e, 6
 {
   if is_copy(cx, e.ty) { value(cx, sc, n, e) }
+  else if moves(sc, e) { place(cx, sc, n, e) }
   else if is_path(e) { place(cx, sc, n, e) + ".clone()" }
   else { value(cx, sc, n, e) }
 }
@@ -699,19 +718,19 @@ fn value(cx: Cx, sc: Sc, n: nat, e: typed.TExpr) -> string
     KLen(s) => if cx.big { "quod_rt::Int::from(" + place(cx, sc, n, s) + ".len() as i64)" } else { "(" + place(cx, sc, n, s) + ".len() as i64)" },
     KCol(op, _) => collection(cx, sc, n, e, op),
     KQuantIn(q, v, c, b) =>
-      "(" + place(cx, with_bound(cx, sc, v, key_of(c.ty)), n, c) + (match c.ty { TMap(_, _) => ".keys()", _ => ".iter()" }) + quant_word(q)
+      "(" + place(cx, with_bound(cx, no_moves(sc), v, key_of(c.ty)), n, c) + (match c.ty { TMap(_, _) => ".keys()", _ => ".iter()" }) + quant_word(q)
       + "(|" + (if is_copy(cx, key_of(c.ty)) { "&" } else { "" }) + rs_name(v) + "| "
-      + value(cx, with_bound(cx, sc, v, key_of(c.ty)), n_at(cx, e, n, 1), b) + "))",
+      + value(cx, with_bound(cx, no_moves(sc), v, key_of(c.ty)), n_at(cx, e, n, 1), b) + "))",
     KQuant(q, v, lo, hi, b) =>
       (if cx.big {
-         "quod_rt::Int::range(" + ref_as(cx, sc with { refs: remove(sc.refs, v) }, n, lo, typed.TInt) + ", "
-         + ref_as(cx, sc with { refs: remove(sc.refs, v) }, n_at(cx, e, n, 1), hi, typed.TInt) + ")"
+         "quod_rt::Int::range(" + ref_as(cx, sc with { refs: remove(sc.refs, v), moves: set_of([]) }, n, lo, typed.TInt) + ", "
+         + ref_as(cx, sc with { refs: remove(sc.refs, v), moves: set_of([]) }, n_at(cx, e, n, 1), hi, typed.TInt) + ")"
        }
        else {
-         "((" + as_ty(cx, sc with { refs: remove(sc.refs, v) }, n, lo, typed.TInt) + ")..("
-         + as_ty(cx, sc with { refs: remove(sc.refs, v) }, n_at(cx, e, n, 1), hi, typed.TInt) + "))"
+         "((" + as_ty(cx, sc with { refs: remove(sc.refs, v), moves: set_of([]) }, n, lo, typed.TInt) + ")..("
+         + as_ty(cx, sc with { refs: remove(sc.refs, v), moves: set_of([]) }, n_at(cx, e, n, 1), hi, typed.TInt) + "))"
        })
-      + quant_word(q) + "(|" + rs_name(v) + "| " + value(cx, sc with { refs: remove(sc.refs, v) }, n_at(cx, e, n, 2), b) + ")",
+      + quant_word(q) + "(|" + rs_name(v) + "| " + value(cx, sc with { refs: remove(sc.refs, v), moves: set_of([]) }, n_at(cx, e, n, 2), b) + ")",
     KCall(f, _) => path_of(cx, callee_module(cx, f), "quod_f_" + codegen.short_name(f)) + "(" + items(cx, sc, n, e, 0) + ")",
     KNeg(x) =>
       if is_integer(e.ty) && cx.big { "quod_rt::neg(" + ref_as(cx, sc, n, x, e.ty) + ")" }
@@ -724,7 +743,9 @@ fn value(cx: Cx, sc: Sc, n: nat, e: typed.TExpr) -> string
     KArith(op, _, _) =>
       if is_copy(cx, e.ty) { arith_text(cx, sc, op, e.ty, sub_or(cx, sc, n, e, 0, 5, e.ty), sub_or(cx, sc, n, e, 1, 5, e.ty)) }
       else { arith_text(cx, sc, op, e.ty, sub_or(cx, sc, n, e, 0, 6, e.ty), sub_or(cx, sc, n, e, 1, 6, e.ty)) },
-    KConcat(_, _) => "quod_rt::concat(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")",
+    KConcat(a, _) =>
+      if ownable(sc, a) { "quod_rt::concat_in(" + sub_or(cx, sc, n, e, 0, 2, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")" }
+      else { "quod_rt::concat(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")" },
     KCmp(op, _, _) => "(" + operand(cx, sc, n, e, 0) + " " + op + " " + operand(cx, sc, n, e, 1) + ")",
     KEq(_, _) => "(" + operand(cx, sc, n, e, 0) + " == " + operand(cx, sc, n, e, 1) + ")",
     KLogic(op, _, _) => logic_text(op, sub_or(cx, sc, n, e, 0, 0, typed.TError), sub_or(cx, sc, n, e, 1, 0, typed.TError)),
@@ -829,11 +850,16 @@ fn collection(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, op: string) -> string
   if op == "MapOf" { "quod_rt::map_of(" + sub_or(cx, sc, n, e, 0, 2, typed.TError) + ")" }
   else if op == "SetOf" { "quod_rt::set_of(" + sub_or(cx, sc, n, e, 0, 2, typed.TError) + ")" }
   else if op == "Put" {
-    "quod_rt::put(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 5, put_key(e)) + ", " + sub_or(cx, sc, n, e, 2, 5, put_value(e)) + ")"
+    if first_ownable(sc, e) {
+      "quod_rt::put_in(" + sub_or(cx, sc, n, e, 0, 2, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 5, put_key(e)) + ", " + sub_or(cx, sc, n, e, 2, 5, put_value(e)) + ")"
+    }
+    else { "quod_rt::put(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 5, put_key(e)) + ", " + sub_or(cx, sc, n, e, 2, 5, put_value(e)) + ")" }
   }
-  else if op == "MapRemove" { "quod_rt::map_remove(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")" }
-  else if op == "SetAdd" { "quod_rt::set_add(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 2, typed.TError) + ")" }
-  else if op == "SetRemove" { "quod_rt::set_remove(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")" }
+  else if op == "MapRemove" || op == "SetAdd" || op == "SetRemove" {
+    "quod_rt::" + (if op == "MapRemove" { "map_remove" } else if op == "SetAdd" { "set_add" } else { "set_remove" })
+    + (if first_ownable(sc, e) { "_in(" + sub_or(cx, sc, n, e, 0, 2, typed.TError) } else { "(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) })
+    + ", " + sub_or(cx, sc, n, e, 1, if op == "SetAdd" { 2 } else { 3 }, typed.TError) + ")"
+  }
   else if op == "Keys" { "quod_rt::keys(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ")" }
   else if op == "Sorted" { "quod_rt::sorted(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ")" }
   else if op == "Has" {
@@ -849,6 +875,11 @@ fn collection(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, op: string) -> string
   }
   else if op == "Subset" { sub_or(cx, sc, n, e, 0, 1, typed.TError) + ".is_subset(" + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")" }
   else { "" }
+}
+
+// The map or set an operation changes can be given up to it: changed in place.
+fn first_ownable(sc: Sc, e: typed.TExpr) -> bool {
+  0 < codegen.parts(e) && ownable(sc, codegen.part(e, 0))
 }
 
 fn put_key(e: typed.TExpr) -> typed.Ty {
@@ -1025,6 +1056,120 @@ fn in_place_text(cx: Cx, sc: Sc, n: nat, x: string, v: typed.TExpr) -> string {
   }
 }
 
+// --- what is read later: a local read for the last time is moved, not cloned ------------------
+
+// The names an expression reads (a name bound inside it counts too: fewer moves, never a wrong one).
+fn reads_of(e: typed.TExpr) -> set<string>
+  decreases e, 1
+{
+  match e.kind { KVar(x) => set_of([x]), _ => reads_parts(e, 0) }
+}
+
+fn reads_parts(e: typed.TExpr, k: nat) -> set<string>
+  decreases e, 0, codegen.parts(e) - k
+{
+  if k >= codegen.parts(e) { set_of([]) } else { union(reads_of(codegen.part(e, k)), reads_parts(e, k + 1)) }
+}
+
+fn exprs_reads(es: seq<typed.TExpr>, k: nat) -> set<string>
+  decreases len(es) - k
+{
+  if k >= len(es) { set_of([]) } else { union(reads_of(es[k]), exprs_reads(es, k + 1)) }
+}
+
+// How many times an expression reads x.
+fn read_count(x: string, e: typed.TExpr) -> nat
+  decreases e, 1
+{
+  match e.kind { KVar(y) => if y == x { 1 } else { 0 }, _ => count_parts(x, e, 0) }
+}
+
+fn count_parts(x: string, e: typed.TExpr, k: nat) -> nat
+  decreases e, 0, codegen.parts(e) - k
+{
+  if k >= codegen.parts(e) { 0 } else { read_count(x, codegen.part(e, k)) + count_parts(x, e, k + 1) }
+}
+
+// The names a statement reads anywhere, its blocks included.
+fn stmt_reads(s: typed.TStmt) -> set<string>
+  decreases s, 2
+{
+  match s.kind {
+    TLet(_, _, _, v) => reads_of(v),
+    TAssign(_, v) => reads_of(v),
+    TAssert(e) => reads_of(e),
+    TReturn(e) => reads_of(e),
+    TIf(c, _, _) => union(reads_of(c), union(block_reads(s, 0, 0), block_reads(s, 1, 0))),
+    TWhile(c, invs, m, _) => union(union(reads_of(c), exprs_reads(invs, 0)), union(reads_of(m), block_reads(s, 0, 0))),
+  }
+}
+
+fn block_reads(s: typed.TStmt, which: nat, k: nat) -> set<string>
+  decreases s, 1, codegen.block_len(s, which) - k
+{
+  if k >= codegen.block_len(s, which) { set_of([]) }
+  else { union(stmt_reads(codegen.block_at(s, which, k)), block_reads(s, which, k + 1)) }
+}
+
+// The names whose value is read after the statements k.. of a block of s, given those read after it (out).
+fn live_from(s: typed.TStmt, which: nat, k: nat, out: set<string>) -> set<string>
+  decreases s, 1, codegen.block_len(s, which) - k, 0
+{
+  if k >= codegen.block_len(s, which) { out }
+  else { live_stmt(codegen.block_at(s, which, k), live_from(s, which, k + 1, out)) }
+}
+
+fn live_stmt(s: typed.TStmt, out: set<string>) -> set<string>
+  decreases s, 3
+{
+  match s.kind {
+    TLet(_, x, _, v) => union(remove(out, x), reads_of(v)),
+    TAssign(x, v) => union(remove(out, x), reads_of(v)),
+    TIf(c, _, _) => union(reads_of(c), union(live_from(s, 0, 0, out), live_from(s, 1, 0, out))),
+    TWhile(_, _, _, _) => loop_head(s, out),
+    TAssert(e) => union(out, reads_of(e)),
+    TReturn(e) => reads_of(e),
+  }
+}
+
+// What is read from the head of a loop on: at most what the loop reads and what follows it; the body is
+// read once against that bound, which keeps every name the loop reads again (a fixpoint would be exact).
+fn loop_head(s: typed.TStmt, out: set<string>) -> set<string>
+  decreases s, 2
+{
+  match s.kind {
+    TWhile(c, invs, m, _) =>
+      union(union(out, union(reads_of(c), exprs_reads(invs, 0))),
+            union(reads_of(m), live_from(s, 0, 0, union(out, union(union(reads_of(c), exprs_reads(invs, 0)), union(reads_of(m), block_reads(s, 0, 0))))))),
+    _ => out,
+  }
+}
+
+// The names an expression reads once that are not read after it: moved where it owns them.
+fn movable(e: typed.TExpr, after: set<string>) -> set<string> {
+  movable_from(e, sorted(reads_of(e)), 0, after, set_of([]))
+}
+
+fn movable_from(e: typed.TExpr, xs: seq<string>, k: nat, after: set<string>, acc: set<string>) -> set<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc }
+  else { movable_from(e, xs, k + 1, after, if read_count(xs[k], e) == 1 && !(xs[k] in after) { add(acc, xs[k]) } else { acc }) }
+}
+
+// What a statement may move, given what is read after it.
+fn stmt_moves(s: typed.TStmt, after: set<string>) -> set<string>
+  decreases s, 4
+{
+  match s.kind {
+    TLet(_, x, _, v) => movable(v, remove(after, x)),
+    TAssign(x, v) => movable(v, remove(after, x)),
+    TReturn(e) => movable(e, set_of([])),
+    TIf(c, _, _) => movable(c, union(live_from(s, 0, 0, after), live_from(s, 1, 0, after))),
+    _ => set_of([]),
+  }
+}
+
 // --- statements --------------------------------------------------------------------------------
 
 fn line(indent: string, text: string) -> string {
@@ -1044,8 +1189,15 @@ fn assigned_ty(sc: Sc, x: string, v: typed.TExpr) -> typed.Ty {
 }
 
 // One statement. A let binds an owned value (no longer a reference); a block's names end with it.
-fn stmt(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, indent: string, s: typed.TStmt) -> Out
-  decreases s, 3
+// A statement, followed by code that reads after_.
+fn stmt(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, indent: string, s: typed.TStmt, after_: set<string>) -> Out
+  decreases s, 6
+{
+  stmt_with(cx, sc with { moves: stmt_moves(s, after_) }, p, f, indent, s, after_)
+}
+
+fn stmt_with(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, indent: string, s: typed.TStmt, after_: set<string>) -> Out
+  decreases s, 5
 {
   match s.kind {
     TAssign(x, v) =>
@@ -1056,11 +1208,11 @@ fn stmt(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, indent: string, s: typed.TStmt) ->
           sc with { refs: remove(sc.refs, x), types: put(sc.types, x, t) }, after(cx, p, v)),
     TIf(c, _, b) =>
       if_text(cx, sc, f, indent, s, line(indent, "if " + value(cx, sc, p.n, c) + " {"),
-              block(cx, sc, after(cx, p, c), f, indent + "    ", s, 0, 0, ""), len(b) == 0),
+              block(cx, sc, after(cx, p, c), f, indent + "    ", s, 0, 0, "", after_), len(b) == 0, after_),
     TWhile(c, invs, _, _) =>
       while_text(cx, sc, f, indent, s, invs,
                  line(indent, if is_true(c) { "loop {" } else { "while " + value(cx, sc, p.n, c) + " {" }),
-                 checks_if(cx, sc, after(cx, p, c), f, indent + "    ", invs, "invariant")),
+                 checks_if(cx, sc, after(cx, p, c), f, indent + "    ", invs, "invariant"), after_),
     TAssert(e) => if sc.checking { check(cx, sc, p, f, indent, e, "assertion") } else { Out("", sc, p) },
     TReturn(e) =>
       if sc.checking && len(f.post) > 0 {
@@ -1076,11 +1228,11 @@ fn return_checked(cx: Cx, sc: Sc, f: typed.TFn, indent: string, head: string, o:
 }
 
 // `if c { a } else { b }`: the else block, if any, with the names in scope before the if.
-fn if_text(cx: Cx, sc: Sc, f: typed.TFn, indent: string, s: typed.TStmt, head: string, a: Out, no_else: bool) -> Out
+fn if_text(cx: Cx, sc: Sc, f: typed.TFn, indent: string, s: typed.TStmt, head: string, a: Out, no_else: bool, after_: set<string>) -> Out
   decreases s, 2
 {
   if no_else { Out(head + a.text + line(indent, "}"), sc, a.p) }
-  else { else_text(sc, indent, head, a, block(cx, sc, a.p, f, indent + "    ", s, 1, 0, "")) }
+  else { else_text(sc, indent, head, a, block(cx, sc, a.p, f, indent + "    ", s, 1, 0, "", after_)) }
 }
 
 fn else_text(sc: Sc, indent: string, head: string, a: Out, b: Out) -> Out {
@@ -1088,10 +1240,10 @@ fn else_text(sc: Sc, indent: string, head: string, a: Out, b: Out) -> Out {
 }
 
 // `while c { body }`: the invariants checked at the start of every iteration and after the last.
-fn while_text(cx: Cx, sc: Sc, f: typed.TFn, indent: string, s: typed.TStmt, invs: seq<typed.TExpr>, head: string, first: Out) -> Out
-  decreases s, 2
+fn while_text(cx: Cx, sc: Sc, f: typed.TFn, indent: string, s: typed.TStmt, invs: seq<typed.TExpr>, head: string, first: Out, after_: set<string>) -> Out
+  decreases s, 3
 {
-  while_end(cx, sc, f, indent, invs, head + first.text, block(cx, sc, first.p, f, indent + "    ", s, 0, 0, ""))
+  while_end(cx, sc, f, indent, invs, head + first.text, block(cx, sc, first.p, f, indent + "    ", s, 0, 0, "", loop_head(s, after_)))
 }
 
 fn while_end(cx: Cx, sc: Sc, f: typed.TFn, indent: string, invs: seq<typed.TExpr>, head: string, body: Out) -> Out {
@@ -1108,19 +1260,19 @@ fn is_lemma_let(s: typed.TStmt) -> bool {
 }
 
 // The statements of a block of s (0: of an if or a while, 1: the else block) from k.
-fn block(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, indent: string, s: typed.TStmt, which: nat, k: nat, acc: string) -> Out
+fn block(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, indent: string, s: typed.TStmt, which: nat, k: nat, acc: string, after_: set<string>) -> Out
   decreases s, 1, codegen.block_len(s, which) - k, 2
 {
   if k >= codegen.block_len(s, which) { Out(acc, sc, p) }
-  else if is_lemma_let(codegen.block_at(s, which, k)) { block(cx, sc, p, f, indent, s, which, k + 1, acc) }
-  else { block_next(cx, f, indent, s, which, k, acc, stmt(cx, sc, p, f, indent, codegen.block_at(s, which, k))) }
+  else if is_lemma_let(codegen.block_at(s, which, k)) { block(cx, sc, p, f, indent, s, which, k + 1, acc, after_) }
+  else { block_next(cx, f, indent, s, which, k, acc, stmt(cx, sc, p, f, indent, codegen.block_at(s, which, k), live_from(s, which, k + 1, after_)), after_) }
 }
 
-fn block_next(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, which: nat, k: nat, acc: string, o: Out) -> Out
+fn block_next(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, which: nat, k: nat, acc: string, o: Out, after_: set<string>) -> Out
   requires k < codegen.block_len(s, which)
   decreases s, 1, codegen.block_len(s, which) - k, 1
 {
-  block(cx, o.sc, o.p, f, indent, s, which, k + 1, acc + o.text)
+  block(cx, o.sc, o.p, f, indent, s, which, k + 1, acc + o.text, after_)
 }
 
 // --- functions ---------------------------------------------------------------------------------
@@ -1256,7 +1408,7 @@ fn requires_asserts(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, es: seq<typed.TExpr>, 
 fn public_fn(cx: Cx, p: Pos, d: typed.TFn, f: typed.TFn) -> Out {
   public_end(f, doc_text(doc(cx, d) + (if len(doc(cx, d)) > 0 { ["(proved by quod)"] } else { [] }), 0)
                 + "pub " + signature(cx, f, rs_name(f.name)) + " {\n" + nat_asserts(cx, d, 0),
-             requires_asserts(cx, Sc(ref_params(cx, d.params, set_of([]), 0), map_of([]), false), p, d, boundary(d.pre, true, 0), 0, ""))
+             requires_asserts(cx, Sc(ref_params(cx, d.params, set_of([]), 0), map_of([]), false, set_of([])), p, d, boundary(d.pre, true, 0), 0, ""))
 }
 
 fn public_end(f: typed.TFn, head: string, o: Out) -> Out {
@@ -1283,10 +1435,10 @@ fn ends_with_return(items: seq<typed.TStmt>) -> bool {
 fn body_text(cx: Cx, f: typed.TFn, pre: Out) -> Out {
   match f.body {
     TExprBody(e) =>
-      if pre.sc.checking && len(f.post) > 0 { join_out(pre, stmt(cx, pre.sc, pre.p, f, "    ", typed.TStmt(typed.TReturn(e), e.start, e.stop))) }
+      if pre.sc.checking && len(f.post) > 0 { join_out(pre, stmt(cx, pre.sc, pre.p, f, "    ", typed.TStmt(typed.TReturn(e), e.start, e.stop), set_of([]))) }
       else { Out(pre.text + "    " + as_ty(cx, pre.sc, pre.p.n, e, f.ret) + "\n", pre.sc, after(cx, pre.p, e)) },
     TStmtBody(items) =>
-      stmts_end(items, join_out(pre, block(cx, pre.sc, pre.p, f, "    ", codegen.holder(items), 0, 0, ""))),
+      stmts_end(items, join_out(pre, block(cx, pre.sc, pre.p, f, "    ", codegen.holder(items), 0, 0, "", set_of([])))),
   }
 }
 
@@ -1376,9 +1528,25 @@ fn same_rewritten(x: typed.TStmt) -> typed.TStmt
 // The implementation, `quod_f_name`, which Quod code calls with proved arguments.
 fn impl_fn(cx: Cx, p: Pos, f: typed.TFn, checked: bool) -> Out {
   body_text(cx, f,
-            with_text(checks_if(cx, Sc(ref_params(cx, f.params, assigned(f), 0), put(param_types(f.params, 0, map_of([])), "quod result", f.ret), checked), p,
+            with_text(checks_if(cx, Sc(ref_params(cx, f.params, assigned(f), 0), put(param_types(f.params, 0, map_of([])), "quod result", f.ret), checked, set_of([])), p,
                                 f, "    ", f.pre, "precondition"),
-                      "pub(super) " + signature(cx, f, "quod_f_" + f.name) + " {\n" + param_copies(cx, f.params, assigned(f), 0)))
+                      (if memo(cx, f, checked) { signature(cx, f, "quod_v_" + f.name) } else { "pub(super) " + signature(cx, f, "quod_f_" + f.name) })
+                      + " {\n" + param_copies(cx, f.params, assigned(f), 0)))
+}
+
+// A function without parameters always gives the same value (every function of Quod is pure):
+// computed once, by `quod_v_name`, then shared.
+fn memo(cx: Cx, f: typed.TFn, checked: bool) -> bool {
+  len(f.params) == 0 && !checked && !is_copy(cx, f.ret)
+}
+
+fn memo_text(cx: Cx, f: typed.TFn, checked: bool) -> string {
+  if !memo(cx, f, checked) { "" }
+  else {
+    "pub(super) " + signature(cx, f, "quod_f_" + f.name) + " {\n"
+    + "    thread_local! { static QUOD_ONCE: ::std::cell::OnceCell<" + rs_type(cx, f.ret) + "> = ::std::cell::OnceCell::new(); }\n"
+    + "    QUOD_ONCE.with(|c| c.get_or_init(quod_v_" + f.name + ").clone())\n}\n"
+  }
 }
 
 fn with_text(o: Out, head: string) -> Out {
@@ -1388,16 +1556,16 @@ fn with_text(o: Out, head: string) -> Out {
 // A function of the module: for a public one, `name`, which checks what is cheap to check of its
 // requires, then calls the implementation; the implementation, which the other modules call too.
 fn function(cx: Cx, p: Pos, d: typed.TFn, checks: set<string>) -> Out {
-  if d.is_private { fn_end(impl_fn(cx, p, runs_as(cx, d, checks), d.name in checks)) }
+  if d.is_private { fn_end(impl_fn(cx, p, runs_as(cx, d, checks), d.name in checks), memo_text(cx, runs_as(cx, d, checks), d.name in checks)) }
   else { fn_rest(cx, d, checks, public_fn(cx, p, d, runs_as(cx, d, checks))) }
 }
 
 fn fn_rest(cx: Cx, d: typed.TFn, checks: set<string>, pub_part: Out) -> Out {
-  with_text(fn_end(impl_fn(cx, pub_part.p, runs_as(cx, d, checks), d.name in checks)), pub_part.text)
+  with_text(fn_end(impl_fn(cx, pub_part.p, runs_as(cx, d, checks), d.name in checks), memo_text(cx, runs_as(cx, d, checks), d.name in checks)), pub_part.text)
 }
 
-fn fn_end(o: Out) -> Out {
-  Out(o.text + "}\n", o.sc, o.p)
+fn fn_end(o: Out, tail: string) -> Out {
+  Out(o.text + "}\n" + tail, o.sc, o.p)
 }
 
 // --- the module --------------------------------------------------------------------------------
@@ -1512,7 +1680,7 @@ fn data_decls(cx: Cx, ts: seq<typed.Data>, k: nat) -> string
 fn functions(cx: Cx, p: Pos, fs: seq<typed.TFn>, checks: set<string>, k: nat, acc: string) -> Out
   decreases len(fs) - k
 {
-  if k >= len(fs) { Out(acc, Sc(set_of([]), map_of([]), false), p) }
+  if k >= len(fs) { Out(acc, Sc(set_of([]), map_of([]), false, set_of([])), p) }
   else if fs[k].is_lemma { functions(cx, p, fs, checks, k + 1, acc) }
   else { functions_next(cx, fs, checks, k, acc, function(cx, p, fs[k], checks)) }
 }
@@ -1618,6 +1786,6 @@ fn runtime_big() -> string {
 }
 
 fn runtime_tail() -> string {
-  "\n    /// A sequence, a map and a set of Quod: shared until one is changed, so that a copy costs a pointer.\n    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]\n    pub struct Seq<T>(Rc<Vec<T>>);\n    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]\n    pub struct Map<K, V>(Rc<BTreeMap<K, V>>);\n    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]\n    pub struct Set<T>(Rc<BTreeSet<T>>);\n\n    macro_rules! shared {\n        ($name:ident<$($p:ident),*>, $inner:ty) => {\n            impl<$($p),*> $name<$($p),*> {\n                pub fn new() -> Self { $name(Rc::new(<$inner>::new())) }\n            }\n            impl<$($p),*> std::ops::Deref for $name<$($p),*> {\n                type Target = $inner;\n                fn deref(&self) -> &$inner { &self.0 }\n            }\n            /// A change copies it first when another holds it too.\n            impl<$($p: Clone),*> std::ops::DerefMut for $name<$($p),*> {\n                fn deref_mut(&mut self) -> &mut $inner { Rc::make_mut(&mut self.0) }\n            }\n            impl<$($p),*> From<$inner> for $name<$($p),*> {\n                fn from(x: $inner) -> Self { $name(Rc::new(x)) }\n            }\n            impl<$($p: std::fmt::Debug),*> std::fmt::Debug for $name<$($p),*> {\n                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.0.fmt(f) }\n            }\n        };\n    }\n    shared!(Seq<T>, Vec<T>);\n    shared!(Map<K, V>, BTreeMap<K, V>);\n    shared!(Set<T>, BTreeSet<T>);\n    impl<T> FromIterator<T> for Seq<T> {\n        fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self { Seq(Rc::new(items.into_iter().collect())) }\n    }\n    impl<K: Ord, V> FromIterator<(K, V)> for Map<K, V> {\n        fn from_iter<I: IntoIterator<Item = (K, V)>>(items: I) -> Self { Map(Rc::new(items.into_iter().collect())) }\n    }\n    impl<T: Ord> FromIterator<T> for Set<T> {\n        fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self { Set(Rc::new(items.into_iter().collect())) }\n    }\n    impl<'a, T> IntoIterator for &'a Seq<T> {\n        type Item = &'a T;\n        type IntoIter = std::slice::Iter<'a, T>;\n        fn into_iter(self) -> Self::IntoIter { self.0.iter() }\n    }\n    impl<T: Clone> IntoIterator for Seq<T> {\n        type Item = T;\n        type IntoIter = std::vec::IntoIter<T>;\n        fn into_iter(self) -> Self::IntoIter { Rc::try_unwrap(self.0).unwrap_or_else(|v| (*v).clone()).into_iter() }\n    }\n    pub fn seq<T>(items: Vec<T>) -> Seq<T> { Seq(Rc::new(items)) }\n\n    pub fn concat<T: Clone>(a: &[T], b: &[T]) -> Seq<T> {\n        let mut r = Vec::with_capacity(a.len() + b.len());\n        r.extend_from_slice(a);\n        r.extend_from_slice(b);\n        seq(r)\n    }\n    pub fn slice<T: Clone>(a: &[T], lo: usize, hi: usize) -> Seq<T> { seq(a[lo..hi].to_vec()) }\n    pub fn text(s: &str) -> Seq<char> { s.chars().collect() }\n\n    /// Later entries win, as in Quod.\n    pub fn map_of<K: Ord + Clone, V: Clone>(items: Seq<(K, V)>) -> Map<K, V> { items.iter().cloned().collect() }\n    pub fn set_of<T: Ord + Clone>(items: Seq<T>) -> Set<T> { items.iter().cloned().collect() }\n    pub fn put<K: Ord + Clone, V: Clone>(m: &Map<K, V>, k: K, v: V) -> Map<K, V> { let mut r = m.clone(); r.insert(k, v); r }\n    pub fn map_remove<K: Ord + Clone, V: Clone>(m: &Map<K, V>, k: &K) -> Map<K, V> { let mut r = m.clone(); r.remove(k); r }\n    pub fn set_add<T: Ord + Clone>(s: &Set<T>, x: T) -> Set<T> { let mut r = s.clone(); r.insert(x); r }\n    pub fn set_remove<T: Ord + Clone>(s: &Set<T>, x: &T) -> Set<T> { let mut r = s.clone(); r.remove(x); r }\n    pub fn keys<K: Ord + Clone, V>(m: &Map<K, V>) -> Set<K> { m.keys().cloned().collect() }\n    pub fn union<T: Ord + Clone>(a: &Set<T>, b: &Set<T>) -> Set<T> { a.union(b).cloned().collect() }\n    pub fn inter<T: Ord + Clone>(a: &Set<T>, b: &Set<T>) -> Set<T> { a.intersection(b).cloned().collect() }\n    pub fn diff<T: Ord + Clone>(a: &Set<T>, b: &Set<T>) -> Set<T> { a.difference(b).cloned().collect() }\n    pub fn sorted<T: Ord + Clone>(s: &Set<T>) -> Seq<T> { s.iter().cloned().collect() }\n}\n"
+  "\n    /// A sequence, a map and a set of Quod: shared until one is changed, so that a copy costs a pointer.\n    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]\n    pub struct Seq<T>(Rc<Vec<T>>);\n    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]\n    pub struct Map<K, V>(Rc<BTreeMap<K, V>>);\n    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]\n    pub struct Set<T>(Rc<BTreeSet<T>>);\n\n    macro_rules! shared {\n        ($name:ident<$($p:ident),*>, $inner:ty) => {\n            impl<$($p),*> $name<$($p),*> {\n                pub fn new() -> Self { $name(Rc::new(<$inner>::new())) }\n            }\n            impl<$($p),*> std::ops::Deref for $name<$($p),*> {\n                type Target = $inner;\n                fn deref(&self) -> &$inner { &self.0 }\n            }\n            /// A change copies it first when another holds it too.\n            impl<$($p: Clone),*> std::ops::DerefMut for $name<$($p),*> {\n                fn deref_mut(&mut self) -> &mut $inner { Rc::make_mut(&mut self.0) }\n            }\n            impl<$($p),*> From<$inner> for $name<$($p),*> {\n                fn from(x: $inner) -> Self { $name(Rc::new(x)) }\n            }\n            impl<$($p: std::fmt::Debug),*> std::fmt::Debug for $name<$($p),*> {\n                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.0.fmt(f) }\n            }\n        };\n    }\n    shared!(Seq<T>, Vec<T>);\n    shared!(Map<K, V>, BTreeMap<K, V>);\n    shared!(Set<T>, BTreeSet<T>);\n    impl<T> FromIterator<T> for Seq<T> {\n        fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self { Seq(Rc::new(items.into_iter().collect())) }\n    }\n    impl<K: Ord, V> FromIterator<(K, V)> for Map<K, V> {\n        fn from_iter<I: IntoIterator<Item = (K, V)>>(items: I) -> Self { Map(Rc::new(items.into_iter().collect())) }\n    }\n    impl<T: Ord> FromIterator<T> for Set<T> {\n        fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self { Set(Rc::new(items.into_iter().collect())) }\n    }\n    impl<'a, T> IntoIterator for &'a Seq<T> {\n        type Item = &'a T;\n        type IntoIter = std::slice::Iter<'a, T>;\n        fn into_iter(self) -> Self::IntoIter { self.0.iter() }\n    }\n    impl<T: Clone> IntoIterator for Seq<T> {\n        type Item = T;\n        type IntoIter = std::vec::IntoIter<T>;\n        fn into_iter(self) -> Self::IntoIter { Rc::try_unwrap(self.0).unwrap_or_else(|v| (*v).clone()).into_iter() }\n    }\n    pub fn seq<T>(items: Vec<T>) -> Seq<T> { Seq(Rc::new(items)) }\n\n    pub fn concat<T: Clone>(a: &[T], b: &[T]) -> Seq<T> {\n        let mut r = Vec::with_capacity(a.len() + b.len());\n        r.extend_from_slice(a);\n        r.extend_from_slice(b);\n        seq(r)\n    }\n    pub fn concat_in<T: Clone>(mut a: Seq<T>, b: &[T]) -> Seq<T> { a.extend_from_slice(b); a }\n    pub fn slice<T: Clone>(a: &[T], lo: usize, hi: usize) -> Seq<T> { seq(a[lo..hi].to_vec()) }\n    pub fn text(s: &str) -> Seq<char> { s.chars().collect() }\n\n    /// Later entries win, as in Quod.\n    pub fn map_of<K: Ord + Clone, V: Clone>(items: Seq<(K, V)>) -> Map<K, V> { items.iter().cloned().collect() }\n    pub fn set_of<T: Ord + Clone>(items: Seq<T>) -> Set<T> { items.iter().cloned().collect() }\n    pub fn put<K: Ord + Clone, V: Clone>(m: &Map<K, V>, k: K, v: V) -> Map<K, V> { let mut r = m.clone(); r.insert(k, v); r }\n    pub fn map_remove<K: Ord + Clone, V: Clone>(m: &Map<K, V>, k: &K) -> Map<K, V> { let mut r = m.clone(); r.remove(k); r }\n    /// The same, on a value the caller gives up: changed in place when nothing else holds it.\n    pub fn put_in<K: Ord + Clone, V: Clone>(mut m: Map<K, V>, k: K, v: V) -> Map<K, V> { m.insert(k, v); m }\n    pub fn map_remove_in<K: Ord + Clone, V: Clone>(mut m: Map<K, V>, k: &K) -> Map<K, V> { m.remove(k); m }\n    pub fn set_add_in<T: Ord + Clone>(mut s: Set<T>, x: T) -> Set<T> { s.insert(x); s }\n    pub fn set_remove_in<T: Ord + Clone>(mut s: Set<T>, x: &T) -> Set<T> { s.remove(x); s }\n    pub fn set_add<T: Ord + Clone>(s: &Set<T>, x: T) -> Set<T> { let mut r = s.clone(); r.insert(x); r }\n    pub fn set_remove<T: Ord + Clone>(s: &Set<T>, x: &T) -> Set<T> { let mut r = s.clone(); r.remove(x); r }\n    pub fn keys<K: Ord + Clone, V>(m: &Map<K, V>) -> Set<K> { m.keys().cloned().collect() }\n    pub fn union<T: Ord + Clone>(a: &Set<T>, b: &Set<T>) -> Set<T> { a.union(b).cloned().collect() }\n    pub fn inter<T: Ord + Clone>(a: &Set<T>, b: &Set<T>) -> Set<T> { a.intersection(b).cloned().collect() }\n    pub fn diff<T: Ord + Clone>(a: &Set<T>, b: &Set<T>) -> Set<T> { a.difference(b).cloned().collect() }\n    pub fn sorted<T: Ord + Clone>(s: &Set<T>) -> Seq<T> { s.iter().cloned().collect() }\n}\n"
 }
 

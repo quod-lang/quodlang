@@ -11,3 +11,7 @@ opt-level = 3
 strip = true
 lto = true
 codegen-units = 1
+
+# the native quod allocates many small values: mimalloc is much faster at it than the Windows heap
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+mimalloc = { version = "0.1", default-features = false }

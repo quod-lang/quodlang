@@ -229,7 +229,7 @@ fn value_json(v: &Value) -> Json {
     }
 }
 
-fn string_ty() -> Ty { Ty::TSeq { f0: Box::new(Ty::TChar) } }
+fn string_ty() -> Ty { Ty::TSeq { f0: std::rc::Rc::new(Ty::TChar) } }
 
 /// Mcp.writeTyped: a string is a string, the empty one too
 fn typed_json(t: &Ty, v: &Value) -> Json {
@@ -238,9 +238,9 @@ fn typed_json(t: &Ty, v: &Value) -> Json {
         (Ty::TSeq { f0 }, Value::VSeq { f0: xs }) => Json::Arr(xs.iter().map(|x| typed_json(f0, x)).collect()),
         (Ty::TTuple { f0 }, Value::VTuple { f0: xs }) if f0.len() == xs.len() => Json::Arr(f0.iter().zip(xs.iter()).map(|(t, x)| typed_json(t, x)).collect()),
         (Ty::TData { f0 }, Value::VData { f0: n, f1 }) if text(f0) == "console.Console" && n == f0 && f1.len() == 2 =>
-            typed_json(&Ty::TSeq { f0: Box::new(string_ty()) }, &f1[0]),
+            typed_json(&Ty::TSeq { f0: std::rc::Rc::new(string_ty()) }, &f1[0]),
         (Ty::TData { f0 }, Value::VData { f0: n, f1 }) if text(f0) == "net.Net" && n == f0 && f1.len() == 2 =>
-            typed_json(&Ty::TSeq { f0: Box::new(Ty::TTuple { f0: vec![string_ty(), string_ty(), string_ty()].into_iter().collect() }) }, &f1[0]),
+            typed_json(&Ty::TSeq { f0: std::rc::Rc::new(Ty::TTuple { f0: vec![string_ty(), string_ty(), string_ty()].into_iter().collect() }) }, &f1[0]),
         _ => value_json(v),
     }
 }
