@@ -51,13 +51,22 @@ and the contract**, and a person must be able to trust the result without readin
   that had never seen Quod wrote verified programs of up to 300 lines from it alone.
 - **One source, three targets.** The same proved functions compile to Python, C# (with an
   MSBuild package for .NET projects) and Rust.
-- **The compiler is written in Quod.** Its source goes through the same proofs; the `quod` you
-  download is that compiler, compiled to native code, and the playground runs it in the browser.
+- **The compiler is written in Quod, and verified by Quod.** About 27,000 lines in 21 modules,
+  from the lexer to the verifier and the three generators: every function keeps its contract,
+  proved like any Quod program. The `quod` you download is that compiler, compiled to native code,
+  and the playground runs it in the browser. That compiling preserves the meaning of a program is
+  checked by tests (the same results as the first compiler, in F#, and the compiler rebuilds
+  itself to the same code), not proved.
 
-**When Dafny is the better choice:** a large, long-lived system that needs classes, a mature
-ecosystem and years of industrial use. Quod has no classes, is young, and has one maintainer.
-For proved functions inside an existing Python, C# or Rust code base, written by agents and
-approved by people, Quod is built for exactly that, and a pilot on one module is a cheap way to see.
+**Whole programs, or proved functions in existing code.** A Quod program's input and output go
+through capabilities, so a whole program can be written in Quod: the largest one is its own
+compiler (only its driver is still hand-written, and is being moved into Quod). Quod is also built
+to drop proved functions into an existing Python, C# or Rust code base, written by agents and
+approved by people.
+
+**When Dafny is the better choice:** a design that needs classes or inheritance, a mature
+ecosystem, or years of industrial use behind the tool. Quod has no classes, is young, and has one
+maintainer. A pilot on one module is a cheap way to see.
 
 ## Quod in one program
 

@@ -54,14 +54,22 @@ le code et le contrat**, et qu'une personne doit pouvoir se fier au résultat sa
   écrit des programmes vérifiés de 300 lignes à partir de ce seul document.
 - **Une source, trois cibles.** Les mêmes fonctions prouvées se compilent en Python, en C# (avec un
   paquet MSBuild pour les projets .NET) et en Rust.
-- **Le compilateur est écrit en Quod.** Son source passe par les mêmes preuves ; le `quod` que vous
-  téléchargez est ce compilateur, compilé en code natif, et le bac à sable l'exécute dans le navigateur.
+- **Le compilateur est écrit en Quod, et vérifié par Quod.** Environ 27 000 lignes en 21 modules,
+  de l'analyse lexicale à la vérification et aux trois générateurs : chaque fonction tient son
+  contrat, prouvé comme pour tout programme Quod. Le `quod` que vous téléchargez est ce compilateur,
+  compilé en code natif, et le bac à sable l'exécute dans le navigateur. Que la compilation préserve
+  le sens d'un programme est vérifié par des tests (les mêmes résultats que le premier compilateur,
+  en F#, et le compilateur se recompile lui-même à l'identique), pas prouvé.
 
-**Quand Dafny est le meilleur choix :** un système grand et durable, qui a besoin de classes, d'un
-écosystème mûr et d'années d'usage industriel. Quod n'a pas de classes, il est jeune et a un seul
-mainteneur. Pour des fonctions prouvées au sein d'un code Python, C# ou Rust existant, écrites par des
-agents et approuvées par des personnes, Quod est fait pour cela, et un pilote sur un module est une
-façon peu coûteuse de le vérifier.
+**Des programmes entiers, ou des fonctions prouvées dans du code existant.** Les entrées et sorties
+d'un programme Quod passent par les capacités : un programme entier peut donc être écrit en Quod, et
+le plus grand est son propre compilateur (seul son pilote est encore écrit à la main, et il passe en
+Quod). Quod est aussi fait pour insérer des fonctions prouvées dans un code Python, C# ou Rust
+existant, écrites par des agents et approuvées par des personnes.
+
+**Quand Dafny est le meilleur choix :** une conception qui a besoin de classes ou d'héritage, d'un
+écosystème mûr, ou d'années d'usage industriel derrière l'outil. Quod n'a pas de classes, il est
+jeune et a un seul mainteneur. Un pilote sur un module est une façon peu coûteuse de le vérifier.
 
 ## Quod en un programme
 
