@@ -11,8 +11,9 @@ Search for it as **quodlang**: *quod* alone is a common word. Site: [quod-lang.g
 > contracts with Z3, checks that every contract determines its result, and compiles to Python,
 > C# and Rust. Functions are pure, except those that receive a capability: the console (it writes and reads lines), files, the clock, random numbers or the network. It has maps and sets, recursive types and `match`. Its compiler is also written in Quod and verified, and gives the same results as the shipped one ([selfhost/](selfhost/)). Agents wrote programs
 > of up to 300 lines in it from the reference alone. What was measured is
-> [below](#what-we-learned-so-far). It has had little use outside its author: **feedback and bug
-> reports are what it needs most.** [Download it](https://github.com/quod-lang/quodlang/releases/latest): z3 is included.
+> [below](#what-we-learned-so-far). It is young and has one maintainer: **feedback and bug
+> reports are what helps it most.** [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS): z3 is included,
+> or [try it in the browser](https://quod-lang.github.io/quodlang/playground/).
 
 ## Thesis
 
@@ -23,6 +24,40 @@ verified rather than merely plausible.
 
 Quod is independent of any LLM: the judge is a solver (SMT), the compiler never calls a model,
 and a human can write Quod too, just more tediously.
+
+## What Quod adds
+
+Verified languages such as Dafny, F\*, Lean or Verus prove that code keeps its contract. Quod
+does that too (with Z3, as Dafny does), and adds what matters when an **agent writes both the code
+and the contract**, and a person must be able to trust the result without reading every line:
+
+- **A contract must say enough.** A contract that verifies but leaves the result open is refused,
+  with a witness: an input and two different results that both satisfy it
+  (`witness: s = [5, 5], x = 5, result_a = 1, result_b = 0`). Freedom is allowed only when it is
+  declared (`loose`), and then reported. `quod check` also reports the
+  [style of every contract](spec/quod-0.1.md#contract-style) and warns when one only restates the body.
+- **A person seals the promises.** `quod seal` writes `contracts.lock`, a text file next to the
+  program, to commit with it. From then on `check`, `build`, `run` and the MCP server refuse a
+  program that breaks a seal, before any proof. An agent may rewrite the bodies freely; a
+  different contract is a **proposal**: `quod check` proves it refines the sealed one, and only a
+  person accepts it (`quod seal --accept`). Protect `contracts.lock` with CODEOWNERS (or your
+  forge's equivalent) so that only the people who approve promises can change it.
+- **What the code may touch is in its signature.** A function reaches the console, files, the
+  clock, random numbers, the network or other programs only through a capability it receives, and
+  the hosts and programs are allowed on the command line by whoever runs it
+  (`--allow-host`, `--allow-program`).
+- **Built for agents.** `quod mcp` serves the compiler to agents (one line of configuration for
+  Claude Code), diagnostics come as JSON, and the reference is written to be learned from: agents
+  that had never seen Quod wrote verified programs of up to 300 lines from it alone.
+- **One source, three targets.** The same proved functions compile to Python, C# (with an
+  MSBuild package for .NET projects) and Rust.
+- **The compiler is written in Quod.** Its source goes through the same proofs; the `quod` you
+  download is that compiler, compiled to native code, and the playground runs it in the browser.
+
+**When Dafny is the better choice:** a large, long-lived system that needs classes, a mature
+ecosystem and years of industrial use. Quod has no classes, is young, and has one maintainer.
+For proved functions inside an existing Python, C# or Rust code base, written by agents and
+approved by people, Quod is built for exactly that, and a pilot on one module is a cheap way to see.
 
 ## Quod in one program
 
@@ -98,7 +133,7 @@ needs `ureq = "2"` (HTTPS through rustls) in its `Cargo.toml`, and `quod build` 
 - **The console, files, the clock, random numbers and the network.** A Quod function is pure unless it receives a capability. Since 0.6 the console is one: `console.say` writes a line and `console.read_line` reads one, and the contract says what is written and what is left to read. Since 0.7 so are files: `files.read_file`, `files.write_file` and `files.delete_file`, in a directory chosen by whoever runs the program, with a contract that says what becomes of the files (`quod run` runs a program on the standard input and on a directory; the generated Python and C# take streams and a root). Since 0.8 so are the clock and random numbers: `clock.ticks` reads a monotonic clock (a contract can rely on it never going back, so a duration is never negative), `clock.unix` the date, and `rand.below` draws a number in a range, with nothing else known of it: a function that returns a draw declares its freedom with `loose`. Since 0.10 so is the network: `net.get` and `net.post` send an HTTP request through a `Net` that whoever runs the program made with the hosts it may contact (`quod run --allow-host api.example.com`; none by default; `--header api.example.com "Authorization: Bearer ${TOKEN}"` adds a secret that the program never sees, read from the environment), and a contract says exactly which requests a function sends (`net.sent(result) == net.sent(n) + [("GET", url, "")]`). See the [roadmap](#roadmap) and the [design note](docs/design/capacites.fr.md) (in French).
 - **No classes or inheritance, and none planned** (structs, enums, `match` and generics exist).
 - **Verification can say no to a correct program** (the solver gives up on some nonlinear arithmetic or deep quantifiers), and it takes seconds to a minute on programs of a few hundred lines.
-- **Platforms:** developed and tested on Windows. The Linux and macOS binaries are built and tested by CI, but have been run by hand very little. Tell us if one does not work.
+- **Platforms:** Windows x64, Linux x64 and macOS on Apple silicon. Every release is built and its tests run on all three by CI; most use by hand has been on Windows, so tell us if something does not work elsewhere.
 
 ## What is here
 
@@ -162,31 +197,30 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
 - **Quod 0.1, by an agent.** Given only the [language reference](spec/quod-0.1.md#the-language),
   an agent wrote the six VerifBench tasks without strings; all six verify and pass the hidden
   tests ([run quod1](bench/quod/README.md#an-agent-writes-them)). No weak contract got through.
-- **But a complete contract can still say how rather than what.** Four of the six defined the
-  result by a second implementation, or restated the body. `quod check` now reports the
-  [style of every contract](spec/quod-0.1.md#contract-style) (properties, model, restated,
+- **A complete contract can still say how rather than what.** In that run, four of the six
+  defined the result by a second implementation, or restated the body. `quod check` now reports
+  the [style of every contract](spec/quod-0.1.md#contract-style) (properties, model, restated,
   missing), with a warning for the last two.
 - **A smaller agent finds the holes.** A Haiku run found three ways around the completeness
   check (a contract no solver model could refute, a `loose` that accepts everything, no ensures
   at all), each now caught.
-- **Since then: measurements, and the milestones they set.** On 72 held-out runs (four arms, six tasks), the
-  soundness measure could not separate Quod from Dafny: **no measured gain** in sound contracts.
-  Through MCP, an agent is not ahead of Dafny. An error for a missing contract does not make a
-  small model (14B) write contracts. A trivial contract (`len(result) == 0`, `return []`) can be
-  complete and wrong. Two models wrote billing engines of about 300 lines over three modules
-  (24 of 24 verified and pass an oracle), but rules, oracle and compiler have one author:
-  [the ceiling was not reached](bench/runs/t9-billing/report.md).
-  Each of these is a milestone: a measured gain in sound contracts, a harder test than one author's, a first external user.
-- **External reviews found false proofs, which were fixed.** Four adversarial reviews (by a
-  language model, with replayable programs) found, among others, a length axiom that was too
-  strong and a z3 that answered `unsat` to a satisfiable question after an interrupted check (seen as
-  about 1 build in 300 wrongly refused, on one family of files). The last, of 0.4.0, found none in the default build. We do not
-  claim there is none left.
+- **Larger programs.** Two models wrote billing engines of about 300 lines over three modules:
+  24 of 24 verified and pass an oracle ([report](bench/runs/t9-billing/report.md)). Rules and
+  oracle have the same author as the compiler, so a test written by someone else is the next step.
+- **What the benchmark does not show yet.** On 72 held-out runs (four arms, six tasks), agents
+  wrote sound contracts as often in Quod as in Dafny: on those tasks, the measure does not
+  separate the two. And completeness is not correctness: a contract can determine a wrong result
+  (`len(result) == 0`, with `return []`). That is what the seal is for: a person checks the intent
+  once, the prover holds the code to it.
+- **The verifier is reviewed in the open.** Four adversarial reviews (by a language model, with
+  replayable programs) looked for false proofs. They found some, among them a length axiom that
+  was too strong and a z3 that answered `unsat` after an interrupted check; each was fixed. The
+  fourth, of 0.4.0, found none in the default build. As for any verifier, more reviews are welcome.
 
 ## Roadmap
 
 0. **Measure** (done): does verification reduce escaped bugs, and at what cost?
-   First tool shipped: [dafny-complete](tools/dafny-complete/).
+   First tool shipped, in this repository: [dafny-complete](tools/dafny-complete/), the completeness check for Dafny contracts.
 1. **Quod 0.1** ([released](https://github.com/quod-lang/quodlang/releases/tag/v0.1.0)): pure functions on integers, booleans,
    sequences and tuples, with contracts, lemmas (proofs erased from the generated code), the
    completeness check and a Python backend; since 0.1.1, an MCP server, so that agents write and
@@ -207,7 +241,7 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
    **Quod 1.1** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.1.0)): a Rust backend, towards native code and WASM: modules, the capabilities (the network through rustls), `--int big` and `--runtime-checks`.
    **Quod 1.2** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.2.0)): the `quod` you download is the compiler written in Quod, compiled to native code through its own Rust generator (written in Quod too); the [playground](https://quod-lang.github.io/quodlang/playground/) runs the same compiler and Z3 in the browser, as WebAssembly.
    **After 1.2.0**: the compiler is built by itself (1.2.0 was still built by the F# compiler). The release workflow takes the native `quod` of the latest release, which writes the compiler in Quod as Rust; the result writes it again, and the Rust must not change. The F# compiler is still tested, and writes the first Rust only when the latest release cannot read the sources.
-11. **Later**: a capability `process` (start a program allowed by the host, write to it, read what it prints), with the arguments of the command line and the exit code: what the compiler needs to drive z3, so that its driver, written by hand in Rust today, can be written in Quod and proved.
+11. **Next**: the capability `process` (start a program allowed by whoever runs it, write to it, read what it prints), with the arguments of the command line and the exit code, is done and will come with the next release. With it, the driver around the compiler (written by hand in Rust today) is being written in Quod and proved, so that no part of the compiler stays outside Quod.
 
 Development happens in the open. If you write Dafny, or let agents write code you need to trust,
 issues and discussions are very welcome.

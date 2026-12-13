@@ -65,14 +65,15 @@ methods was wrong. That finding is
   <li><strong>Correctness</strong>: every <code>ensures</code>, every index, every loop invariant and termination are proved by Z3. A failure comes with a counterexample, found by running the function.</li>
   <li><strong>Completeness</strong>: for the same input, two different results must not both satisfy the contract. If they can, the compiler shows the input and both results. Freedom that is intended (any index of a duplicate) is declared with <code>loose</code>.</li>
   <li><strong>Style</strong>: each contract is reported as stated by properties, by a model, restating the body, or missing, with a warning for the last two.</li>
-  <li><strong>Effects</strong>: a function is pure unless it receives a capability (console, files), used once, with a contract on what it writes and reads.</li>
+  <li><strong>Sealed contracts</strong>: <code>quod seal</code>, run by a person, writes <code>contracts.lock</code>; a program that breaks a seal is refused before any proof. An agent may rewrite the bodies; a different contract is a proposal, proved to refine the sealed one and accepted by a person (<code>quod seal --accept</code>).</li>
+  <li><strong>Effects</strong>: a function is pure unless it receives a capability (console, files, clock, random numbers, network, other programs), with a contract on what it does; hosts and programs are allowed by whoever runs it.</li>
 </ul>
 
 <h2>What Quod does not claim</h2>
 <ul>
   <li>A complete contract can still be wrong: <code>return []</code> with <code>ensures len(result) == 0</code> is complete and proved, and useless if the intent was something else. Completeness rules out vagueness, not misunderstanding.</li>
-  <li>On 72 held-out runs, the soundness measure could not separate Quod from Dafny: no measured gain in sound contracts yet.</li>
-  <li>Dafny, Lean and F* are far more mature and expressive. Quod's sequence encoding follows Dafny's axioms.</li>
+  <li>On 72 held-out runs, agents wrote sound contracts as often in Quod as in Dafny: on those tasks the measure does not separate the two. What Quod adds is what Dafny leaves to people: refusing a contract that says too little, and sealing the promises.</li>
+  <li>Dafny, Lean and F* are more mature, more expressive (classes, richer types) and have years of use: for a large, long-lived system, they are the safer choice. Quod is built for proved functions written by agents inside Python, C# or Rust code. Its sequence encoding follows Dafny's axioms.</li>
 </ul>
 
 <h2>Related work</h2>
