@@ -9,7 +9,7 @@ Search for it as **quodlang**: *quod* alone is a common word. Site: [quod-lang.g
 
 > **Status: Quod 1.2.0, a young language that is moving.** The compiler checks types, proves
 > contracts with Z3, checks that every contract determines its result, and compiles to Python,
-> C# and Rust. Functions are pure, except those that receive a capability: the console (it writes and reads lines), files, the clock, random numbers or the network. It has maps and sets, recursive types and `match`. Its compiler is also written in Quod and verified, and gives the same results as the shipped one ([selfhost/](selfhost/)). Agents wrote programs
+> C# and Rust. Functions are pure, except those that receive a capability: the console (it writes and reads lines), files, the clock, random numbers or the network. It has maps and sets, recursive types and `match`. Its compiler is written in Quod and verified ([selfhost/](selfhost/)): the `quod` you download is that compiler, compiled to native code. Agents wrote programs
 > of up to 300 lines in it from the reference alone. What was measured is
 > [below](#what-we-learned-so-far). It is young and has one maintainer: **feedback and bug
 > reports are what helps it most.** [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS): z3 is included,
@@ -43,9 +43,9 @@ and the contract**, and a person must be able to trust the result without readin
   person accepts it (`quod seal --accept`). Protect `contracts.lock` with CODEOWNERS (or your
   forge's equivalent) so that only the people who approve promises can change it.
 - **What the code may touch is in its signature.** A function reaches the console, files, the
-  clock, random numbers, the network or other programs only through a capability it receives, and
-  the hosts and programs are allowed on the command line by whoever runs it
-  (`--allow-host`, `--allow-program`).
+  clock, random numbers, the network or (with the next release) other programs only through a
+  capability it receives, and the hosts and programs are allowed on the command line by whoever
+  runs it (`--allow-host`; `--allow-program` with the next release).
 - **Built for agents.** `quod mcp` serves the compiler to agents (one line of configuration for
   Claude Code), diagnostics come as JSON, and the reference is written to be learned from: agents
   that had never seen Quod wrote verified programs of up to 300 lines from it alone.
@@ -128,9 +128,12 @@ panics), or with `--int big` an exact `Int` of the runtime; a string is a `Vec<c
 borrowed. Only Rust's standard library is needed, except for the network: a program that imports `net`
 needs `ureq = "2"` (HTTPS through rustls) in its `Cargo.toml`, and `quod build` says so.
 
+## Capabilities
+
+A Quod function is pure unless it receives a capability. Since 0.6 the console is one: `console.say` writes a line and `console.read_line` reads one, and the contract says what is written and what is left to read. Since 0.7 so are files: `files.read_file`, `files.write_file` and `files.delete_file`, in a directory chosen by whoever runs the program, with a contract that says what becomes of the files (`quod run` runs a program on the standard input and on a directory; the generated Python and C# take streams and a root). Since 0.8 so are the clock and random numbers: `clock.ticks` reads a monotonic clock (a contract can rely on it never going back, so a duration is never negative), `clock.unix` the date, and `rand.below` draws a number in a range, with nothing else known of it: a function that returns a draw declares its freedom with `loose`. Since 0.10 so is the network: `net.get` and `net.post` send an HTTP request through a `Net` that whoever runs the program made with the hosts it may contact (`quod run --allow-host api.example.com`; none by default; `--header api.example.com "Authorization: Bearer ${TOKEN}"` adds a secret that the program never sees, read from the environment), and a contract says exactly which requests a function sends (`net.sent(result) == net.sent(n) + [("GET", url, "")]`). With the next release, other programs too: `process.run` and sessions (`start`, `write`, `read_line`, `stop`) run only the programs whoever runs it allowed (`--allow-program NAME=PATH`). See the [roadmap](#roadmap) and the [design note](docs/design/capacites.fr.md) (in French).
+
 ## What Quod cannot do yet
 
-- **The console, files, the clock, random numbers and the network.** A Quod function is pure unless it receives a capability. Since 0.6 the console is one: `console.say` writes a line and `console.read_line` reads one, and the contract says what is written and what is left to read. Since 0.7 so are files: `files.read_file`, `files.write_file` and `files.delete_file`, in a directory chosen by whoever runs the program, with a contract that says what becomes of the files (`quod run` runs a program on the standard input and on a directory; the generated Python and C# take streams and a root). Since 0.8 so are the clock and random numbers: `clock.ticks` reads a monotonic clock (a contract can rely on it never going back, so a duration is never negative), `clock.unix` the date, and `rand.below` draws a number in a range, with nothing else known of it: a function that returns a draw declares its freedom with `loose`. Since 0.10 so is the network: `net.get` and `net.post` send an HTTP request through a `Net` that whoever runs the program made with the hosts it may contact (`quod run --allow-host api.example.com`; none by default; `--header api.example.com "Authorization: Bearer ${TOKEN}"` adds a secret that the program never sees, read from the environment), and a contract says exactly which requests a function sends (`net.sent(result) == net.sent(n) + [("GET", url, "")]`). See the [roadmap](#roadmap) and the [design note](docs/design/capacites.fr.md) (in French).
 - **No classes or inheritance, and none planned** (structs, enums, `match` and generics exist).
 - **Verification can say no to a correct program** (the solver gives up on some nonlinear arithmetic or deep quantifiers), and it takes seconds to a minute on programs of a few hundred lines.
 - **Platforms:** Windows x64, Linux x64 and macOS on Apple silicon. Every release is built and its tests run on all three by CI; most use by hand has been on Windows, so tell us if something does not work elsewhere.
@@ -139,7 +142,8 @@ needs `ureq = "2"` (HTTPS through rustls) in its `Cargo.toml`, and `quod build` 
 
 | Folder of this repository | Content |
 |---|---|
-| [src/Quod/](src/Quod/) | The compiler, in **F#**, shipped as a **Native AOT** binary (no .NET needed to run it): parser, type checker, verifier (Z3 through SMT-LIB), completeness check, Python, C# and Rust backends, MCP server |
+| [selfhost/](selfhost/) | The compiler **written in Quod** and verified, which is the `quod` you download: from the lexer to the verifier, and the Python, C# and Rust generators; compiled to native code through its own Rust generator ([notes](selfhost/NOTES.md)) |
+| [src/Quod/](src/Quod/) | The first compiler, in **F#**, still tested and giving the same results: parser, type checker, verifier (Z3 through SMT-LIB), completeness check, Python, C# and Rust backends, MCP server |
 | [tests/](tests/) | The compiler's tests (xUnit), among them differential tests of the generated Python and Rust against the evaluator |
 | [spec/](spec/) | The language: [reference](spec/quod-0.1.md) (what exists, kept up to date although the file name says 0.1), [kernel draft](spec/kernel.md) (where it is going) |
 | [examples/](examples/) | Programs that verify, and [programs that must be rejected](examples/bugs/) |
@@ -161,7 +165,8 @@ quod build examples/prefix_sums.quod --target python
 From an AI agent, without a shell: `quod mcp` is an MCP server, see [docs/mcp.md](docs/mcp.md)
 (one line for Claude Code, and a section to copy into AGENTS.md).
 
-To build from source, you need the [.NET 10 SDK](https://dotnet.microsoft.com/download) and the
+The `quod` of the releases is the compiler in [selfhost/](selfhost/), built by the release workflow. What follows
+builds the first compiler, in F#, which gives the same results. To build it from source, you need the [.NET 10 SDK](https://dotnet.microsoft.com/download) and the
 native toolchain that Native AOT uses (on Windows, the C++ tools of Visual Studio), and
 [Z3](https://github.com/Z3Prover/z3/releases) to verify (on the `PATH`, next to `quod`, or in
 `QUOD_Z3`; the releases use 4.12.1, also on PyPI as `z3-solver`).
