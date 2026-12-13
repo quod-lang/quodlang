@@ -1,32 +1,34 @@
-# Quod 0.1 : périmètre
+# Référence de Quod
 
 *[English](quod-0.1.md) · Français*
 
-> Statut : implémenté, et publié comme Quod 0.1 (2026-11-03). Le [brouillon du noyau](kernel.fr.md)
-> décrit où va le langage ; ce document est ce que contient la première version, et rien de plus.
-> `quod reference` affiche sa partie « langage » (en anglais).
+> Ceci est la référence de Quod tel qu'il est aujourd'hui (1.2.0, et ce qui a été ajouté depuis,
+> signalé comme tel). `quod reference` affiche sa partie « langage » (en anglais), du
+> [Langage](#le-langage) aux backends, et `quod mcp` sert ce même texte aux agents. Le fichier garde
+> le nom qu'il avait à la 0.1 pour que les liens vers lui restent valides. Les principes sont dans le
+> [brouillon du noyau](kernel.fr.md).
 
-## Objectif
+## Ce qu'est Quod
 
-**Un agent écrit 6 des 8 tâches de base de VerifBench en Quod 0.1, à partir de la seule grammaire
-donnée dans son prompt. Les programmes sont vérifiés, passent le contrôle de complétude, sont
-compilés en Python et réussissent les mêmes tests cachés que les bras Python et Dafny.**
-
-C'est le test « agent d'abord » : si un agent ne sait pas écrire du Quod à partir d'une grammaire
-courte, le pari du langage doit être revu dès la 0.1, pas à la 1.0.
-
-Les six tâches : `binary_search`, `merge_intervals`, `rle_encode`, `bounded_queue`,
-`max_subarray`, `rotate` (les deux autres, `parse_int` et `balanced`, demandent des chaînes : 0.3).
+Un langage de programmation fait pour être **écrit par des agents d'IA et vérifié par des
+machines**. Chaque fonction porte un contrat (`requires`, `ensures`) ; le compilateur prouve avec Z3
+que le code le tient, et refuse un contrat qui laisse le résultat ouvert (deux résultats différents
+admis pour une même entrée), sauf si cette liberté est déclarée avec `loose`. Les fonctions sont
+pures sauf si elles reçoivent une capacité (console, fichiers, horloge, hasard, réseau, autres
+programmes). Les contrats peuvent être scellés par une personne, pour qu'un agent puisse changer le
+code mais pas les promesses.
 
 ## Choix techniques
 
-- Compilateur écrit en **F#**, distribué en binaire **Native AOT** : aucun runtime .NET à installer.
-- Solveur : **Z3**, interrogé en **SMT-LIB** via **un processus `z3` persistant** par compilation
-  (`push` / `pop`). Voir le [prototype](../proto/z3-aot/README.md).
-- Première cible : **Python**. Ensuite **C#**, pour livrer des fonctions prouvées dans des bases de
-  code .NET existantes (0.2). C, vers le code natif et WASM, vient plus tard.
-- Le compilateur produit une représentation intermédiaire vérifiée ; chaque cible en est un
-  traducteur.
+- Le compilateur est **écrit en Quod** ([selfhost/](../selfhost/)) et compilé en code natif par son
+  propre générateur Rust : le `quod` que vous téléchargez est un binaire unique, z3 à côté. Le
+  premier compilateur, en F#, est toujours testé et donne les mêmes résultats.
+- Solveur : **Z3**, interrogé en **SMT-LIB** via **un processus `z3` persistant** (`push` / `pop`).
+  Dans le navigateur, le [bac à sable](https://quod-lang.github.io/quodlang/playground/) exécute le
+  même compilateur et Z3 en WebAssembly.
+- Cibles : **Python**, **C#** (avec un paquet MSBuild pour les projets .NET) et **Rust**. Chacune
+  traduit le programme vérifié ; rien n'est généré d'un programme non prouvé (sauf demande : `--runtime-checks`,
+  ou `--skip-proofs` en développement).
 
 ## Le langage
 
@@ -163,6 +165,7 @@ fn decide(f: Field, threshold: i32) -> Decision
 ```
 
 - Les champs d'un cas peuvent être nommés, `Accepted(value: int)`, pour qui les lit hors de Quod ; dans un `match`, ils se donnent dans l'ordre. Une valeur se construit comme un appel, dans l'ordre de ses champs : `Field("total", 80)`, `Accepted(3)`. Un cas sans champ est son nom : `ToReview`. Les champs d'un `struct` se lisent avec `f.name`, ceux d'un `enum` avec `match`.
+- **`f with { nom: v, ... }` est `f` avec ces champs changés** (depuis 1.0) : `p with { x: p.x + 1 }` est `Point(p.x + 1, p.y)`, les autres champs gardés. Il nomme au moins un champ, chacun une fois ; la valeur a le type de `f`, et `f` est calculé une fois. Il marche aussi dans les contrats : `ensures result == st with { count: st.count + 1 }`. `with` n'est un mot qu'ici : une variable peut encore porter ce nom.
 - **`match` couvre tous les cas :** un cas oublié est une erreur de compilation qui le nomme. `_` couvre ceux qui ne sont pas nommés avant lui, et vient en dernier. Un nouveau cas y tombe alors sans bruit : dans un contrat, nommez-les plutôt.
 - **`match` est une expression, ou une instruction** (depuis 0.15) : quand les cas sont des blocs, `match` est une instruction, dans une fonction à instructions ou un lemme. Un bloc peut contenir des `let`, des affectations, des appels de lemmes et des `return`, et finir par la valeur de la fonction quand le `match` termine le corps. Dès que le premier cas est un bloc, tous le sont ; un bloc peut être vide, `Leaf => {}`. La valeur filtrée est calculée une fois.
 
@@ -720,36 +723,3 @@ fn binary_search(xs: seq<int>, target: int) -> int
   return -1;
 }
 ```
-
-## Hors de la 0.1
-
-| Version | Contenu prévu |
-|---|---|
-| 0.2 | un backend C# (le serveur MCP est arrivé avec la 0.1.1) |
-| 0.4 | types raffinés généraux |
-| 0.6 | capacités et entrées-sorties (la console, en sortie seulement, est là : voir [Capacités](#capacités--la-console) ; puis l'entrée, les fichiers) ; les contrats scellés passent à la 0.7 (les dictionnaires et ensembles sont venus avec la 0.5, voir [Dictionnaires et ensembles](#dictionnaires-et-ensembles)) |
-| plus tard | backend C (code natif, WASM) ; ce qu'il faut à un compilateur, pour la 2.0 |
-
-**Quod 2.0 sera écrit en Quod.** L'auto-hébergement demande des chaînes, des types algébriques (les
-arbres syntaxiques), des tables associatives et des fichiers : ce sont les jalons entre la 0.1 et
-la 2.0. D'ici là, le compilateur F# reste simple et nettement découpé en étapes, pour pouvoir être
-réécrit.
-
-## Étapes d'implémentation
-
-1. Analyse syntaxique : arbre syntaxique F#, messages d'erreur avec position.
-2. Vérification des types.
-3. Conditions de vérification, session Z3 persistante.
-4. Contrôle de complétude, témoins tirés des modèles de Z3.
-5. Backend Python.
-6. Les six tâches VerifBench en Quod : d'abord écrites à la main pour valider, puis par un agent à
-   partir de la grammaire seule.
-7. Diagnostics JSON, version Native AOT publiable (Windows, Linux, macOS).
-
-## Terminé quand
-
-1. Les six tâches, écrites à la main, sont vérifiées, passent le contrôle de complétude (ou
-   déclarent `loose`), et réussissent les tests cachés de VerifBench une fois compilées en Python.
-2. Un agent, qui ne reçoit que cette description du langage, les écrit ; les résultats sont
-   présentés à côté des bras Python et Dafny de VerifBench.
-3. `quod` tourne en binaire autonome sous Windows et Linux.

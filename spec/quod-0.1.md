@@ -1,31 +1,32 @@
-# Quod 0.1: scope
+# Quod reference
 
 *English · [Français](quod-0.1.fr.md)*
 
-> Status: implemented, and released as Quod 0.1 (2026-11-03). The [kernel draft](kernel.md)
-> describes where the language is going; this document is what the first version contains, and
-> nothing more. `quod reference` prints its language part.
+> This is the reference of Quod as it is today (1.2.0, and what has been added since and is marked
+> as such). `quod reference` prints its language part, from [The language](#the-language) to the
+> backends, and `quod mcp` serves the same text to agents. The file keeps the name it had at 0.1 so
+> that links to it keep working. The principles are in the [kernel draft](kernel.md).
 
-## Goal
+## What Quod is
 
-**An agent writes 6 of the 8 base VerifBench tasks in Quod 0.1, from the grammar alone given in its
-prompt. The programs verify, pass the completeness check, compile to Python, and pass the same
-hidden tests as the Python and Dafny arms.**
-
-This is the "agent first" test: if an agent cannot write Quod from a short grammar, the bet of the
-language must be revisited at 0.1, not at 1.0.
-
-The six tasks: `binary_search`, `merge_intervals`, `rle_encode`, `bounded_queue`, `max_subarray`,
-`rotate` (the two others, `parse_int` and `balanced`, need strings: 0.3).
+A programming language meant to be **written by AI agents and checked by machines**. Every function
+carries a contract (`requires`, `ensures`); the compiler proves with Z3 that the code keeps it, and
+refuses a contract that leaves the result open (two different results allowed for the same input),
+unless that freedom is declared with `loose`. Functions are pure unless they receive a capability
+(console, files, clock, random numbers, network, other programs). Contracts can be sealed by a
+person, so that an agent can change the code but not the promises.
 
 ## Technical choices
 
-- Compiler written in **F#**, shipped as a **Native AOT** binary: no .NET runtime to install.
-- Solver: **Z3**, spoken to in **SMT-LIB** through one **persistent `z3` process** per compilation
-  (`push` / `pop`). See the [prototype](../proto/z3-aot/README.md).
-- First target: **Python**. Next: **C#**, to deliver proved functions into existing .NET code
-  bases (0.2). C, towards native code and WASM, comes later.
-- The compiler produces a verified intermediate representation; each target is a translator of it.
+- The compiler is **written in Quod** ([selfhost/](../selfhost/)) and compiled to native code
+  through its own Rust generator: the `quod` you download is a single binary, z3 next to it. The
+  first compiler, in F#, is still tested and gives the same results.
+- Solver: **Z3**, spoken to in **SMT-LIB** through a **persistent `z3` process** (`push` / `pop`).
+  In the browser, the [playground](https://quod-lang.github.io/quodlang/playground/) runs the same
+  compiler and Z3 as WebAssembly.
+- Targets: **Python**, **C#** (with an MSBuild package for .NET projects) and **Rust**. Each is a
+  translator of the verified program; nothing is generated from a program that is not proved
+  (unless asked: `--runtime-checks`, or `--skip-proofs` while developing).
 
 ## The language
 
@@ -738,35 +739,3 @@ fn binary_search(xs: seq<int>, target: int) -> int
   return -1;
 }
 ```
-
-## Not in 0.1
-
-| Version | Planned content |
-|---|---|
-| 0.2 | what a .NET project needs beyond the C# backend and `Quod.Build`, which came with 0.1.5 |
-| 0.4 | general refinement types |
-| 0.6 | capabilities and input/output (the console, output only, is there: see [Capabilities](#capabilities-the-console); then input, files); sealed contracts move to 0.7 (maps and sets came with 0.5, see [Maps and sets](#maps-and-sets)) |
-| later | C backend (native code, WASM); what a compiler needs, for 2.0 |
-
-**Quod 2.0 will be written in Quod.** Self-hosting needs strings, algebraic types (syntax trees),
-maps, and files: those are the milestones between 0.1 and 2.0. Until then the F# compiler is kept
-simple and cleanly split into stages, so that it can be rewritten.
-
-## Implementation steps
-
-1. Parser: F# syntax tree, error messages with positions.
-2. Type checker.
-3. Verification conditions, persistent Z3 session.
-4. Completeness check, witnesses from Z3 models.
-5. Python backend.
-6. The six VerifBench tasks in Quod: first written by hand to validate, then by an agent from the
-   grammar alone.
-7. JSON diagnostics, Native AOT release (Windows, Linux, macOS).
-
-## Done when
-
-1. The six tasks, written by hand, verify, pass the completeness check (or declare `loose`), and
-   pass the VerifBench hidden tests once compiled to Python.
-2. An agent given only this language description writes them; the results are reported next to
-   the Python and Dafny arms of VerifBench.
-3. `quod` runs as a self-contained binary on Windows and Linux.
