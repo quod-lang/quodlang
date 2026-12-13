@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (for example v1.2.0)"
+        description: "Release version (1.2.0 or v1.2.0)"
         required: true
 
 jobs:
@@ -21,15 +21,19 @@ jobs:
       MCP_PUBLISHER_VERSION: v1.8.27
       TAG: ${{ inputs.tag }}
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v5
 
       - name: Make the bundles and server.json
         run: |
           set -euo pipefail
-          version="${TAG#v}"
+          version="$(echo "$TAG" | tr -d '[:space:]')"
+          version="${version#v}"
+          echo "TAG=v$version" >> "$GITHUB_ENV"
           mkdir dl out
-          gh release download "$TAG" --dir dl --pattern "quod-$version-*"
+          gh release view "v$version" > /dev/null || { echo "::error::no release v$version"; exit 1; }
+          gh release download "v$version" --dir dl --pattern "quod-$version-*"
           python3 packaging/mcpb.py dl out "$version"
 
       - name: Attach the bundles to the release
