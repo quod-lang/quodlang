@@ -231,9 +231,17 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
   lignes sur trois modules : 24 sur 24 vérifiés et conformes à un oracle
   ([rapport](bench/runs/t9-billing/report.md)). Règles et oracle ont le même auteur que le
   compilateur : un test écrit par quelqu'un d'autre est la prochaine étape.
-- **Ce que le banc ne montre pas encore.** Sur 72 passages à tâches inédites (quatre bras, six
-  tâches), les agents ont écrit des contrats solides aussi souvent en Quod qu'en Dafny : sur ces
-  tâches, la mesure ne sépare pas les deux. Et complet ne veut pas dire juste : un contrat peut
+- **Tâches inédites : demandé, ou imposé.** Sur 72 passages à six tâches nouvelles
+  ([rapport](bench/runs/t7-heldout/report.md)), chaque consigne, en Dafny comme en Quod, demandait à
+  l'agent des contrats qui capturent entièrement le résultat, et sur ces tâches il l'a fait : aucun
+  contrat accepté n'était faux, dans aucun bras. Ce qui a séparé les bras, c'est ce qui pouvait être
+  vérifié : les 33 contrats Quod acceptés ont tous pu être confrontés à des résultats faux, contre 25
+  sur 36 en Dafny, et l'outil lui-même a établi que 26 sur 33 déterminent leur résultat (ou
+  déclarent leur liberté), contre 12 sur 36 pour ceux de Dafny. Dafny n'a pas ce contrôle : ces 12 ont été établis par
+  dafny-complete, le contrôle de complétude de Quod porté vers Dafny, que l'un des deux bras Dafny
+  devait utiliser pendant l'écriture (4 sur 18 sans lui, 8 sur 18 avec). La phase 0 montre ce qui arrive quand la
+  consigne ne le demande pas : 5 contrats sur 8 ne disaient presque rien, et ils étaient vérifiés.
+  Quod ne dépend pas de la consigne : un contrat qui en dit trop peu ne compile pas. Et complet ne veut pas dire juste : un contrat peut
   déterminer un résultat faux (`len(result) == 0`, avec `return []`). C'est le rôle du sceau : une
   personne vérifie l'intention une fois, le prouveur y tient le code.
 - **Le vérificateur est relu publiquement.** Quatre revues adverses (par un modèle de langage, avec

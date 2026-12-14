@@ -221,9 +221,17 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
 - **Larger programs.** Two models wrote billing engines of about 300 lines over three modules:
   24 of 24 verified and pass an oracle ([report](bench/runs/t9-billing/report.md)). Rules and
   oracle have the same author as the compiler, so a test written by someone else is the next step.
-- **What the benchmark does not show yet.** On 72 held-out runs (four arms, six tasks), agents
-  wrote sound contracts as often in Quod as in Dafny: on those tasks, the measure does not
-  separate the two. And completeness is not correctness: a contract can determine a wrong result
+- **Held-out tasks: asked for, or enforced.** In 72 runs on six new tasks
+  ([report](bench/runs/t7-heldout/report.md)), every prompt, in Dafny as in Quod, told the agent to
+  write contracts that fully capture the result, and on those tasks it did: no accepted contract
+  was unsound, in any arm. What separated the arms is what could be checked: all 33 accepted Quod
+  contracts could be tested against wrong results, against 25 of 36 in Dafny, and the tool
+  itself established that 26 of 33 determine their result (or declare their freedom), against 12
+  of 36 for Dafny's. Dafny has no such check: those 12 were found by dafny-complete, Quod's
+  completeness check ported to Dafny, which one of the two Dafny arms had to use while writing
+  (4 of 18 without it, 8 of 18 with it). Phase 0 shows what happens when the prompt does not ask: 5 of 8 contracts
+  said almost nothing, and they verified. Quod does not depend on the prompt: a contract that says
+  too little does not compile. And completeness is not correctness: a contract can determine a wrong result
   (`len(result) == 0`, with `return []`). That is what the seal is for: a person checks the intent
   once, the prover holds the code to it.
 - **The verifier is reviewed in the open.** Four adversarial reviews (by a language model, with

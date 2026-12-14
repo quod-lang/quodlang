@@ -72,7 +72,7 @@ methods was wrong. That finding is
 <h2>What Quod does not claim</h2>
 <ul>
   <li>A complete contract can still be wrong: <code>return []</code> with <code>ensures len(result) == 0</code> is complete and proved, and useless if the intent was something else. Completeness rules out vagueness, not misunderstanding.</li>
-  <li>On 72 held-out runs, agents wrote sound contracts as often in Quod as in Dafny: on those tasks the measure does not separate the two. What Quod adds is what Dafny leaves to people: refusing a contract that says too little, and sealing the promises.</li>
+  <li>On 72 held-out runs where every prompt asked for complete contracts, no arm let an unsound contract through; the tool established that 26 of 33 accepted Quod contracts determine their result, against 12 of 36 for Dafny, which has no such check: those were found by dafny-complete, Quod's check ported to Dafny (4 of 18 without it in the writing loop, 8 with it). When the prompt does not ask, Dafny verifies contracts that say almost nothing (5 of 8 in Phase 0). What Quod adds is what Dafny leaves to people: refusing a contract that says too little, and sealing the promises.</li>
   <li>Dafny, Lean and F* are more mature, more expressive (classes, richer types) and have years of use: for a large, long-lived system, they are the safer choice. Quod is built for proved functions written by agents inside Python, C# or Rust code. Its sequence encoding follows Dafny's axioms.</li>
 </ul>
 

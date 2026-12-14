@@ -122,7 +122,7 @@ A summary for language models is at <a href="llms.txt">llms.txt</a>.</p>
 <ul>
   <li>Given only the reference, an agent wrote six benchmark tasks; all six verify and pass hidden tests, and no weak contract got through.</li>
   <li>Two models wrote billing engines of about 300 lines over three modules: 24 of 24 verified and pass an oracle.</li>
-  <li>On 72 held-out runs (four arms, six tasks), agents wrote sound contracts as often in Quod as in Dafny: on those tasks the measure does not separate the two.</li>
+  <li>On 72 held-out runs where every prompt asked for complete contracts, no arm let an unsound contract through. The difference was in what could be checked: the tool established that 26 of 33 accepted Quod contracts determine their result, against 12 of 36 for Dafny, which has no such check: those were found by dafny-complete, Quod's check ported to Dafny (4 of 18 without it in the writing loop, 8 with it). When the prompt does not ask (Phase 0), 5 of 8 Dafny contracts said almost nothing and verified; in Quod they do not compile.</li>
   <li>The verifier is reviewed in the open: four adversarial reviews looked for false proofs; what they found was fixed, and the fourth found none in the default build.</li>
 </ul>
 <p>Details: <a href="https://dev.to/malek_aitouaret_f026758c/a-compiler-that-refuses-a-contract-that-says-too-little-5521">A compiler that refuses a contract that says too little</a>
