@@ -42,9 +42,8 @@ le code et le contrat**, et qu'une personne doit pouvoir se fier au résultat sa
   du programme, à committer avec lui. Dès lors `check`, `build`, `run` et le serveur MCP refusent un
   programme qui rompt un sceau, avant toute preuve. Un agent peut réécrire les corps librement ; un
   contrat différent est une **proposition** : `quod check` prouve qu'il raffine le contrat scellé, et
-  seule une personne l'accepte (`quod seal --accept`). Protégez `contracts.lock` par CODEOWNERS (ou
-  l'équivalent de votre forge) pour que seules les personnes qui approuvent les promesses puissent le
-  modifier.
+  seule une personne l'accepte (`quod seal --accept`). Une ligne de CODEOWNERS sur `contracts.lock` (ou
+  l'équivalent de votre forge) le réserve aux personnes qui approuvent les promesses.
 - **Ce que le code peut toucher est dans sa signature.** Une fonction n'atteint la console, les
   fichiers, l'horloge, le hasard, le réseau ou (avec la prochaine release) d'autres programmes que par une capacité qu'elle
   reçoit, et les hôtes et programmes sont autorisés sur la ligne de commande par qui l'exécute
@@ -57,9 +56,9 @@ le code et le contrat**, et qu'une personne doit pouvoir se fier au résultat sa
 - **Le compilateur est écrit en Quod, et vérifié par Quod.** Environ 27 000 lignes en 21 modules,
   de l'analyse lexicale à la vérification et aux trois générateurs : chaque fonction tient son
   contrat, prouvé comme pour tout programme Quod. Le `quod` que vous téléchargez est ce compilateur,
-  compilé en code natif, et le bac à sable l'exécute dans le navigateur. Que la compilation préserve
-  le sens d'un programme est vérifié par des tests (les mêmes résultats que le premier compilateur,
-  en F#, et le compilateur se recompile lui-même à l'identique), pas prouvé.
+  compilé en code natif, et le bac à sable l'exécute dans le navigateur. Il se recompile
+  lui-même à l'identique et donne les mêmes résultats que le premier compilateur, en F# ; la
+  traduction vers Python, C# et Rust est validée par des tests.
 
 **Des programmes entiers, ou des fonctions prouvées dans du code existant.** Les entrées et sorties
 d'un programme Quod passent par les capacités : un programme entier peut donc être écrit en Quod, et
@@ -67,9 +66,15 @@ le plus grand est son propre compilateur (seul son pilote est encore écrit à l
 Quod). Quod est aussi fait pour insérer des fonctions prouvées dans un code Python, C# ou Rust
 existant, écrites par des agents et approuvées par des personnes.
 
-**Quand Dafny est le meilleur choix :** une conception qui a besoin de classes ou d'héritage, d'un
-écosystème mûr, ou d'années d'usage industriel derrière l'outil. Quod est jeune et n'a pas
-de classes. Un pilote sur un module est une façon peu coûteuse de le vérifier.
+**Qui fait quoi.** La personne décide de ce qui est voulu ; Quod garantit que c'est dit sans
+ambiguïté, puis que c'est tenu. Ce qui reste à relire est un contrat, pas le code.
+
+**La composition plutôt que l'héritage.** Avec l'héritage, la méthode qu'un appel exécute dépend
+d'une classe qui sera peut-être écrite plus tard, et une preuve sur l'appelant doit tenir pour toutes
+les redéfinitions. Quod se construit avec des fonctions, des structures, des énumérations et des
+génériques : un contrat vaut partout où il est utilisé. Les interfaces sont l'étape suivante, prévue
+pour une prochaine version : une interface portera des contrats, chaque implémentation devra prouver
+qu'elle les tient, et l'appelant sera prouvé une seule fois, pour toutes.
 
 ## Quod en un programme
 
@@ -147,10 +152,10 @@ réseau : un programme qui importe `net` demande `ureq = "2"` (HTTPS par rustls)
 
 Une fonction Quod est pure tant qu'elle ne reçoit pas de capacité. Depuis la 0.6, la console en est une : `console.say` écrit une ligne et `console.read_line` en lit une, et le contrat dit ce qui est écrit et ce qui reste à lire. Depuis la 0.7, les fichiers aussi : `files.read_file`, `files.write_file` et `files.delete_file`, dans un dossier choisi par celui qui exécute le programme, avec un contrat qui dit ce que deviennent les fichiers (`quod run` exécute un programme sur l'entrée standard et sur un dossier ; le Python et le C# générés prennent des flux et une racine). Depuis la 0.8, l'horloge et le hasard aussi : `clock.ticks` lit une horloge monotone (un contrat peut compter qu'elle ne recule jamais, donc une durée n'est jamais négative), `clock.unix` la date, et `rand.below` tire un nombre dans un intervalle, dont on ne sait rien d'autre : une fonction qui rend un tirage déclare sa liberté avec `loose`. Depuis la 0.10, le réseau aussi : `net.get` et `net.post` envoient une requête HTTP par une `Net` que celui qui exécute le programme a faite avec les hôtes qu'elle peut contacter (`quod run --allow-host api.example.com` ; aucun par défaut ; `--header api.example.com "Authorization: Bearer ${TOKEN}"` ajoute un secret que le programme ne voit jamais, lu dans l'environnement), et un contrat dit exactement quelles requêtes une fonction envoie (`net.sent(result) == net.sent(n) + [("GET", url, "")]`). Avec la prochaine release, les autres programmes aussi : `process.run` et les sessions (`start`, `write`, `read_line`, `stop`) ne lancent que les programmes que l'utilisateur a autorisés (`--allow-program NOM=CHEMIN`). Voir la [feuille de route](#feuille-de-route) et la [note de conception](docs/design/capacites.fr.md).
 
-## Ce que Quod ne sait pas faire encore
+## Bon à savoir
 
-- **Pas de classes ni d'héritage, et aucune de prévue** (structures, énumérations, `match` et génériques existent).
-- **La vérification peut refuser un programme correct** (le solveur abandonne sur certaines arithmétiques non linéaires ou quantificateurs profonds), et elle prend de quelques secondes à une minute sur des programmes de quelques centaines de lignes.
+- **La composition plutôt que l'héritage de classes :** structures, énumérations, `match` et génériques aujourd'hui, interfaces à contrats dans une prochaine version ([pourquoi](#ce-que-quod-apporte)).
+- **Dans le doute, le vérificateur dit non :** certains programmes corrects (arithmétique non linéaire, quantificateurs profonds) demandent un lemme ou un `assert` pour être acceptés. La vérification prend de quelques secondes à une minute sur des programmes de quelques centaines de lignes.
 - **Plateformes :** Windows x64, Linux x64 et macOS sur puce Apple. Chaque release est construite et ses tests passés sur les trois par la CI ; l'usage à la main s'est surtout fait sous Windows, donc dites-nous si quelque chose ne marche pas ailleurs.
 
 ## Contenu
@@ -241,8 +246,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
   dafny-complete, le contrôle de complétude de Quod porté vers Dafny, que l'un des deux bras Dafny
   devait utiliser pendant l'écriture (4 sur 18 sans lui, 8 sur 18 avec). La phase 0 montre ce qui arrive quand la
   consigne ne le demande pas : 5 contrats sur 8 ne disaient presque rien, et ils étaient vérifiés.
-  Quod ne dépend pas de la consigne : un contrat qui en dit trop peu ne compile pas. Et complet ne veut pas dire juste : un contrat peut
-  déterminer un résultat faux (`len(result) == 0`, avec `return []`). C'est le rôle du sceau : une
+  Quod ne dépend pas de la consigne : un contrat qui en dit trop peu ne compile pas. Dire si le contrat est bien
+  ce qui était voulu revient à la personne, et c'est le rôle du sceau : une
   personne vérifie l'intention une fois, le prouveur y tient le code.
 - **Le vérificateur est relu publiquement.** Quatre revues adverses (par un modèle de langage, avec
   des programmes rejouables) ont cherché des fausses preuves. Elles en ont trouvé, dont un axiome de

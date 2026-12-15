@@ -128,11 +128,11 @@ A summary for language models is at <a href="llms.txt">llms.txt</a>.</p>
 <p>Details: <a href="https://dev.to/malek_aitouaret_f026758c/a-compiler-that-refuses-a-contract-that-says-too-little-5521">A compiler that refuses a contract that says too little</a>
 and <a href="https://dev.to/malek_aitouaret_f026758c/green-proofs-empty-promises-when-ai-agents-write-their-own-specifications-59lf">Green proofs, empty promises</a> (dev.to).</p>
 
-<h2>Limits</h2>
+<h2>Good to know</h2>
 <ul>
   <li>The network is HTTP, in text only; nothing is known of a reply but its status, and an authentication token is kept by whoever runs the program, not by the program (<code>--header host "Authorization: Bearer ${TOKEN}"</code>, read from the environment).</li>
-  <li>The solver can say no to a correct program (nonlinear arithmetic, deep quantifiers), and checking takes seconds to a minute on a few hundred lines.</li>
-  <li>No classes or inheritance. For a large, long-lived system that needs them and a mature ecosystem, Dafny is the safer choice.</li>
+  <li>In doubt, the verifier says no: some correct programs (nonlinear arithmetic, deep quantifiers) need a lemma or an <code>assert</code> to be accepted. Checking takes seconds to a minute on a few hundred lines.</li>
+  <li>Composition instead of class inheritance: with inheritance, a proof about a caller has to hold for every override, even one written later. Quod builds with functions, structs, enums and generics; interfaces that carry contracts, which each implementation is proved to keep, are planned for a coming version.</li>
 </ul>
 <p>Every release is built and tested on Windows, Linux and macOS by CI. <a href="https://github.com/quod-lang/quodlang/issues">Feedback and bug reports</a> are what helps it most.</p>
 </main>

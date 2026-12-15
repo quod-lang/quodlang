@@ -40,8 +40,8 @@ and the contract**, and a person must be able to trust the result without readin
   program, to commit with it. From then on `check`, `build`, `run` and the MCP server refuse a
   program that breaks a seal, before any proof. An agent may rewrite the bodies freely; a
   different contract is a **proposal**: `quod check` proves it refines the sealed one, and only a
-  person accepts it (`quod seal --accept`). Protect `contracts.lock` with CODEOWNERS (or your
-  forge's equivalent) so that only the people who approve promises can change it.
+  person accepts it (`quod seal --accept`). One CODEOWNERS line on `contracts.lock` (or your
+  forge's equivalent) reserves it to the people who approve promises.
 - **What the code may touch is in its signature.** A function reaches the console, files, the
   clock, random numbers, the network or (with the next release) other programs only through a
   capability it receives, and the hosts and programs are allowed on the command line by whoever
@@ -54,9 +54,9 @@ and the contract**, and a person must be able to trust the result without readin
 - **The compiler is written in Quod, and verified by Quod.** About 27,000 lines in 21 modules,
   from the lexer to the verifier and the three generators: every function keeps its contract,
   proved like any Quod program. The `quod` you download is that compiler, compiled to native code,
-  and the playground runs it in the browser. That compiling preserves the meaning of a program is
-  checked by tests (the same results as the first compiler, in F#, and the compiler rebuilds
-  itself to the same code), not proved.
+  and the playground runs it in the browser. It rebuilds itself to the same code, and gives the
+  same results as the first compiler, in F#; the translation to Python, C# and Rust is validated
+  by tests.
 
 **Whole programs, or proved functions in existing code.** A Quod program's input and output go
 through capabilities, so a whole program can be written in Quod: the largest one is its own
@@ -64,9 +64,14 @@ compiler (only its driver is still hand-written, and is being moved into Quod). 
 to drop proved functions into an existing Python, C# or Rust code base, written by agents and
 approved by people.
 
-**When Dafny is the better choice:** a design that needs classes or inheritance, a mature
-ecosystem, or years of industrial use behind the tool. Quod is young and has no classes.
-A pilot on one module is a cheap way to see.
+**Who does what.** The person decides what is wanted; Quod makes sure that it is said without
+ambiguity, then that it is kept. What is left to review is a contract, not the code.
+
+**Composition, not inheritance.** With inheritance, the method a call runs depends on a class
+that may be written later, and a proof about the caller has to hold for every override. Quod
+builds with functions, structs, enums and generics, so that a contract holds wherever it is used.
+Interfaces are the next step, planned for a coming version: an interface will carry contracts,
+each implementation will be proved to keep them, and a caller will be proved once, for all of them.
 
 ## Quod in one program
 
@@ -141,10 +146,10 @@ needs `ureq = "2"` (HTTPS through rustls) in its `Cargo.toml`, and `quod build` 
 
 A Quod function is pure unless it receives a capability. Since 0.6 the console is one: `console.say` writes a line and `console.read_line` reads one, and the contract says what is written and what is left to read. Since 0.7 so are files: `files.read_file`, `files.write_file` and `files.delete_file`, in a directory chosen by whoever runs the program, with a contract that says what becomes of the files (`quod run` runs a program on the standard input and on a directory; the generated Python and C# take streams and a root). Since 0.8 so are the clock and random numbers: `clock.ticks` reads a monotonic clock (a contract can rely on it never going back, so a duration is never negative), `clock.unix` the date, and `rand.below` draws a number in a range, with nothing else known of it: a function that returns a draw declares its freedom with `loose`. Since 0.10 so is the network: `net.get` and `net.post` send an HTTP request through a `Net` that whoever runs the program made with the hosts it may contact (`quod run --allow-host api.example.com`; none by default; `--header api.example.com "Authorization: Bearer ${TOKEN}"` adds a secret that the program never sees, read from the environment), and a contract says exactly which requests a function sends (`net.sent(result) == net.sent(n) + [("GET", url, "")]`). With the next release, other programs too: `process.run` and sessions (`start`, `write`, `read_line`, `stop`) run only the programs whoever runs it allowed (`--allow-program NAME=PATH`). See the [roadmap](#roadmap) and the [design note](docs/design/capacites.fr.md) (in French).
 
-## What Quod cannot do yet
+## Good to know
 
-- **No classes or inheritance, and none planned** (structs, enums, `match` and generics exist).
-- **Verification can say no to a correct program** (the solver gives up on some nonlinear arithmetic or deep quantifiers), and it takes seconds to a minute on programs of a few hundred lines.
+- **Composition instead of class inheritance:** structs, enums, `match` and generics today, interfaces with contracts in a coming version ([why](#what-quod-adds)).
+- **In doubt, the verifier says no:** some correct programs (nonlinear arithmetic, deep quantifiers) need a lemma or an `assert` to be accepted. Checking takes seconds to a minute on programs of a few hundred lines.
 - **Platforms:** Windows x64, Linux x64 and macOS on Apple silicon. Every release is built and its tests run on all three by CI; most use by hand has been on Windows, so tell us if something does not work elsewhere.
 
 ## What is here
@@ -231,8 +236,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
   completeness check ported to Dafny, which one of the two Dafny arms had to use while writing
   (4 of 18 without it, 8 of 18 with it). Phase 0 shows what happens when the prompt does not ask: 5 of 8 contracts
   said almost nothing, and they verified. Quod does not depend on the prompt: a contract that says
-  too little does not compile. And completeness is not correctness: a contract can determine a wrong result
-  (`len(result) == 0`, with `return []`). That is what the seal is for: a person checks the intent
+  too little does not compile. Whether the contract says what was wanted is the person's part,
+  and that is what the seal is for: a person checks the intent
   once, the prover holds the code to it.
 - **The verifier is reviewed in the open.** Four adversarial reviews (by a language model, with
   replayable programs) looked for false proofs. They found some, among them a length axiom that
