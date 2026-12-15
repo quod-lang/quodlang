@@ -1093,6 +1093,14 @@ impl Files {
         .and_then(|_| std::fs::rename(&beside, &full));
     if written.is_err() { let _ = std::fs::remove_file(&beside); }
     (f.clone(), written.is_ok())"""
+             "try_read", """    let full = f.resolve(path);
+    match std::fs::read_to_string(&full) {
+        Ok(text) => (f.clone(), OPTION::Some { f0: text.chars().collect() }),
+        Err(_) => (f.clone(), OPTION::None),
+    }"""
+             "try_delete", """    let full = f.resolve(path);
+    if full.is_file() { let _ = std::fs::remove_file(&full); }
+    (f.clone(), !full.is_file())"""
              "list_files", """    let mut text: Vec<char> = dir.iter().copied().collect();
     if text.last() == Some(&'/') { panic!("list_files requires a directory that does not end with /") }
     let full = if text.is_empty() { f.root.clone().unwrap_or_else(|| PathBuf::from(".")) } else { text.push('/'); f.resolve(&text) };

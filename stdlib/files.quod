@@ -38,13 +38,32 @@ fn delete_file(f: Files, path: string) -> Files
   Files(remove(f.disk, path))
 }
 
-// The files, with `text` written at `path` if the disk allows it, and whether it did: when it did not (a full disk,
-// a folder that is read-only), the files are as they were. For a file that the program can do without, like a cache.
+// The same three for a file that the program can do without, like a cache: where the disk would stop the program
+// (a full disk, a folder that is read-only, a file that another program holds or that is not UTF-8), they say so.
+
+// The text of a file, or None if there is no such file or if it cannot be read.
+fn try_read(f: Files, path: string) -> (Files, option.Option<string>)
+  ensures contents(result.0) == contents(f)
+  ensures result.1 == option.None || (path in contents(f) && result.1 == option.Some(contents(f)[path]))
+  loose (a, b) => true
+{
+  (f, if path in f.disk { option.Some(f.disk[path]) } else { option.None })
+}
+
+// The files, with `text` written at `path`, and true; or the files as they were, and false.
 fn try_write(f: Files, path: string, text: string) -> (Files, bool)
   ensures contents(result.0) == (if result.1 { put(contents(f), path, text) } else { contents(f) })
   loose (a, b) => true
 {
   (Files(put(f.disk, path, text)), true)
+}
+
+// The files, without `path`, and true; or the files as they were, and false.
+fn try_delete(f: Files, path: string) -> (Files, bool)
+  ensures contents(result.0) == (if result.1 { remove(contents(f), path) } else { contents(f) })
+  loose (a, b) => true
+{
+  (Files(remove(f.disk, path)), true)
 }
 
 // The names of the files that are directly in the directory `dir` ("" for the root), in ascending order: the path of

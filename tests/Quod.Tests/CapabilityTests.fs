@@ -325,6 +325,8 @@ let ``files are listed in order, a write that fails says so, and an unrooted Fil
                       "print(files.try_write(f, base + '/d/sub', 'x')[1])"
                       "print(ascii(main.names(f, base + '/d')[1]), main.names(f, base + '/none')[1])"
                       "print(ascii(main.names(files.Files('data'), 'd')[1]), len(os.listdir('data/d')))"
+                      "open('data/bad', 'wb').write(b'\\xff')"
+                      "print([type(files.try_read(f, base + x)[1]).__name__[-4:] for x in ['/d/a', '/bad', '/none']], files.try_delete(f, base + '/d/a')[1], os.path.exists('data/d/a'))"
                       "try:"
                       "    files.try_write(files.Files('data'), base + '/d/a', 'x')"
                       "except ValueError:"
@@ -338,7 +340,7 @@ let ``files are listed in order, a write that fails says so, and an unrooted Fil
                 use p = Diagnostics.Process.Start psi
                 let out = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd()
                 p.WaitForExit()
-                Assert.Equal("[True, True, True, True]|False|['a', 'b', '\\xe9'] []|['a', 'b', '\\xe9'] 4|refused", String.Join("|", out.Replace("\r\n", "\n").Trim().Split('\n')))
+                Assert.Equal("[True, True, True, True]|False|['a', 'b', '\\xe9'] []|['a', 'b', '\\xe9'] 4|['Some', 'None', 'None'] True False|refused", String.Join("|", out.Replace("\r\n", "\n").Trim().Split('\n')))
         | other -> failwithf "%A" other)
 
 // --- private helpers that only contracts call -----------------------------------------------------------
