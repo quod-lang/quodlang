@@ -7,7 +7,7 @@
 admis, comme dans le F#.
 La ligne de commande (`selfhost/cli.quod`, prouvée : les options, la commande choisie, le texte d'usage), identique à `main.rs` sur 100 000 lignes de commande aléatoires.
 Le hachage des clés du cache : `stdlib/hash.quod` définit `hash.sha256` en Quod (le modèle des preuves), le code généré appelle celui de la cible, comme pour les capacités ; l'évaluateur en Quod l'appelle aussi (dans le natif, le SHA-256 écrit à la main). Vérifier `hash` coûte une fois par dossier les exécutions d'essai du modèle (20 s en F#, 2 min en natif, faute de vitesse de l'évaluateur natif).
-Les clés du cache (`selfhost/cache.quod`, prouvé : clé d'un module avec le même mémo que le driver, nom et lecture des entrées, regroupement par module, clé du verdict de `quod run`), identiques au driver sur 3 000 graphes de modules aléatoires. Reste : lire et écrire les fichiers (`Files.unrooted`), puis brancher.
+Les clés du cache (`selfhost/cache.quod`, prouvé : clé d'un module avec le même mémo que le driver, nom et lecture des entrées, regroupement par module, clé du verdict de `quod run`), identiques au driver sur 3 000 graphes de modules aléatoires. `files` a ce qu'il faut au pilote : `Files.unrooted()` côté hôte, `list_files`, et `try_write`, qui rend `false` au lieu d'échouer. Reste : brancher le cache.
 
 **Étape 3 faite** (2026-12-12) : `start`, `write`, `read_line`, `stop` dans `stdlib/process.quod`, les
 runtimes Python, C#, Rust, `quod run` et le rejeu MCP (`{"replies": [...], "answers": [...]}`), F# et natif

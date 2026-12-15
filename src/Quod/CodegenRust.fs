@@ -1037,19 +1037,25 @@ impl Console {
         ("""use std::path::{Component, Path, PathBuf};
 
 /// The files under a directory, read and written as UTF-8 text without any change of the line ends. A path that
-/// is empty, absolute or that leaves the directory is refused (a panic). The functions hand back the same Files:
+/// is empty, absolute or that leaves the directory is refused (a panic). Files::unrooted() is the whole disk: any
+/// path but the empty one, a relative one from the current directory. The functions hand back the same Files:
 /// the proofs call it the next one, because a Files is used once.
 #[derive(Clone)]
 pub struct Files {
-    root: PathBuf,
+    root: Option<PathBuf>,
 }
 
 impl Files {
-    pub fn new(root: impl AsRef<Path>) -> Files { Files { root: std::path::absolute(root.as_ref()).expect("no such root for a Files") } }
+    pub fn new(root: impl AsRef<Path>) -> Files { Files { root: Some(std::path::absolute(root.as_ref()).expect("no such root for a Files")) } }
+    pub fn unrooted() -> Files { Files { root: None } }
 
     fn resolve(&self, path: &[char]) -> PathBuf {
         let text: String = path.iter().collect();
         fn refused(text: &str) -> ! { panic!("the path '{}' is not a file under the root of this Files", text) }
+        let root = match &self.root {
+            Some(root) => root,
+            None => { if text.is_empty() { refused(&text) } return PathBuf::from(text); }
+        };
         let mut parts: Vec<std::ffi::OsString> = Vec::new();
         for c in Path::new(&text).components() {
             match c {
@@ -1060,7 +1066,7 @@ impl Files {
             }
         }
         if parts.is_empty() { refused(&text) }
-        let mut full = self.root.clone();
+        let mut full = root.clone();
         for x in parts { full.push(x); }
         full
     }
@@ -1077,7 +1083,26 @@ impl Files {
     f.clone()"""
              "delete_file", """    let full = f.resolve(path);
     if full.is_file() { std::fs::remove_file(&full).expect("the file cannot be deleted"); }
-    f.clone()""" ])
+    f.clone()"""
+             "try_write", """    let full = f.resolve(path);
+    // written beside, then put in place: a write that fails half way leaves the file as it was
+    let mut beside = full.clone().into_os_string();
+    beside.push(format!(".{}.tmp", std::process::id()));
+    let written = full.parent().map_or(Ok(()), |dir| std::fs::create_dir_all(dir))
+        .and_then(|_| std::fs::write(&beside, text.iter().collect::<String>()))
+        .and_then(|_| std::fs::rename(&beside, &full));
+    if written.is_err() { let _ = std::fs::remove_file(&beside); }
+    (f.clone(), written.is_ok())"""
+             "list_files", """    let mut text: Vec<char> = dir.iter().copied().collect();
+    if text.last() == Some(&'/') { panic!("list_files requires a directory that does not end with /") }
+    let full = if text.is_empty() { f.root.clone().unwrap_or_else(|| PathBuf::from(".")) } else { text.push('/'); f.resolve(&text) };
+    let mut names: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&full) {
+        // a name that is not text cannot be said in Quod
+        for e in entries.flatten() { if e.path().is_file() { if let Ok(name) = e.file_name().into_string() { names.push(name); } } }
+    }
+    names.sort();
+    (f.clone(), names.into_iter().map(|x| x.chars().collect()).collect())""" ])
         "clock",
         ("""use std::cell::Cell;
 use std::rc::Rc;

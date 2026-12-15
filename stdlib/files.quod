@@ -1,5 +1,6 @@
 // Files, as a capability: a function reads and writes files only through a Files it receives, and the Files
-// is rooted in a directory chosen by whoever runs the program: a path that leaves it is refused.
+// is rooted in a directory chosen by whoever runs the program: a path that leaves it is refused. A host that trusts
+// the program with the whole disk (a compiler, given absolute paths) makes an unrooted one instead.
 // A Files is used once, like a Console. The model is the contents of the files, a map from path to text,
 // read in contracts as `files.contents(f)`; code cannot read it. The real disk can fail where the model
 // does not (a full disk, a path that is a directory): that raises an error and is outside the model.
@@ -35,4 +36,43 @@ fn delete_file(f: Files, path: string) -> Files
   ensures contents(result) == remove(contents(f), path)
 {
   Files(remove(f.disk, path))
+}
+
+// The files, with `text` written at `path` if the disk allows it, and whether it did: when it did not (a full disk,
+// a folder that is read-only), the files are as they were. For a file that the program can do without, like a cache.
+fn try_write(f: Files, path: string, text: string) -> (Files, bool)
+  ensures contents(result.0) == (if result.1 { put(contents(f), path, text) } else { contents(f) })
+  loose (a, b) => true
+{
+  (Files(put(f.disk, path, text)), true)
+}
+
+// The names of the files that are directly in the directory `dir` ("" for the root), in ascending order: the path of
+// each is `dir + "/" + name`. Empty if there is no such directory.
+fn list_files(f: Files, dir: string) -> (Files, seq<string>)
+  requires len(dir) == 0 || dir[len(dir) - 1] != '/'
+  ensures contents(result.0) == contents(f)
+  ensures result.1 == names_in(sorted_keys(contents(f)), if len(dir) == 0 { "" } else { dir + "/" }, 0)
+{
+  (f, names_in(sorted_keys(f.disk), if len(dir) == 0 { "" } else { dir + "/" }, 0))
+}
+
+// What follows `start` in the paths from k on that begin with it and go no deeper.
+private fn names_in(paths: seq<string>, start: string, k: nat) -> seq<string>
+  decreases len(paths) - k
+{
+  if k >= len(paths) { [] }
+  else if is_in(paths[k], start) { [paths[k][len(start)..]] + names_in(paths, start, k + 1) }
+  else { names_in(paths, start, k + 1) }
+}
+
+private fn is_in(path: string, start: string) -> bool {
+  len(start) < len(path) && path[..len(start)] == start && no_slash(path, len(start))
+}
+
+private fn no_slash(path: string, k: nat) -> bool
+  ensures result == forall i in k..len(path): path[i] != '/'
+  decreases len(path) - k
+{
+  k >= len(path) || (path[k] != '/' && no_slash(path, k + 1))
 }

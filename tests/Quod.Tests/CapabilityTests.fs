@@ -302,6 +302,45 @@ let ``the generated Python copies a file, and refuses a path that leaves the roo
                 Assert.Contains("public static Files WriteFile(Files f, string path, string text)", runtime)
         | other -> failwithf "%A" other)
 
+[<Fact>]
+let ``files are listed in order, a write that fails says so, and an unrooted Files takes absolute paths`` () =
+    let source =
+        "import files\n\nfn names(f: files.Files, dir: string) -> (files.Files, seq<string>)\n"
+        + "  requires len(dir) == 0 || dir[len(dir) - 1] != '/'\n  ensures result == files.list_files(f, dir)\n{\n  files.list_files(f, dir)\n}\n"
+    withMain source (fun dir outcome ->
+        match outcome with
+        | Checked(typed, r) ->
+            Assert.Empty(errorsOf r)
+            match generate (Python false) (Path.Combine(dir, "main.quod")) typed r false with
+            | Result.Error why -> failwith why
+            | Ok g ->
+                File.WriteAllText(Path.Combine(dir, "main.py"), g.Code)
+                for m, text in g.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
+                let driver =
+                    [ "import os, main, files"
+                      "base = os.path.abspath('data').replace(os.sep, '/')"
+                      "f = files.Files.unrooted()"
+                      "print([files.try_write(f, base + '/d/' + n, n)[1] for n in ['b', 'é', 'a', 'a']])"
+                      "os.makedirs(base + '/d/sub')"
+                      "print(files.try_write(f, base + '/d/sub', 'x')[1])"
+                      "print(ascii(main.names(f, base + '/d')[1]), main.names(f, base + '/none')[1])"
+                      "print(ascii(main.names(files.Files('data'), 'd')[1]), len(os.listdir('data/d')))"
+                      "try:"
+                      "    files.try_write(files.Files('data'), base + '/d/a', 'x')"
+                      "except ValueError:"
+                      "    print('refused')" ]
+                File.WriteAllText(Path.Combine(dir, "driver.py"), String.Join("\n", driver))
+                let psi = Diagnostics.ProcessStartInfo("python", "driver.py")
+                psi.WorkingDirectory <- dir
+                psi.RedirectStandardOutput <- true
+                psi.RedirectStandardError <- true
+                psi.UseShellExecute <- false
+                use p = Diagnostics.Process.Start psi
+                let out = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd()
+                p.WaitForExit()
+                Assert.Equal("[True, True, True, True]|False|['a', 'b', '\\xe9'] []|['a', 'b', '\\xe9'] 4|refused", String.Join("|", out.Replace("\r\n", "\n").Trim().Split('\n')))
+        | other -> failwithf "%A" other)
+
 // --- private helpers that only contracts call -----------------------------------------------------------
 
 let private helperSource =
