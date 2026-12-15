@@ -11,7 +11,7 @@ Search for it as **quodlang**: *quod* alone is a common word. Site: [quod-lang.g
 > contracts with Z3, checks that every contract determines its result, and compiles to Python,
 > C# and Rust. Functions are pure, except those that receive a capability: the console (it writes and reads lines), files, the clock, random numbers or the network. It has maps and sets, recursive types and `match`. Its compiler is written in Quod and verified ([selfhost/](selfhost/)): the `quod` you download is that compiler, compiled to native code. Agents wrote programs
 > of up to 300 lines in it from the reference alone. What was measured is
-> [below](#what-we-learned-so-far). It is young and has one maintainer: **feedback and bug
+> [below](#what-we-learned-so-far). **Feedback and bug
 > reports are what helps it most.** [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS): z3 is included,
 > or [try it in the browser](https://quod-lang.github.io/quodlang/playground/).
 
@@ -65,8 +65,8 @@ to drop proved functions into an existing Python, C# or Rust code base, written 
 approved by people.
 
 **When Dafny is the better choice:** a design that needs classes or inheritance, a mature
-ecosystem, or years of industrial use behind the tool. Quod has no classes, is young, and has one
-maintainer. A pilot on one module is a cheap way to see.
+ecosystem, or years of industrial use behind the tool. Quod is young and has no classes.
+A pilot on one module is a cheap way to see.
 
 ## Quod in one program
 

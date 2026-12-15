@@ -12,7 +12,7 @@ et **vérifié par la machine**. Le programme arrive avec sa démonstration.
 > vers Python, C# et Rust. Ses fonctions sont pures, sauf celles qui reçoivent une capacité : la console (elle écrit et lit des lignes), les fichiers, l'horloge, le hasard ou le réseau. Il a des
 > dictionnaires et des ensembles, des types récursifs et `match`. Son compilateur est écrit en Quod et vérifié ([selfhost/](selfhost/)) : le `quod` que vous téléchargez est ce compilateur, compilé en code natif. Des agents y ont écrit des programmes de 300 lignes à partir de la
 > seule référence. Ce qui a été mesuré est
-> [plus bas](#ce-quon-a-appris-jusquici). Il est jeune et a un seul mainteneur : **les retours et
+> [plus bas](#ce-quon-a-appris-jusquici). **Les retours et
 > les rapports de bogues sont ce qui l'aide le plus.** [Le télécharger](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS) : z3 est inclus,
 > ou [l'essayer dans le navigateur](https://quod-lang.github.io/quodlang/playground/).
 
@@ -68,8 +68,8 @@ Quod). Quod est aussi fait pour insérer des fonctions prouvées dans un code Py
 existant, écrites par des agents et approuvées par des personnes.
 
 **Quand Dafny est le meilleur choix :** une conception qui a besoin de classes ou d'héritage, d'un
-écosystème mûr, ou d'années d'usage industriel derrière l'outil. Quod n'a pas de classes, il est
-jeune et a un seul mainteneur. Un pilote sur un module est une façon peu coûteuse de le vérifier.
+écosystème mûr, ou d'années d'usage industriel derrière l'outil. Quod est jeune et n'a pas
+de classes. Un pilote sur un module est une façon peu coûteuse de le vérifier.
 
 ## Quod en un programme
 
