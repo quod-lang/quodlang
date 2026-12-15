@@ -1,0 +1,177 @@
+// The proof cache and the verdicts of quod run, on the disk (the keys and the names are in cache.quod). The cache is
+// only a speed-up: a file that cannot be read is not there, one that cannot be written is left out. Nothing outside
+// the folder of the cache is written or deleted: the contracts of keep, hidden and remember say so.
+import cache
+import files
+import option
+import strings
+
+// A module of the program: its name, whether it is beside the program (or in the standard library), its file, its
+// text as the compiler read it, and the modules it imports.
+struct Source {
+  name: string,
+  local: bool,
+  path: string,
+  text: string,
+  imports: seq<string>,
+}
+
+fn inside(path: string, dir: string) -> bool {
+  len(dir) < len(path) && path[..len(dir)] == dir && path[len(dir)] == '/'
+}
+
+// What the key of each module is made of: a module beside the program is read again, as written.
+fn infos(f: files.Files, xs: seq<Source>, root: string, windows: bool, k: nat, acc: map<string, cache.Info>) -> (files.Files, map<string, cache.Info>)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+  decreases len(xs) - k
+{
+  if k >= len(xs) {
+    return (f, acc);
+  }
+  let r = raw_of(f, xs[k]);
+  let i = cache.Info(cache.target_of(xs[k].local, cache.root_dir(root, windows), if windows { "\\" } else { "/" }, xs[k].name), r.1, xs[k].imports);
+  return infos(r.0, xs, root, windows, k + 1, put(acc, xs[k].name, i));
+}
+
+fn raw_of(f: files.Files, x: Source) -> (files.Files, string)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+{
+  if !x.local || x.path == "" {
+    return (f, x.text);
+  }
+  let r = files.try_read(f, x.path);
+  match r.1 {
+    Some(t) => { return (r.0, cache.as_written(t)); }
+    None => { return (r.0, x.text); }
+  }
+}
+
+// The entry of each module of ms, for this version and --require-contracts.
+fn entries(f: files.Files, xs: seq<Source>, root: string, windows: bool, ms: seq<string>, version: string, require_contracts: bool) -> (files.Files, map<string, string>)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+{
+  let r = infos(f, xs, root, windows, 0, map_of([]));
+  return (r.0, cache.entries(r.1, ms, version, require_contracts));
+}
+
+// The modules of ms that have an entry in dir, each with the number of obligations it had proved.
+fn recall(f: files.Files, dir: string, ms: seq<string>, entry_of: map<string, string>, k: nat, acc: seq<(string, int)>) -> (files.Files, seq<(string, int)>)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+  decreases len(ms) - k
+{
+  if k >= len(ms) {
+    return (f, acc);
+  }
+  let r = files.try_read(f, cache.entry_file(dir, ms[k], entry_of));
+  return recall(r.0, dir, ms, entry_of, k + 1, acc + proved(ms[k], r.1));
+}
+
+fn proved(m: string, t: option.Option<string>) -> seq<(string, int)> {
+  match t {
+    None => [],
+    Some(x) => match cache.proved_in(x) { None => [], Some(n) => [(m, n)] },
+  }
+}
+
+// Remembers the modules of done from k on, each with the number of its obligations, in the place of its older entries.
+fn keep(f: files.Files, dir: string, done: seq<(string, int)>, entry_of: map<string, string>, k: nat) -> files.Files
+  requires len(dir) > 0 && dir[len(dir) - 1] != '/'
+  ensures forall p in keys(files.contents(f)): !inside(p, dir) ==> p in files.contents(result) && files.contents(result)[p] == files.contents(f)[p]
+  ensures forall p in keys(files.contents(result)): !inside(p, dir) ==> p in files.contents(f)
+  loose (a, b) => true
+  decreases len(done) - k
+{
+  if k >= len(done) {
+    return f;
+  }
+  let names = files.list_files(f, dir);
+  let g = forget(names.0, dir, names.1, done[k].0, 0);
+  let w = files.try_write(g, cache.entry_file(dir, done[k].0, entry_of), strings.int_to_string(done[k].1) + "\n");
+  return keep(w.0, dir, done, entry_of, k + 1);
+}
+
+// Without the entries of module m among the files of dir named from k on.
+fn forget(f: files.Files, dir: string, names: seq<string>, m: string, k: nat) -> files.Files
+  ensures forall p in keys(files.contents(f)): !inside(p, dir) ==> p in files.contents(result) && files.contents(result)[p] == files.contents(f)[p]
+  ensures forall p in keys(files.contents(result)): !inside(p, dir) ==> p in files.contents(f)
+  loose (a, b) => true
+  decreases len(names) - k
+{
+  if k >= len(names) {
+    return f;
+  }
+  if !cache.is_entry_of(names[k], m) {
+    return forget(f, dir, names, m, k + 1);
+  }
+  let r = files.try_delete(f, dir + "/" + names[k]);
+  return forget(r.0, dir, names, m, k + 1);
+}
+
+// The folder of the cache keeps itself out of version control.
+fn hidden(f: files.Files, dir: string) -> files.Files
+  ensures forall p in keys(files.contents(f)): !inside(p, dir) ==> p in files.contents(result) && files.contents(result)[p] == files.contents(f)[p]
+  ensures forall p in keys(files.contents(result)): !inside(p, dir) ==> p in files.contents(f)
+  loose (a, b) => true
+{
+  let r = files.try_read(f, dir + "/.gitignore");
+  if r.1 != option.None {
+    return r.0;
+  }
+  let w = files.try_write(r.0, dir + "/.gitignore", "*\n");
+  return w.0;
+}
+
+// The key of the verdict on the program at path: None if it cannot be read. ms are the modules it imports; those
+// that are in its folder count, the others are in the standard library, which the version stands for.
+fn verdict_of(f: files.Files, path: string, folder: string, ms: seq<string>, version: string, require_contracts: bool) -> (files.Files, option.Option<string>)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+{
+  let r = files.try_read(f, path);
+  let l = beside(r.0, folder, ms, 0, []);
+  match r.1 {
+    None => { return (l.0, option.None); }
+    Some(t) => { return (l.0, option.Some(cache.verdict_key(version, require_contracts, cache.as_written(t), l.1))); }
+  }
+}
+
+fn beside(f: files.Files, folder: string, ms: seq<string>, k: nat, acc: seq<(string, string)>) -> (files.Files, seq<(string, string)>)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+  decreases len(ms) - k
+{
+  if k >= len(ms) {
+    return (f, acc);
+  }
+  let r = files.try_read(f, folder + "/" + ms[k] + ".quod");
+  match r.1 {
+    None => { return beside(r.0, folder, ms, k + 1, acc); }
+    Some(t) => { return beside(r.0, folder, ms, k + 1, acc + [(ms[k], cache.as_written(t))]); }
+  }
+}
+
+// Was the program of this key verified earlier? `name` is its file, without its folder.
+fn is_verified(f: files.Files, dir: string, name: string, key: string) -> (files.Files, bool)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+{
+  let r = files.try_read(f, dir + "/" + name + ".verified");
+  match r.1 {
+    Some(t) => { return (r.0, cache.is_verdict(t, key)); }
+    None => { return (r.0, false); }
+  }
+}
+
+fn remember(f: files.Files, dir: string, name: string, key: string) -> files.Files
+  ensures forall p in keys(files.contents(f)): !inside(p, dir) ==> p in files.contents(result) && files.contents(result)[p] == files.contents(f)[p]
+  ensures forall p in keys(files.contents(result)): !inside(p, dir) ==> p in files.contents(f)
+  loose (a, b) => true
+{
+  let g = hidden(f, dir);
+  let w = files.try_write(g, dir + "/" + name + ".verified", key + "\n");
+  return w.0;
+}

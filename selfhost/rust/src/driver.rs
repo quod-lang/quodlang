@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use super::quod::quod_rt::{Seq, Map, Set};
 use std::rc::Rc;
-use super::{capabilities, concrete, modules, parser, seal, smt, style, typecheck, typed};
+use super::{cache, capabilities, concrete, modules, parser, seal, smt, store, style, typecheck, typed};
 use super::option::{Option__map__string__string as OptMap, Option__smt__Diag as OptDiag};
 use super::quod::quod_rt::Int;
 fn int(v: i64) -> Int { Int::from(v) }
@@ -910,72 +910,25 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
     };
     // the proof cache: the functions written in an imported module (not the copies of its generics), by module;
     // a module whose entry is in the cache (same text, same imports, same version) is not proved again
-    let written: Set<String> = ld.program.fns.iter().filter(|f| f.generics.is_empty()).map(|f| text(&f.name)).collect();
-    let mut by_module: Vec<(String, Vec<String>)> = Vec::new();
-    for f in &fns_list {
-        let n = text(&f.name);
-        if !written.contains(&n) { continue; }
-        let m = match n.find('.') { Some(k) => n[..k].to_string(), None => continue };
-        if !texts.by_mod.contains_key(&m) { continue; }
-        match by_module.iter_mut().find(|(x, _)| *x == m) { Some(e) => e.1.push(n), None => by_module.push((m, vec![n])) }
-    }
-    let imports_of = |m: &str| -> Vec<String> {
-        mods.get(&chars(m)).map(|s| s.program.imports.iter().map(|i| text(&i.name)).collect()).unwrap_or_default()
-    };
-    // the key of a module, as Modules.load makes it: its name, its file as the F# quod names it (beside the
-    // program, or stdlib/), its text as written, and the keys of the modules it imports; so that the native
-    // quod and the F# one share a cache
-    let root_dir = {
-        let p = &src.root_path;
-        let d = match p.rfind(|c| c == '/' || c == '\\') { Some(k) => p[..k].to_string(), None => String::new() };
-        if cfg!(windows) { d.replace('/', "\\") } else { d }
-    };
-    let sep = if cfg!(windows) { "\\" } else { "/" };
-    let mut keys: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    fn key_of(m: &str, keys: &mut std::collections::BTreeMap<String, String>, stack: &mut Vec<String>,
-              info: &dyn Fn(&str) -> Option<(String, String, Vec<String>)>) -> Option<String> {
-        if let Some(k) = keys.get(m) { return Some(k.clone()); }
-        if stack.iter().any(|x| x == m) { return None; }
-        let (target, raw, imports) = info(m)?;
-        stack.push(m.to_string());
-        let mut below: Vec<String> = imports;
-        below.sort(); below.dedup();
-        let below: Vec<String> = below.iter().map(|i| format!("{}={}", i, key_of(i, keys, stack, info).unwrap_or("?".to_string()))).collect();
-        stack.pop();
-        let whole = [vec![m.to_string(), target, raw], below].concat().join("\u{0}");
-        let k = sha256_hex(whole.as_bytes());
-        keys.insert(m.to_string(), k.clone());
-        Some(k)
-    }
-    let info = |m: &str| -> Option<(String, String, Vec<String>)> {
-        let s = mods.get(&chars(m))?;
-        let wanted = format!("{}.quod", m);
-        let (target, raw) = if s.local {
-            let path = texts.by_mod.get(m)?.0.clone();
-            // File.ReadAllText: as written, without a byte order mark
-            let raw = std::fs::read_to_string(&path).map(|t| t.trim_start_matches('\u{feff}').to_string()).unwrap_or_else(|_| text(&texts.by_mod.get(m).unwrap().1));
-            (if root_dir.is_empty() { wanted } else if root_dir.ends_with(sep) { format!("{}{}", root_dir, wanted) } else { format!("{}{}{}", root_dir, sep, wanted) }, raw)
-        } else { (format!("stdlib/{}", wanted), text(&texts.by_mod.get(m)?.1)) };
-        Some((target, raw, imports_of(m)))
-    };
-    let mut entry_of: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    for (m, _) in &by_module {
-        if let Some(k) = key_of(m, &mut keys, &mut Vec::new(), &info) {
-            let whole = format!("{}\u{0}{}\u{0}{}", settings.version, if require_contracts { "True" } else { "False" }, k);
-            entry_of.insert(m.clone(), sha256_hex(whole.as_bytes())[..32].to_string());
+    let written: Set<Seq<char>> = ld.program.fns.iter().filter(|f| f.generics.is_empty()).map(|f| f.name.clone()).collect();
+    let names: Seq<Seq<char>> = fns_list.iter().filter(|f| written.contains(&f.name)).map(|f| f.name.clone()).collect();
+    let with_text: Seq<Seq<char>> = texts.by_mod.keys().map(|m| chars(m)).collect();
+    let by_module: Vec<(String, Vec<String>)> = cache::by_module(&names, &with_text).iter().map(|(m, fs)| (text(m), fs.iter().map(|f| text(f)).collect())).collect();
+    // the entries of the cache, and those that are there (selfhost/store.quod)
+    let disk = super::files::Files::unrooted();
+    let in_order: Seq<Seq<char>> = by_module.iter().map(|(m, _)| chars(m)).collect();
+    let (entry_of, from_cache): (Map<Seq<char>, Seq<char>>, Vec<(String, i64)>) = match (&settings.cache, &settings.only) {
+        (Some(dir), None) => {
+            let sources: Seq<store::Source> = mods.iter().filter_map(|(m, s)| {
+                let (path, t) = texts.by_mod.get(&text(m))?;
+                Some(store::Source { name: m.clone(), local: s.local, path: chars(path), text: t.clone(), imports: s.program.imports.iter().map(|i| i.name.clone()).collect() })
+            }).collect();
+            let (_, entry_of) = store::entries(&disk, &sources, &chars(&src.root_path), cfg!(windows), &in_order, &chars(&settings.version), require_contracts);
+            let (_, found) = store::recall(&disk, &chars(dir), &in_order, &entry_of, &int(0), &Seq::new());
+            (entry_of, found.iter().map(|(m, n)| (text(m), n.to_string().parse().unwrap_or(0))).collect())
         }
-    }
-    let entry = |dir: &str, m: &str| -> String {
-        format!("{}/{}.{}.proved", dir, m, entry_of.get(m).cloned().unwrap_or_default())
+        _ => (Map::new(), Vec::new()),
     };
-    let mut from_cache: Vec<(String, i64)> = Vec::new();
-    if let (Some(dir), None) = (&settings.cache, &settings.only) {
-        for (m, _) in &by_module {
-            if let Ok(t) = std::fs::read_to_string(entry(dir, m)) {
-                if let Ok(n) = t.trim().parse::<i64>() { from_cache.push((m.clone(), n)); }
-            }
-        }
-    }
     let cached: Set<String> = by_module.iter().filter(|(m, _)| from_cache.iter().any(|(x, _)| x == m)).flat_map(|(_, fs)| fs.iter().cloned()).collect();
     let skip = |f: &typed::TFn| { let n = text(&f.name); cached.contains(&n) || omitted.contains(&n) };
     let mut proved_by: Map<String, i64> = Map::new();
@@ -1055,18 +1008,10 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
     // the cache is only a speed-up: a file that cannot be written is left out
     if let (Some(dir), None, 0) = (&settings.cache, &settings.only, r.not_attempted) {
         let spoken: Set<String> = r.diags.iter().map(|d| text(&d.fn_name)).collect();
-        for (m, fs) in &by_module {
-            if from_cache.iter().any(|(x, _)| x == m) || fs.iter().any(|f| spoken.contains(f)) { continue; }
-            let _ = std::fs::create_dir_all(dir);
-            if let Ok(rd) = std::fs::read_dir(dir) {
-                for e in rd.filter_map(|e| e.ok()) {
-                    let n = e.file_name().to_string_lossy().into_owned();
-                    if n.starts_with(&format!("{}.", m)) && n.ends_with(".proved") { let _ = std::fs::remove_file(e.path()); }
-                }
-            }
-            let n: i64 = fs.iter().map(|f| proved_by.get(f).cloned().unwrap_or(0)).sum();
-            let _ = std::fs::write(entry(dir, m), format!("{}\n", n));
-        }
+        let done: Seq<(Seq<char>, Int)> = by_module.iter()
+            .filter(|(m, fs)| !from_cache.iter().any(|(x, _)| x == m) && !fs.iter().any(|f| spoken.contains(f)))
+            .map(|(m, fs)| (chars(m), int(fs.iter().map(|f| proved_by.get(f).cloned().unwrap_or(0)).sum()))).collect();
+        store::keep(&disk, &chars(dir), &done, &entry_of, &int(0));
     }
     // the diagnostics, as selfquod.py lists them
     let mut ds: Vec<Diagnostic> = Vec::new();
@@ -1334,41 +1279,3 @@ pub fn check_text(r: &Report) -> String {
     out
 }
 
-/// SHA-256 of the bytes, in upper-case hexadecimal (the key of a proof cache entry)
-pub fn sha256_hex(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2];
-    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-    let mut m = data.to_vec();
-    m.push(0x80);
-    while m.len() % 64 != 56 { m.push(0); }
-    m.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
-    for block in m.chunks(64) {
-        let mut w = [0u32; 64];
-        for t in 0..16 { w[t] = u32::from_be_bytes([block[4 * t], block[4 * t + 1], block[4 * t + 2], block[4 * t + 3]]); }
-        for t in 16..64 {
-            let s0 = w[t - 15].rotate_right(7) ^ w[t - 15].rotate_right(18) ^ (w[t - 15] >> 3);
-            let s1 = w[t - 2].rotate_right(17) ^ w[t - 2].rotate_right(19) ^ (w[t - 2] >> 10);
-            w[t] = w[t - 16].wrapping_add(s0).wrapping_add(w[t - 7]).wrapping_add(s1);
-        }
-        let mut v = h;
-        for t in 0..64 {
-            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
-            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
-            let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[t]).wrapping_add(w[t]);
-            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
-            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
-            let t2 = s0.wrapping_add(maj);
-            v = [t1.wrapping_add(t2), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
-        }
-        for k in 0..8 { h[k] = h[k].wrapping_add(v[k]); }
-    }
-    h.iter().map(|x| format!("{:08X}", x)).collect()
-}

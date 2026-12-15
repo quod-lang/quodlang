@@ -10,6 +10,7 @@ use std::io::{IsTerminal, Read, Write};
 
 use super::contract::{data, text_value};
 use super::{chars, codegen, driver, text, Opts, VERSION};
+use quodself::{files::Files, store};
 use quodself::eval::{self, Value};
 use quodself::quod::quod_rt::{self, Int, Seq};
 use quodself::typed::{self, Ty};
@@ -34,40 +35,28 @@ fn string_of(v: &Value) -> String {
 
 // ---------- the verdict remembered ----------
 
-fn verdict_file(path: &str) -> std::path::PathBuf {
-    let abs = std::path::absolute(path).unwrap_or_else(|_| path.into());
-    let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    abs.parent().map(|d| d.to_path_buf()).unwrap_or_default().join(".quod-cache").join(format!("{}.verified", name))
+/// The program's folder, that of its cache, and its file's name
+fn cache_of(path: &str) -> Option<(String, String, String)> {
+    let abs = std::path::absolute(path).ok()?;
+    let folder = abs.parent()?;
+    Some((folder.display().to_string(), folder.join(".quod-cache").display().to_string(), abs.file_name()?.to_string_lossy().into_owned()))
 }
 
-/// Pipeline.verdictKey: the version, --require-contracts, the text of the program and of the modules it imports
-/// from its folder, as written
+/// The key of the verdict, as Pipeline.verdictKey makes it (selfhost/store.quod)
 pub fn verdict_key(path: &str, prog: &typed::TProgram, require_contracts: bool) -> Option<String> {
-    let src = std::fs::read_to_string(path).ok()?.trim_start_matches('\u{feff}').to_string();
-    let dir = std::path::absolute(path).ok()?.parent()?.to_path_buf();
-    let mut local: Vec<String> = codegen::imported_modules(prog).iter().map(|m| text(m)).filter(|m| dir.join(format!("{}.quod", m)).is_file()).collect();
-    local.sort();
-    let mut parts = vec![VERSION.to_string(), if require_contracts { "True" } else { "False" }.to_string(), src];
-    for m in local {
-        let t = std::fs::read_to_string(dir.join(format!("{}.quod", m))).ok()?.trim_start_matches('\u{feff}').to_string();
-        parts.push(format!("{}\n{}", m, t));
+    let (folder, _, _) = cache_of(path)?;
+    match store::verdict_of(&Files::unrooted(), &chars(path), &chars(&folder), &codegen::imported_modules(prog), &chars(VERSION), require_contracts).1 {
+        quodself::option::Option__string::Some { f0 } => Some(text(&f0)),
+        _ => None,
     }
-    Some(driver::sha256_hex(parts.join("\u{0}").as_bytes()))
 }
 
 pub fn is_cached(path: &str, key: &str) -> bool {
-    std::fs::read_to_string(verdict_file(path)).map(|t| t.trim() == key).unwrap_or(false)
+    cache_of(path).is_some_and(|(_, dir, name)| store::is_verified(&Files::unrooted(), &chars(&dir), &chars(&name), &chars(key)).1)
 }
 
 pub fn remember(path: &str, key: &str) {
-    let file = verdict_file(path);
-    if let Some(dir) = file.parent() {
-        if std::fs::create_dir_all(dir).is_err() { return; }
-        // the folder keeps itself out of version control
-        let ignore = dir.join(".gitignore");
-        if !ignore.exists() { let _ = std::fs::write(&ignore, "*\n"); }
-    }
-    let _ = std::fs::write(&file, format!("{}\n", key));
+    if let Some((_, dir, name)) = cache_of(path) { store::remember(&Files::unrooted(), &chars(&dir), &chars(&name), &chars(key)); }
 }
 
 // ---------- the host ----------

@@ -114,7 +114,7 @@ impl Z3 for Native {
     }
 }
 
-fn read(path: &str) -> String { std::fs::read_to_string(path).unwrap().replace("\r\n", "\n") }
+fn read(path: &str) -> String { std::fs::read_to_string(path).unwrap().trim_start_matches('\u{feff}').replace("\r\n", "\n") }
 
 /// os.path.join, as Python joins on this system
 fn join(dir: &str, name: &str) -> String {
@@ -159,10 +159,7 @@ fn sources_of(path: &str, root_text: String) -> Sources {
 /// Pipeline.proofCacheOf: `.quod-cache/proofs` beside the program, the folder kept out of version control
 fn proof_cache(path: &str) -> Option<String> {
     let dir = std::path::absolute(path).ok()?.parent()?.join(".quod-cache");
-    if std::fs::create_dir_all(&dir).is_ok() {
-        let ignore = dir.join(".gitignore");
-        if !ignore.exists() { let _ = std::fs::write(&ignore, "*\n"); }
-    }
+    quodself::store::hidden(&quodself::files::Files::unrooted(), &chars(&dir.display().to_string()));
     Some(dir.join("proofs").display().to_string())
 }
 
