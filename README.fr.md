@@ -7,19 +7,28 @@ Pour le trouver, cherchez **quodlang** : *quod* seul est un mot courant. Site : 
 *Quod erat demonstrandum* : un langage de programmation conçu pour être **écrit par des agents IA**
 et **vérifié par la machine**. Le programme arrive avec sa démonstration.
 
-> **État : Quod 1.3.1, un langage jeune, qui avance.** Le compilateur vérifie les
-> types, prouve les contrats avec Z3, contrôle que chaque contrat détermine son résultat, et compile
-> vers Python, C# et Rust. Ses fonctions sont pures, sauf celles qui reçoivent une capacité : la console (elle écrit et lit des lignes), les fichiers, l'horloge, le hasard, le réseau ou d'autres programmes. Il a des
-> dictionnaires et des ensembles, des types récursifs et `match`. Son compilateur est écrit en Quod et vérifié ([selfhost/](selfhost/)) : le `quod` que vous téléchargez est ce compilateur, compilé en code natif. Des agents y ont écrit des programmes de 300 lignes à partir de la
-> seule référence. Ce qui a été mesuré est
-> [plus bas](#ce-quon-a-appris-jusquici). **Les retours et
-> les rapports de bogues sont ce qui l'aide le plus.** [Le télécharger](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS) : z3 est inclus,
-> ou [l'essayer dans le navigateur](https://quod-lang.github.io/quodlang/playground/).
-
 [![Quod dans une vraie session de Claude Code : l'agent écrit la preuve, vous approuvez la promesse (vidéo, 2 min 18)](site/video.png)](https://www.youtube.com/watch?v=spH4C0h6qOw)
 
 *Une vraie session, 2 min 18, en anglais : l'agent écrit le code et sa preuve, une personne scelle le contrat, et une
 demande qui le contredit plus tard s'arrête là.*
+
+> **État : Quod 1.3.2, un langage jeune, qui avance.**
+> [Le télécharger](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS ; z3 est inclus), ou
+> [l'essayer dans le navigateur](https://quod-lang.github.io/quodlang/playground/).
+> **Les retours et les rapports de bogues sont ce qui l'aide le plus.**
+
+## Ce qui marche aujourd'hui
+
+- **Les preuves.** Le compilateur vérifie les types, prouve les contrats avec Z3, et contrôle que chaque contrat détermine
+  son résultat.
+- **Trois cibles.** Le code prouvé est compilé vers Python, C# et Rust.
+- **Le langage.** Des dictionnaires et des ensembles, des types récursifs, `match`, des modules. Les fonctions sont pures,
+  sauf celles qui reçoivent une capacité : la console, les fichiers, l'horloge, le hasard, le réseau ou d'autres programmes.
+- **Son propre compilateur.** Il est écrit en Quod et vérifié ([selfhost/](selfhost/)) : le `quod` que vous téléchargez est
+  ce compilateur, compilé en code natif.
+- **Les agents.** À partir de la seule référence, ils y ont écrit des programmes de 300 lignes. Ce qui a été mesuré est
+  [plus bas](#ce-quon-a-appris-jusquici). Pour Claude Code, il y a un [plugin](plugins/quod/README.md) ; les autres agents
+  passent par le [serveur MCP](docs/mcp.fr.md).
 
 ## Thèse
 

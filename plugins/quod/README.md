@@ -15,7 +15,9 @@ or Rust beside your code.
    /plugin install quod@quodlang
    ```
 
-   Give the path of `quod` when it is asked for, or leave `quod` if it is on your PATH.
+3. When it asks where `quod` is, give the full path of the program, such as `C:\tools\quod\quod.exe` or
+   `/opt/quod/quod`. Just `quod` works too when its folder is on the PATH of every program that starts Claude Code.
+4. Start a new session, and look at `/mcp`: `quod` is connected.
 
 ## Examples
 
@@ -33,22 +35,26 @@ or Rust beside your code.
 - **`/quod:prove`**, above.
 - **Claude writes, you seal.** `quod seal FILE` records the contracts you approve in `contracts.lock`. The compiler then
   refuses a program that weakens one of them, and the plugin stops Claude from editing that file or running `quod seal`
-  itself. To protect the file in the repository too, give it an owner in `CODEOWNERS`.
+  itself. A text that shows the command at the start of a line can be stopped too. To protect the file in the repository too, give it an owner in `CODEOWNERS`.
 
 ## What it runs, and your data
 
 - It starts one program on your machine, the `quod` you installed, with the argument `mcp`; `quod` starts the z3 that comes
   with it. The plugin downloads nothing.
 - Nothing is sent anywhere by the plugin or by `quod mcp`: there is no account, no telemetry and no network access.
-- `quod` reads the programs that Claude gives it, with the modules they import. It writes the generated code in the folder that Claude names, and `.quod-cache` beside
-  a program checked by its path, to remember the proofs of its modules; you can delete it at any time.
+- `quod` reads the programs that Claude gives it, with the modules they import. It writes the generated code in
+  the folder that Claude names, and `.quod-cache` beside a program checked by its path, to remember the proofs of its modules;
+  you can delete it at any time.
 - The hooks look at the edits and commands that Claude is about to make. They answer only for `contracts.lock` and
   `quod seal`, with a fixed text, and record nothing.
 
 ## If something goes wrong
 
 - **The tools of quod are missing**: `/mcp` shows the state of the server. Most often the path is wrong: run
-  `claude plugin configure quod`, then restart Claude Code. `quod --version` in a terminal says whether it runs.
+  `claude plugin configure quod` and give the full path. `quod --version` in a terminal says whether it runs.
+- **The path is right and the tools are still missing**: after a failure, Claude Code waits up to 15 minutes before it tries
+  again, in every session; changing the path makes it try at once. An application that was open before you changed the PATH
+  does not see the change: restart it.
 - **macOS blocks the program**: `xattr -d com.apple.quarantine quod z3` in its folder.
 - **A correct function is not proved**: the prover can need a hint, such as an invariant or a lemma; Claude knows where the
   reference explains them.

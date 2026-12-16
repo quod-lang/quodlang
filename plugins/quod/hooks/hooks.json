@@ -25,28 +25,28 @@
           {
             "type": "command",
             "if": "Bash(quod seal *)",
-            "command": "if grep -qE 'quod.*([^a-zA-Z_]|\\\\\\\\[nrt])seal([^a-zA-Z_]|$)'; then echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'; fi",
+            "command": "if grep -qE '((^|[;&|({`\"'\"'\"']|[\\][nrt])[ \\]*((sudo|env|time|timeout|exec|nohup|nice|xargs|winpty|start|call|then|do|else|if|Start-Process|iex) ([^ ;|&]+ ){0,4}|[A-Za-z_][A-Za-z0-9_]*=[^ ;|&]* )?quod([.]exe)?([ \"'\"'\"'`\\]|[\\][nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"'\"'\"'`\\]|[\\][nrt])+)*seal([^a-zA-Z_]|$)|([/\\]quod|quod[.]exe)([ \"'\"'\"'`\\]|[\\][nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"'\"'\"'`\\]|[\\][nrt])+)*seal([^a-zA-Z_]|$)|quod.*[$][{A-Za-z_][A-Za-z0-9_:}]*([ \"'\"'\"'`\\]|[\\][nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"'\"'\"'`\\]|[\\][nrt])+)*seal([^a-zA-Z_]|$))'; then echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'; fi",
             "timeout": 10,
             "shell": "bash"
           },
           {
             "type": "command",
             "if": "Bash(quod.exe seal *)",
-            "command": "if grep -qE 'quod.*([^a-zA-Z_]|\\\\\\\\[nrt])seal([^a-zA-Z_]|$)'; then echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'; fi",
+            "command": "if grep -qE '((^|[;&|({`\"'\"'\"']|[\\][nrt])[ \\]*((sudo|env|time|timeout|exec|nohup|nice|xargs|winpty|start|call|then|do|else|if|Start-Process|iex) ([^ ;|&]+ ){0,4}|[A-Za-z_][A-Za-z0-9_]*=[^ ;|&]* )?quod([.]exe)?([ \"'\"'\"'`\\]|[\\][nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"'\"'\"'`\\]|[\\][nrt])+)*seal([^a-zA-Z_]|$)|([/\\]quod|quod[.]exe)([ \"'\"'\"'`\\]|[\\][nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"'\"'\"'`\\]|[\\][nrt])+)*seal([^a-zA-Z_]|$)|quod.*[$][{A-Za-z_][A-Za-z0-9_:}]*([ \"'\"'\"'`\\]|[\\][nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"'\"'\"'`\\]|[\\][nrt])+)*seal([^a-zA-Z_]|$))'; then echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'; fi",
             "timeout": 10,
             "shell": "bash"
           },
           {
             "type": "command",
             "if": "Bash(*/quod seal *)",
-            "command": "if grep -qE 'quod.*([^a-zA-Z_]|\\\\\\\\[nrt])seal([^a-zA-Z_]|$)'; then echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'; fi",
+            "command": "if grep -qE '((^|[;&|({`\"'\"'\"']|[\\][nrt])[ \\]*((sudo|env|time|timeout|exec|nohup|nice|xargs|winpty|start|call|then|do|else|if|Start-Process|iex) ([^ ;|&]+ ){0,4}|[A-Za-z_][A-Za-z0-9_]*=[^ ;|&]* )?quod([.]exe)?([ \"'\"'\"'`\\]|[\\][nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"'\"'\"'`\\]|[\\][nrt])+)*seal([^a-zA-Z_]|$)|([/\\]quod|quod[.]exe)([ \"'\"'\"'`\\]|[\\][nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"'\"'\"'`\\]|[\\][nrt])+)*seal([^a-zA-Z_]|$)|quod.*[$][{A-Za-z_][A-Za-z0-9_:}]*([ \"'\"'\"'`\\]|[\\][nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"'\"'\"'`\\]|[\\][nrt])+)*seal([^a-zA-Z_]|$))'; then echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'; fi",
             "timeout": 10,
             "shell": "bash"
           },
           {
             "type": "command",
             "if": "Bash(*/quod.exe seal *)",
-            "command": "if grep -qE 'quod.*([^a-zA-Z_]|\\\\\\\\[nrt])seal([^a-zA-Z_]|$)'; then echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'; fi",
+            "command": "if grep -qE '((^|[;&|({`\"'\"'\"']|[\\][nrt])[ \\]*((sudo|env|time|timeout|exec|nohup|nice|xargs|winpty|start|call|then|do|else|if|Start-Process|iex) ([^ ;|&]+ ){0,4}|[A-Za-z_][A-Za-z0-9_]*=[^ ;|&]* )?quod([.]exe)?([ \"'\"'\"'`\\]|[\\][nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"'\"'\"'`\\]|[\\][nrt])+)*seal([^a-zA-Z_]|$)|([/\\]quod|quod[.]exe)([ \"'\"'\"'`\\]|[\\][nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"'\"'\"'`\\]|[\\][nrt])+)*seal([^a-zA-Z_]|$)|quod.*[$][{A-Za-z_][A-Za-z0-9_:}]*([ \"'\"'\"'`\\]|[\\][nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"'\"'\"'`\\]|[\\][nrt])+)*seal([^a-zA-Z_]|$))'; then echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'; fi",
             "timeout": 10,
             "shell": "bash"
           }
@@ -58,35 +58,35 @@
           {
             "type": "command",
             "if": "PowerShell(quod seal *)",
-            "command": "if ([Console]::In.ReadToEnd() -cmatch '(?s)quod.*([^a-zA-Z_]|\\\\\\\\[nrt])seal([^a-zA-Z_]|$)') { Write-Output '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}' }",
+            "command": "if ([Console]::In.ReadToEnd() -cmatch '(?s)((^|[;&|({`\"'']|\\\\[nrt])[ \\\\]*((sudo|env|time|timeout|exec|nohup|nice|xargs|winpty|start|call|then|do|else|if|Start-Process|iex) ([^ ;|&]+ ){0,4}|[A-Za-z_][A-Za-z0-9_]*=[^ ;|&]* )?quod(\\.exe)?([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$)|([/\\\\]quod|quod\\.exe)([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$)|quod.*\\$[{A-Za-z_][A-Za-z0-9_:}]*([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$))') { Write-Output '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}' }",
             "timeout": 10,
             "shell": "powershell"
           },
           {
             "type": "command",
             "if": "PowerShell(quod.exe seal *)",
-            "command": "if ([Console]::In.ReadToEnd() -cmatch '(?s)quod.*([^a-zA-Z_]|\\\\\\\\[nrt])seal([^a-zA-Z_]|$)') { Write-Output '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}' }",
+            "command": "if ([Console]::In.ReadToEnd() -cmatch '(?s)((^|[;&|({`\"'']|\\\\[nrt])[ \\\\]*((sudo|env|time|timeout|exec|nohup|nice|xargs|winpty|start|call|then|do|else|if|Start-Process|iex) ([^ ;|&]+ ){0,4}|[A-Za-z_][A-Za-z0-9_]*=[^ ;|&]* )?quod(\\.exe)?([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$)|([/\\\\]quod|quod\\.exe)([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$)|quod.*\\$[{A-Za-z_][A-Za-z0-9_:}]*([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$))') { Write-Output '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}' }",
             "timeout": 10,
             "shell": "powershell"
           },
           {
             "type": "command",
             "if": "PowerShell(*/quod seal *)",
-            "command": "if ([Console]::In.ReadToEnd() -cmatch '(?s)quod.*([^a-zA-Z_]|\\\\\\\\[nrt])seal([^a-zA-Z_]|$)') { Write-Output '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}' }",
+            "command": "if ([Console]::In.ReadToEnd() -cmatch '(?s)((^|[;&|({`\"'']|\\\\[nrt])[ \\\\]*((sudo|env|time|timeout|exec|nohup|nice|xargs|winpty|start|call|then|do|else|if|Start-Process|iex) ([^ ;|&]+ ){0,4}|[A-Za-z_][A-Za-z0-9_]*=[^ ;|&]* )?quod(\\.exe)?([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$)|([/\\\\]quod|quod\\.exe)([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$)|quod.*\\$[{A-Za-z_][A-Za-z0-9_:}]*([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$))') { Write-Output '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}' }",
             "timeout": 10,
             "shell": "powershell"
           },
           {
             "type": "command",
             "if": "PowerShell(*/quod.exe seal *)",
-            "command": "if ([Console]::In.ReadToEnd() -cmatch '(?s)quod.*([^a-zA-Z_]|\\\\\\\\[nrt])seal([^a-zA-Z_]|$)') { Write-Output '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}' }",
+            "command": "if ([Console]::In.ReadToEnd() -cmatch '(?s)((^|[;&|({`\"'']|\\\\[nrt])[ \\\\]*((sudo|env|time|timeout|exec|nohup|nice|xargs|winpty|start|call|then|do|else|if|Start-Process|iex) ([^ ;|&]+ ){0,4}|[A-Za-z_][A-Za-z0-9_]*=[^ ;|&]* )?quod(\\.exe)?([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$)|([/\\\\]quod|quod\\.exe)([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$)|quod.*\\$[{A-Za-z_][A-Za-z0-9_:}]*([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$))') { Write-Output '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}' }",
             "timeout": 10,
             "shell": "powershell"
           },
           {
             "type": "command",
             "if": "PowerShell(*\\quod.exe seal *)",
-            "command": "if ([Console]::In.ReadToEnd() -cmatch '(?s)quod.*([^a-zA-Z_]|\\\\\\\\[nrt])seal([^a-zA-Z_]|$)') { Write-Output '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}' }",
+            "command": "if ([Console]::In.ReadToEnd() -cmatch '(?s)((^|[;&|({`\"'']|\\\\[nrt])[ \\\\]*((sudo|env|time|timeout|exec|nohup|nice|xargs|winpty|start|call|then|do|else|if|Start-Process|iex) ([^ ;|&]+ ){0,4}|[A-Za-z_][A-Za-z0-9_]*=[^ ;|&]* )?quod(\\.exe)?([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$)|([/\\\\]quod|quod\\.exe)([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$)|quod.*\\$[{A-Za-z_][A-Za-z0-9_:}]*([ \"''`\\\\]|\\\\[nrt])+(--?[a-z0-9-]+([ =][^ ;|&]+)?([ \"''`\\\\]|\\\\[nrt])+)*seal([^a-zA-Z_]|$))') { Write-Output '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}' }",
             "timeout": 10,
             "shell": "powershell"
           }

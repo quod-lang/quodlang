@@ -2,7 +2,7 @@
 
 *[English](quod-0.1.md) · Français*
 
-> Ceci est la référence de Quod tel qu'il est aujourd'hui (1.3.1, et ce qui a été ajouté depuis,
+> Ceci est la référence de Quod tel qu'il est aujourd'hui (1.3.2, et ce qui a été ajouté depuis,
 > signalé comme tel). `quod reference` affiche sa partie « langage » (en anglais), du
 > [Langage](#le-langage) aux backends, et `quod mcp` sert ce même texte aux agents. Le fichier garde
 > le nom qu'il avait à la 0.1 pour que les liens vers lui restent valides. Les principes sont dans le

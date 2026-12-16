@@ -7,18 +7,27 @@ Search for it as **quodlang**: *quod* alone is a common word. Site: [quod-lang.g
 *Quod erat demonstrandum*: a programming language designed to be **written by AI agents** and
 **checked by machines**. The program comes with its proof.
 
-> **Status: Quod 1.3.1, a young language that is moving.** The compiler checks types, proves
-> contracts with Z3, checks that every contract determines its result, and compiles to Python,
-> C# and Rust. Functions are pure, except those that receive a capability: the console (it writes and reads lines), files, the clock, random numbers, the network or other programs. It has maps and sets, recursive types and `match`. Its compiler is written in Quod and verified ([selfhost/](selfhost/)): the `quod` you download is that compiler, compiled to native code. Agents wrote programs
-> of up to 300 lines in it from the reference alone. What was measured is
-> [below](#what-we-learned-so-far). **Feedback and bug
-> reports are what helps it most.** [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS): z3 is included,
-> or [try it in the browser](https://quod-lang.github.io/quodlang/playground/).
-
 [![Quod in a real Claude Code session: the agent writes the proof, you approve the promise (video, 2 min 18)](site/video.png)](https://www.youtube.com/watch?v=spH4C0h6qOw)
 
 *A real session, 2 min 18: the agent writes the code and its proof, a person seals the contract, and a later request that
 contradicts it stops there.*
+
+> **Status: Quod 1.3.2, a young language that is moving.**
+> [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS; z3 is included), or
+> [try it in the browser](https://quod-lang.github.io/quodlang/playground/).
+> **Feedback and bug reports are what helps it most.**
+
+## What works today
+
+- **Proofs.** The compiler checks types, proves contracts with Z3, and checks that every contract determines its result.
+- **Three targets.** Proved code compiles to Python, C# and Rust.
+- **The language.** Maps and sets, recursive types, `match`, modules. Functions are pure, except those that receive a
+  capability: the console, files, the clock, random numbers, the network or other programs.
+- **Its own compiler.** It is written in Quod and verified ([selfhost/](selfhost/)): the `quod` you download is that
+  compiler, compiled to native code.
+- **Agents.** From the reference alone, they wrote programs of up to 300 lines in it. What was measured is
+  [below](#what-we-learned-so-far). For Claude Code there is a [plugin](plugins/quod/README.md); other agents use the
+  [MCP server](docs/mcp.md).
 
 ## Thesis
 
