@@ -632,7 +632,21 @@ fn budget_properties() -> string {
 }
 
 fn tool(name: string, description: string, schema: string) -> json.Json {
-  json.JObj([("name", str(name)), ("description", str(description)), ("inputSchema", json.JRaw(schema))])
+  json.JObj([("name", str(name)), ("description", str(description)), ("inputSchema", json.JRaw(schema)), ("annotations", annotations(name))])
+}
+
+// What a client can tell the person before a call. quod_check and quod_build write the proofs of the imported modules in
+// .quod-cache, beside a program given by its path, and nothing else; no tool reaches the network.
+fn annotations(name: string) -> json.Json {
+  json.JObj([("title", str(title(name))), ("readOnlyHint", json.JRaw(if name == "quod_run" || name == "quod_reference" { "true" } else { "false" })),
+             ("destructiveHint", json.JRaw("false")), ("idempotentHint", json.JRaw("true")), ("openWorldHint", json.JRaw("false"))])
+}
+
+fn title(name: string) -> string {
+  if name == "quod_check" { "Prove a Quod program" }
+  else if name == "quod_build" { "Build a Quod program" }
+  else if name == "quod_run" { "Run a Quod function" }
+  else { "Read the Quod reference" }
 }
 
 fn check_tool() -> json.Json {

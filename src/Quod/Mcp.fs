@@ -594,6 +594,20 @@ let handle (settings: Pipeline.Settings) (line: string) : string option =
                     w.WriteString("description", description)
                     w.WritePropertyName "inputSchema"
                     w.WriteRawValue schema
+                    // quod_check and quod_build write the proofs of the imported modules in .quod-cache, and nothing else
+                    let title, readOnly =
+                        match name with
+                        | "quod_check" -> "Prove a Quod program", false
+                        | "quod_build" -> "Build a Quod program", false
+                        | "quod_run" -> "Run a Quod function", true
+                        | _ -> "Read the Quod reference", true
+                    w.WriteStartObject "annotations"
+                    w.WriteString("title", title)
+                    w.WriteBoolean("readOnlyHint", readOnly)
+                    w.WriteBoolean("destructiveHint", false)
+                    w.WriteBoolean("idempotentHint", true)
+                    w.WriteBoolean("openWorldHint", false)
+                    w.WriteEndObject()
                     w.WriteEndObject()
                 w.WriteEndArray())
         | "tools/call", _ ->
