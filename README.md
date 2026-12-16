@@ -7,7 +7,7 @@ Search for it as **quodlang**: *quod* alone is a common word. Site: [quod-lang.g
 *Quod erat demonstrandum*: a programming language designed to be **written by AI agents** and
 **checked by machines**. The program comes with its proof.
 
-> **Status: Quod 1.3.0, a young language that is moving.** The compiler checks types, proves
+> **Status: Quod 1.3.1, a young language that is moving.** The compiler checks types, proves
 > contracts with Z3, checks that every contract determines its result, and compiles to Python,
 > C# and Rust. Functions are pure, except those that receive a capability: the console (it writes and reads lines), files, the clock, random numbers, the network or other programs. It has maps and sets, recursive types and `match`. Its compiler is written in Quod and verified ([selfhost/](selfhost/)): the `quod` you download is that compiler, compiled to native code. Agents wrote programs
 > of up to 300 lines in it from the reference alone. What was measured is

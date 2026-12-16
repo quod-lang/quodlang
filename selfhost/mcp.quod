@@ -354,6 +354,21 @@ fn built_line(r: report.Report, line: string, target: string, unproved: seq<stri
                      ("runtime_checked", json.JArr(strs(unproved, 0))), ("diagnostics", report.shown_json(r.diags))]), false)
 }
 
+// The answer of quod_build when it wrote the code: the files, and not their text, which nobody has to copy.
+fn written(s: Server, r: report.Report, seal: option.Option<string>, target: string, unproved: seq<string>, paths: seq<string>,
+           modules: seq<(string, string)>) -> Outcome {
+  written_line(r, stamped(s, report.noted("built (" + report.summary(r) + ")"
+                   + (if len(unproved) == 0 { "" } else { "; not fully proved, contracts checked at run time in: " + strings.join(unproved, ", ") }), seal)),
+               target, unproved, paths, modules)
+}
+
+fn written_line(r: report.Report, line: string, target: string, unproved: seq<string>, paths: seq<string>, modules: seq<(string, string)>) -> Outcome {
+  Outcome(line + "\nwritten: " + strings.join(paths, ", "),
+          json.JObj([("built", json.JBool(true)), ("summary", str(line)), ("language", str(target)), ("written", json.JArr(strs(paths, 0))),
+                     ("modules", json.JObj(report.pairs_json(modules, 0))), ("runtime_checked", json.JArr(strs(unproved, 0))),
+                     ("diagnostics", report.shown_json(r.diags))]), false)
+}
+
 fn module_codes(ms: seq<(string, string)>, k: nat) -> string
   decreases len(ms) - k
 {
@@ -636,7 +651,7 @@ fn tool(name: string, description: string, schema: string) -> json.Json {
 }
 
 // What a client can tell the person before a call. quod_check and quod_build write the proofs of the imported modules in
-// .quod-cache, beside a program given by its path, and nothing else; no tool reaches the network.
+// .quod-cache, beside a program given by its path, and quod_build the code in output_dir; no tool reaches the network.
 fn annotations(name: string) -> json.Json {
   json.JObj([("title", str(title(name))), ("readOnlyHint", json.JRaw(if name == "quod_run" || name == "quod_reference" { "true" } else { "false" })),
              ("destructiveHint", json.JRaw("false")), ("idempotentHint", json.JRaw("true")), ("openWorldHint", json.JRaw("false"))])
@@ -666,13 +681,16 @@ fn check_tool() -> json.Json {
 
 fn build_tool() -> json.Json {
   tool("quod_build",
-    "Check a Quod program, then generate its Python module or C# class (returned as text, no file is written). "
+    "Check a Quod program, then generate its Python module, C# class or Rust module. Give output_dir to have the files "
+    + "written there; without it, the code is returned as text. "
     + "Only a verified program is built, unless runtime_checks is true: the contracts that are not proved are "
     + "then checked at run time (an underspecified contract still blocks the build).",
     "{\"type\": \"object\", \"properties\": {"
     + program_properties()
     + ","
     + budget_properties()
+    + ",\"output_dir\": {\"type\": \"string\", \"description\": \"The folder where the code is written, with the "
+    + "modules that it imports. A file that quod did not generate is never replaced\"}"
     + ",\"target\": {\"type\": \"string\", \"enum\": [\"python\", \"csharp\", \"rust\"]}, \"runtime_checks\": "
     + "{\"type\": \"boolean\"}, \"namespace\": {\"type\": \"string\", \"description\": \"C#: the namespace of "
     + "the class\"}, \"check_requires\": {\"type\": \"string\", \"enum\": [\"all\"], \"description\": \"Also "

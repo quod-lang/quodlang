@@ -1,7 +1,7 @@
 {
   "name": "quod",
   "description": "Functions proved correct, from inside Claude Code: the agent writes and proves them in Quod, then builds Python, C# or Rust; the contracts you seal stay yours.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "author": { "name": "Quod", "url": "https://github.com/quod-lang/quodlang" },
   "homepage": "https://quod-lang.github.io/quodlang/",
   "repository": "https://github.com/quod-lang/quodlang",

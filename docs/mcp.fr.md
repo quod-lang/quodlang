@@ -13,7 +13,7 @@ installer.
 | Outil | Ce qu'il fait |
 |---|---|
 | `quod_check` | Types, preuves (z3) et complétude d'un programme donné par `source` (son texte) ou `path`. Renvoie les diagnostics, avec contre-exemples, et une ligne de résumé qui commence par `verified` ou `rejected`. Options : `timeout`, `budget`. |
-| `quod_build` | Vérifie, puis renvoie le module Python généré, sous forme de texte (aucun fichier écrit). Seul un programme vérifié est compilé, sauf si `runtime_checks` vaut vrai. |
+| `quod_build` | Vérifie, puis écrit le Python, le C# ou le Rust généré dans `output_dir`, ou le renvoie sous forme de texte s'il n'y en a pas. Un fichier que quod n'a pas généré n'est jamais remplacé. Seul un programme vérifié est compilé, sauf si `runtime_checks` vaut vrai. |
 | `quod_run` | Exécute une fonction sur des arguments donnés (nombres, booléens, tableaux JSON), en vérifiant au passage chaque assertion, invariant, borne et contrat. Renvoie le résultat, ou l'obligation qui échoue, avec son texte (et la valeur renvoyée, pour une postcondition). |
 | `quod_reference` | La référence du langage, ou l'une de ses sections (`section` : `Hints and lemmas`, `Contract style`...). Aussi une ressource : `quod://reference`. |
 
@@ -107,7 +107,7 @@ When asked to write a function in Quod, or a function that must be proved correc
 3. Call `quod_check` until the summary starts with `verified`. A counterexample gives inputs
    that break the code or the contract: fix one or the other. When the solver gives up without a
    counterexample, add an `assert`, an invariant or a `lemma` (see the reference).
-4. Call `quod_build` and save the Python module next to the code that uses it.
+4. Call `quod_build` with, as `output_dir`, the folder of the code that uses the module.
 5. Tell me which functions the contracts rely on (the summary lists them under "to review with
    the contracts"), and every `loose`: the proofs show that the code agrees with them, not that
    they say what was meant.

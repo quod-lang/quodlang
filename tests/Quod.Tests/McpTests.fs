@@ -83,6 +83,21 @@ let ``quod_build returns the Python module, and builds nothing from an underspec
     Assert.False(refused.GetProperty("built").GetBoolean())
 
 [<Fact>]
+let ``quod_build writes the code in output_dir, and never replaces a file that it did not generate`` () =
+    let dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "quod-out-" + System.Guid.NewGuid().ToString "N")
+    let args = withArgs clamp ("\"output_dir\": " + JsonSerializer.Serialize dir)
+    let r, _ = call "quod_build" args
+    let path = r.GetProperty("written").[0].GetString()
+    Assert.Contains("def clamp(", System.IO.File.ReadAllText path)
+    Assert.False(fst (r.TryGetProperty "code"))
+    Assert.True((fst (call "quod_build" args)).GetProperty("built").GetBoolean()) // its own file is replaced
+    System.IO.File.WriteAllText(path, "mine")
+    let refused = request 9 "tools/call" ("{\"name\": \"quod_build\", \"arguments\": " + args + "}")
+    Assert.True(refused.GetProperty("result").GetProperty("isError").GetBoolean())
+    Assert.Equal("mine", System.IO.File.ReadAllText path)
+    System.IO.Directory.Delete(dir, true)
+
+[<Fact>]
 let ``quod_run gives the result, the obligation that fails, or the requires that does not hold`` () =
     let r, text = call "quod_run" (withArgs clamp "\"function\": \"clamp\", \"args\": [15, 0, 10]")
     Assert.Equal("ok", r.GetProperty("status").GetString())

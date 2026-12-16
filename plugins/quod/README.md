@@ -40,7 +40,7 @@ or Rust beside your code.
 - It starts one program on your machine, the `quod` you installed, with the argument `mcp`; `quod` starts the z3 that comes
   with it. The plugin downloads nothing.
 - Nothing is sent anywhere by the plugin or by `quod mcp`: there is no account, no telemetry and no network access.
-- `quod` reads the programs that Claude gives it, with the modules they import. It writes one folder, `.quod-cache`, beside
+- `quod` reads the programs that Claude gives it, with the modules they import. It writes the generated code in the folder that Claude names, and `.quod-cache` beside
   a program checked by its path, to remember the proofs of its modules; you can delete it at any time.
 - The hooks look at the edits and commands that Claude is about to make. They answer only for `contracts.lock` and
   `quod seal`, with a fixed text, and record nothing.

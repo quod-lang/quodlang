@@ -18,17 +18,22 @@ Quod, propose it in one sentence and let the user choose.
 
 1. Read the language once with the tool `quod_reference`. Do not write Quod from memory.
 2. Write the contract first. It says **what** the result is (bounds, order, membership, what is kept), not how to
-   compute it. A freedom that is meant is declared with `loose`. Show the contract to the user in plain words when
+   compute it. The user reads the contract, not the code: prefer clauses that a person can judge, such as
+   `result == -1 <==> before(a, b)` with a short `before`, to `result == f(a, b)` where `f` is the algorithm.
+   A freedom that is meant is declared with `loose`. Show the contract to the user in plain words when
    their request left something open.
 3. Write the body, then call `quod_check` until the summary starts with `verified`.
    - A counterexample gives inputs that break the code or the contract: correct the one that is wrong.
    - No counterexample and no proof: add an `assert`, a loop invariant or a `lemma` ("Hints and lemmas" in the
      reference). While you work on one function, give its name in `function`.
    - Never weaken a contract to make a check pass.
+   - A summary that says `restating the body` is not the end: the contract repeats the code and the user learns nothing
+     from it. Say what the result is, and prove that the code gives it.
 4. Save the program as a `.quod` file in the project, and check that file by its `path`.
-5. Call `quod_build` with the `target` of the project (`python`, `csharp` or `rust`) and save the result next to the
-   code that calls it. The generated file is not edited by hand: change the `.quod` file and build again.
-6. Tell the user, in a few lines: what is promised, what the contracts rely on (the summary says "to review with the
+5. Call `quod_build` with the `target` of the project (`python`, `csharp` or `rust`) and, as `output_dir`, the
+   folder of the code that calls it: the tool writes the files. Never copy the generated code yourself, nor edit it:
+   change the `.quod` file and build again.
+6. Show the user the contract, as it is written, then in a few lines: what is promised, what the contracts rely on (the summary says "to review with the
    contracts"), and each `loose`. A proof shows that the code agrees with its contract; whether the contract says what
    was wanted is for the user to judge.
 

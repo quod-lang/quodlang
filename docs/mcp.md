@@ -12,7 +12,7 @@ with z3 next to it: nothing else to install.
 | Tool | What it does |
 |---|---|
 | `quod_check` | Types, proofs (z3) and completeness of a program given as `source` (its text) or `path`. Returns the diagnostics, with counterexamples, and a summary line that starts with `verified` or `rejected` and ends with the version of quod that answered. Options: `timeout`, `budget`. |
-| `quod_build` | Checks, then returns the generated Python module as text (no file written). Only a verified program is built, unless `runtime_checks` is true. |
+| `quod_build` | Checks, then writes the generated Python, C# or Rust in `output_dir`, or returns it as text when there is none. A file that quod did not generate is never replaced. Only a verified program is built, unless `runtime_checks` is true. |
 | `quod_run` | Runs one function on given arguments (JSON numbers, booleans, arrays), checking every assertion, invariant, bound and contract on the way. Returns the result, or the obligation that fails, with its text (and the value returned, for a postcondition). |
 | `quod_reference` | The language reference, or one `section` of it (`Hints and lemmas`, `Contract style`...). Also a resource: `quod://reference`. |
 
@@ -112,7 +112,7 @@ When asked to write a function in Quod, or a function that must be proved correc
 3. Call `quod_check` until the summary starts with `verified`. A counterexample gives inputs
    that break the code or the contract: fix one or the other. When the solver gives up without a
    counterexample, add an `assert`, an invariant or a `lemma` (see the reference).
-4. Call `quod_build` and save the Python module next to the code that uses it.
+4. Call `quod_build` with, as `output_dir`, the folder of the code that uses the module.
 5. Tell me which functions the contracts rely on (the summary lists them under "to review with
    the contracts"), and every `loose`: the proofs show that the code agrees with them, not that
    they say what was meant.
