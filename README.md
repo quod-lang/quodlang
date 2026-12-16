@@ -7,9 +7,9 @@ Search for it as **quodlang**: *quod* alone is a common word. Site: [quod-lang.g
 *Quod erat demonstrandum*: a programming language designed to be **written by AI agents** and
 **checked by machines**. The program comes with its proof.
 
-> **Status: Quod 1.2.0, a young language that is moving.** The compiler checks types, proves
+> **Status: Quod 1.3.0, a young language that is moving.** The compiler checks types, proves
 > contracts with Z3, checks that every contract determines its result, and compiles to Python,
-> C# and Rust. Functions are pure, except those that receive a capability: the console (it writes and reads lines), files, the clock, random numbers or the network. It has maps and sets, recursive types and `match`. Its compiler is written in Quod and verified ([selfhost/](selfhost/)): the `quod` you download is that compiler, compiled to native code. Agents wrote programs
+> C# and Rust. Functions are pure, except those that receive a capability: the console (it writes and reads lines), files, the clock, random numbers, the network or other programs. It has maps and sets, recursive types and `match`. Its compiler is written in Quod and verified ([selfhost/](selfhost/)): the `quod` you download is that compiler, compiled to native code. Agents wrote programs
 > of up to 300 lines in it from the reference alone. What was measured is
 > [below](#what-we-learned-so-far). **Feedback and bug
 > reports are what helps it most.** [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS): z3 is included,
@@ -43,16 +43,16 @@ and the contract**, and a person must be able to trust the result without readin
   person accepts it (`quod seal --accept`). One CODEOWNERS line on `contracts.lock` (or your
   forge's equivalent) reserves it to the people who approve promises.
 - **What the code may touch is in its signature.** A function reaches the console, files, the
-  clock, random numbers, the network or (with the next release) other programs only through a
+  clock, random numbers, the network or other programs only through a
   capability it receives, and the hosts and programs are allowed on the command line by whoever
-  runs it (`--allow-host`; `--allow-program` with the next release).
+  runs it (`--allow-host`, `--allow-program`).
 - **Built for agents.** `quod mcp` serves the compiler to agents (one line of configuration for
   Claude Code), diagnostics come as JSON, and the reference is written to be learned from: agents
   that had never seen Quod wrote verified programs of up to 300 lines from it alone.
 - **One source, three targets.** The same proved functions compile to Python, C# (with an
   MSBuild package for .NET projects) and Rust.
-- **The compiler is written in Quod, and verified by Quod.** About 27,000 lines in 21 modules,
-  from the lexer to the verifier and the three generators: every function keeps its contract,
+- **The compiler is written in Quod, and verified by Quod.** About 34,500 lines in 35 modules,
+  from the command line to the verifier and the three generators: every function keeps its contract,
   proved like any Quod program. The `quod` you download is that compiler, compiled to native code,
   and the playground runs it in the browser. It rebuilds itself to the same code, and gives the
   same results as the first compiler, in F#; the translation to Python, C# and Rust is validated
@@ -144,7 +144,7 @@ needs `ureq = "2"` (HTTPS through rustls) in its `Cargo.toml`, and `quod build` 
 
 ## Capabilities
 
-A Quod function is pure unless it receives a capability. Since 0.6 the console is one: `console.say` writes a line and `console.read_line` reads one, and the contract says what is written and what is left to read. Since 0.7 so are files: `files.read_file`, `files.write_file` and `files.delete_file`, in a directory chosen by whoever runs the program, with a contract that says what becomes of the files (`quod run` runs a program on the standard input and on a directory; the generated Python and C# take streams and a root). Since 0.8 so are the clock and random numbers: `clock.ticks` reads a monotonic clock (a contract can rely on it never going back, so a duration is never negative), `clock.unix` the date, and `rand.below` draws a number in a range, with nothing else known of it: a function that returns a draw declares its freedom with `loose`. Since 0.10 so is the network: `net.get` and `net.post` send an HTTP request through a `Net` that whoever runs the program made with the hosts it may contact (`quod run --allow-host api.example.com`; none by default; `--header api.example.com "Authorization: Bearer ${TOKEN}"` adds a secret that the program never sees, read from the environment), and a contract says exactly which requests a function sends (`net.sent(result) == net.sent(n) + [("GET", url, "")]`). With the next release, other programs too: `process.run` and sessions (`start`, `write`, `read_line`, `stop`) run only the programs whoever runs it allowed (`--allow-program NAME=PATH`). See the [roadmap](#roadmap) and the [design note](docs/design/capacites.fr.md) (in French).
+A Quod function is pure unless it receives a capability. Since 0.6 the console is one: `console.say` writes a line and `console.read_line` reads one, and the contract says what is written and what is left to read. Since 0.7 so are files: `files.read_file`, `files.write_file` and `files.delete_file`, in a directory chosen by whoever runs the program, with a contract that says what becomes of the files (`quod run` runs a program on the standard input and on a directory; the generated Python and C# take streams and a root). Since 0.8 so are the clock and random numbers: `clock.ticks` reads a monotonic clock (a contract can rely on it never going back, so a duration is never negative), `clock.unix` the date, and `rand.below` draws a number in a range, with nothing else known of it: a function that returns a draw declares its freedom with `loose`. Since 0.10 so is the network: `net.get` and `net.post` send an HTTP request through a `Net` that whoever runs the program made with the hosts it may contact (`quod run --allow-host api.example.com`; none by default; `--header api.example.com "Authorization: Bearer ${TOKEN}"` adds a secret that the program never sees, read from the environment), and a contract says exactly which requests a function sends (`net.sent(result) == net.sent(n) + [("GET", url, "")]`). Since 1.3, other programs too: `process.run` and sessions (`start`, `write`, `read_line`, `stop`) run only the programs whoever runs it allowed (`--allow-program NAME=PATH`). See the [roadmap](#roadmap) and the [design note](docs/design/capacites.fr.md) (in French).
 
 ## Good to know
 
@@ -267,8 +267,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
    **Quod 1.0.1** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.0.1)): the C# generator in Quod, the same C# as the compiler's, byte for byte; a crash of the verifier fixed.
    **Quod 1.1** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.1.0)): a Rust backend, towards native code and WASM: modules, the capabilities (the network through rustls), `--int big` and `--runtime-checks`.
    **Quod 1.2** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.2.0)): the `quod` you download is the compiler written in Quod, compiled to native code through its own Rust generator (written in Quod too); the [playground](https://quod-lang.github.io/quodlang/playground/) runs the same compiler and Z3 in the browser, as WebAssembly.
-   **After 1.2.0**: the compiler is built by itself (1.2.0 was still built by the F# compiler). The release workflow takes the native `quod` of the latest release, which writes the compiler in Quod as Rust; the result writes it again, and the Rust must not change. The F# compiler is still tested, and writes the first Rust only when the latest release cannot read the sources.
-11. **Next**: the capability `process` (start a program allowed by whoever runs it, write to it, read what it prints), with the arguments of the command line and the exit code, is done and will come with the next release. With it, the driver around the compiler (written by hand in Rust today) is being written in Quod and proved, so that no part of the compiler stays outside Quod.
+   **Quod 1.3** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.3.0)): the whole `quod` is written in Quod, from the command line to the exit code; about 200 lines of Rust give it its capabilities. The compiler is built by itself: the `quod` of the latest release writes it as Rust, the result writes it again, and the Rust must not change. The capability `process` (run a program allowed by whoever runs yours, or hold a dialogue with it), the arguments of the command line and the exit code; a time budget that z3 cannot exceed.
+11. **Next**: interfaces that carry contracts, with composition rather than inheritance.
 
 Development happens in the open. If you write Dafny, or let agents write code you need to trust,
 issues and discussions are very welcome.

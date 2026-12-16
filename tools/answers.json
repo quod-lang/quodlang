@@ -185,23 +185,23 @@
  ],
  "examples/console/dice.quod": [
   0,
-  "verified: 200 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; loose: rand.below (r = rand.Rand(state=0), n = 6: (rand.Rand(state=0), 0) or (rand.Rand(state=0), 1)), clock.ticks (c = clock.Clock(last=-3): (clock.Clock(last=0), 0) or (clock.Clock(last=1), 1)), clock.unix (c = clock.Clock(last=0): (clock.Clock(last=0), 0) or (clock.Clock(last=0), 1)), main; to review with the contracts: console.written (main)\n"
+  "verified: 202 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; loose: console.ready, rand.below (r = rand.Rand(state=0), n = 6: (rand.Rand(state=0), 0) or (rand.Rand(state=0), 1)), clock.ticks (c = clock.Clock(last=-3): (clock.Clock(last=0), 0) or (clock.Clock(last=1), 1)), clock.unix (c = clock.Clock(last=0): (clock.Clock(last=0), 0) or (clock.Clock(last=0), 1)), main; to review with the contracts: console.written (main)\n"
  ],
  "examples/console/echo.quod": [
   0,
-  "verified: 15 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; to review with the contracts: console.written (main), console.pending (main)\n"
+  "verified: 17 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; loose: console.ready; to review with the contracts: console.written (main), console.pending (main)\n"
  ],
  "examples/console/hello.quod": [
   0,
-  "verified: 13 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; to review with the contracts: console.written (main), console.pending (main)\n"
+  "verified: 15 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; loose: console.ready; to review with the contracts: console.written (main), console.pending (main)\n"
  ],
  "examples/files/backup.quod": [
   0,
-  "verified: 44 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; loose: files.try_read, files.try_write, files.try_delete (f = files.Files(files={}), path = \"0b\ud83d\ude00\u03b1\": (files.Files(files={}), false) or (files.Files(files={}), true)); to review with the contracts: console.written (main), console.pending (main), files.contents (main)\n"
+  "verified: 46 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; loose: console.ready, files.try_read, files.try_write, files.try_delete (f = files.Files(files={}), path = \"0b\ud83d\ude00\u03b1\": (files.Files(files={}), false) or (files.Files(files={}), true)); to review with the contracts: console.written (main), console.pending (main), files.contents (main)\n"
  ],
  "examples/net/fetch.quod": [
-  1,
-  ""
+  0,
+  "verified: 207 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; loose: console.ready, net.get, net.post, main; to review with the contracts: net.sent (main)\n"
  ],
  "examples/prefix_sums.quod": [
   0,
