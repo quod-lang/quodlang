@@ -18,14 +18,16 @@ struct Session {
   // the context of z3 is no longer that of the frames: to be told again
   dirty: bool,
   timed_out: bool,
+  // the reading of the clock at which the budget of the check is used up (None: no budget)
+  until: option.Option<int>,
 }
 
 fn limits(ms: nat) -> string {
   "(set-option :rlimit " + strings.int_to_string(ms * 4000) + ")\n(set-option :timeout " + strings.int_to_string(if ms * 16 < 2147483647 { ms * 16 } else { 2147483647 }) + ")\n"
 }
 
-fn new(timeout: nat) -> Session {
-  send(Session(0, timeout, [[]], [], false, false),
+fn new(timeout: nat, until: option.Option<int>) -> Session {
+  send(Session(0, timeout, [[]], [], false, false, until),
        "(set-option :print-success false)\n(set-option :produce-models true)\n(set-option :smt.mbqi false)\n" + limits(timeout) + "(set-logic ALL)\n")
 }
 
@@ -97,15 +99,31 @@ fn patience(s: Session) -> nat {
   32 * s.timeout + 5000
 }
 
-// Sends what is pending and reads the answer, its lines joined; None when z3 stopped, was not found or hung.
-fn answer(p: process.Process, s: Session) -> (process.Process, Session, option.Option<string>)
+// How long to wait for the answer to a check that starts at `now`: no longer than what is left of the budget, but 1 s
+// at least, for the quick checks that come last. Operations do not bound the time: with products of unknowns, z3
+// spends 160 s on those of a limit of 10 s.
+fn wait(s: Session, now: int) -> nat {
+  match s.until {
+    None => patience(s),
+    Some(t) => if t - now >= patience(s) { patience(s) } else if t - now < 1000 { if patience(s) < 1000 { patience(s) } else { 1000 } } else { t - now },
+  }
+}
+
+// How long the values of a model may take: they are normally there at once.
+fn values_wait() -> nat {
+  5000
+}
+
+// Sends what is pending and reads the answer, its lines joined; None when z3 stopped, was not found or did not answer
+// within `ms`.
+fn answer(p: process.Process, s: Session, ms: nat) -> (process.Process, Session, option.Option<string>)
   ensures process.ran(result.0) == process.ran(p)
   loose (a, b) => true
 {
   let t = strings.join(s.pending, "") + "(echo \"" + mark() + "\")\n";
   if s.id > 0 {
     let w = process.write(p, s.id, t);
-    let r = read(w, s.id, patience(s));
+    let r = read(w, s.id, ms);
     return (r.0, s with { pending: [] }, r.1);
   }
   let o = process.start(p, "z3", ["-in", "-smt2"]);
@@ -113,7 +131,7 @@ fn answer(p: process.Process, s: Session) -> (process.Process, Session, option.O
     return (o.0, s with { pending: [], dirty: true }, option.None);
   }
   let w = process.write(o.0, o.1, t);
-  let r = read(w, o.1, patience(s));
+  let r = read(w, o.1, ms);
   return (r.0, s with { id: o.1, pending: [] }, r.1);
 }
 
@@ -171,12 +189,13 @@ fn asked(p: process.Process, c: clock.Clock, s: Session, again: bool) -> (proces
   decreases if again { 1 } else { 0 }
 {
   let t0 = clock.ticks(c);
-  let r = answer(p, s);
+  let ms = wait(s, t0.1);
+  let r = answer(p, s, ms);
   match r.2 {
     None => {
       let t1 = clock.ticks(t0.0);
       let q = replaced(r.0, r.1);
-      if t1.1 - t0.1 >= patience(s) {
+      if t1.1 - t0.1 >= ms {
         return (q.0, t1.0, q.1 with { timed_out: true }, "unknown timeout");
       }
       return (q.0, t1.0, q.1 with { timed_out: false }, "unknown z3 stopped");
@@ -186,7 +205,7 @@ fn asked(p: process.Process, c: clock.Clock, s: Session, again: bool) -> (proces
         return (r.0, t0.0, r.1 with { timed_out: false }, a);
       }
       if a == "unknown" {
-        let w = answer(r.0, r.1 with { pending: ["(get-info :reason-unknown)\n"] });
+        let w = answer(r.0, r.1 with { pending: ["(get-info :reason-unknown)\n"] }, values_wait());
         let why = reason(w.2);
         if why == "timeout" {
           return interrupted(w.0, t0.0, w.1);
@@ -253,7 +272,7 @@ fn get_value(p: process.Process, s: Session, terms: seq<string>) -> (process.Pro
   if s.timed_out {
     return (p, s, "");
   }
-  let r = answer(p, s with { pending: s.pending + ["(get-value (" + strings.join(terms, " ") + "))\n"] });
+  let r = answer(p, s with { pending: s.pending + ["(get-value (" + strings.join(terms, " ") + "))\n"] }, values_wait());
   match r.2 {
     None => {
       let q = replaced(r.0, r.1);

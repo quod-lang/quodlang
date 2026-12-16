@@ -38,7 +38,8 @@ fn start(c: clock.Clock, data: map<string, typed.Data>, fns: map<string, typed.T
   loose (a, b) => true
 {
   let t = clock.ticks(c);
-  return (t.0, Run(solver.new(timeout), solver.new(timeout), data, fns, timeout, 0, 0, 0, [], option.None, budget, t.1, 0, 0));
+  let until: option.Option<int> = if budget == 0 { option.None } else { option.Some(t.1 + budget) };
+  return (t.0, Run(solver.new(timeout, until), solver.new(timeout, until), data, fns, timeout, 0, 0, 0, [], option.None, budget, t.1, 0, 0));
 }
 
 // The answer to an obligation: the solver's word, the values of the inputs, and, when they are already known, those
@@ -316,6 +317,24 @@ fn replay(r: Run, q: smt.Query, a: Answer) -> string {
   }
 }
 
+// The answer to an obligation. One that the end of the budget cut short (`cut`, or the budget is used up now) says
+// nothing of the proof when it is not conclusive.
+fn attempted(p: process.Process, c: clock.Clock, r: Run, q: smt.Query, a: Answer, cut: bool) -> (process.Process, clock.Clock, Run)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li == r.li && result.2.qi == r.qi
+  ensures result.2.proved >= r.proved && result.2.proved <= r.proved + 1
+  loose (x, y) => true
+{
+  if solver.undecided(a.word) {
+    let o = over_budget(c, r);
+    if cut || o.1 {
+      return (p, o.0, skipped(r));
+    }
+    return concluded(p, o.0, r, q, a);
+  }
+  return concluded(p, c, r, q, a);
+}
+
 // An obligation: asked, counted when it is proved, told when it is not.
 fn obligation(p: process.Process, c: clock.Clock, r: Run, q: smt.Query) -> (process.Process, clock.Clock, Run)
   ensures process.ran(result.0) == process.ran(p)
@@ -329,13 +348,10 @@ fn obligation(p: process.Process, c: clock.Clock, r: Run, q: smt.Query) -> (proc
   }
   let i = isolated(p, o.0, r, q, true);
   match i.3 {
-    Some(x) => { return concluded(i.0, i.1, i.2, q, x); }
+    Some(x) => { return attempted(i.0, i.1, i.2, q, x, false); }
     None => {
       let g = goal(i.0, i.1, i.2, q);
-      if g.4 && solver.undecided(g.3.word) {
-        return (g.0, g.1, skipped(g.2));
-      }
-      return concluded(g.0, g.1, g.2, q, g.3);
+      return attempted(g.0, g.1, g.2, q, g.3, g.4);
     }
   }
 }

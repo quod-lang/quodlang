@@ -203,6 +203,9 @@ type Session(z3Path: string, timeoutMs: int, log: TextWriter option, cancel: Thr
     /// The time limit of the checks, as last set (milliseconds).
     let mutable currentTimeout = timeoutMs
     let mutable currentFactor = wallFactor
+    /// Milliseconds left in the budget of the whole check (None: no budget). Operations do not bound the time: with
+    /// products of unknowns, z3 spends 160 s on those of a limit of 10 s.
+    let mutable remaining: unit -> int option = fun () -> None
 
     /// z3 does not always keep its own time limit: with quantifiers, a check sometimes runs on
     /// for many minutes (a mutant of rle_encode ran over 15). Past twice the limit plus 5 s, the
@@ -232,7 +235,9 @@ type Session(z3Path: string, timeoutMs: int, log: TextWriter option, cancel: Thr
             None
         else
         let t = output.ReadLineAsync()
-        if t.Wait(waitMsWith currentTimeout currentFactor) then
+        let limit = waitMsWith currentTimeout currentFactor
+        // at least 1 s: the quick checks that come last
+        if t.Wait(match remaining () with Some r when r < limit -> max (min 1000 limit) r | _ -> limit) then
             if isNull t.Result && not cancelled then
                 log |> Option.iter (fun w -> w.WriteLine "; z3 stopped")
                 stopped <- true
@@ -321,6 +326,8 @@ type Session(z3Path: string, timeoutMs: int, log: TextWriter option, cancel: Thr
         currentFactor <- (if defaultArg tight false then 1L else wallFactor)
         for c in limitCommandsWith ms currentFactor do s.Send c
 
+    member _.Remaining with get () = remaining and set (f: unit -> int option) = remaining <- f
+
     /// The time limit given at start, to restore after a temporary change.
     member _.DefaultTimeout = timeoutMs
 
@@ -329,6 +336,7 @@ type Session(z3Path: string, timeoutMs: int, log: TextWriter option, cancel: Thr
     member _.Fork() : Session =
         log |> Option.iter (fun w -> w.WriteLine "; a second z3 starts here: its commands are not in this log")
         let s = new Session(z3Path, timeoutMs, None, cancel)
+        s.Remaining <- remaining
         s.Init()
         s
 

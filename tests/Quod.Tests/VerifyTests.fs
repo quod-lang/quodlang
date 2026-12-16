@@ -313,6 +313,17 @@ let ``past the time budget, obligations are reported as not attempted, not as ti
     Assert.Equal(Some "budget", d.Reason)
 
 [<Fact>]
+let ``a question to the solver takes no longer than what is left of the budget, even when that is more than its own limit`` () =
+    // 1 s of operations on a product of unknowns lasts up to 16 s
+    let src = "fn fermat(a: int, b: int, c: int) -> int requires a > 0 && b > 0 && c > 0 ensures result != 0 { a * a * a + b * b * b - c * c * c }\n"
+    let typed, _ = Quod.Typecheck.check "test.quod" (Quod.Parser.parseProgram "test.quod" src)
+    use z3 = new Quod.Smt.Session(z3Path, 1000, None)
+    let clock = Diagnostics.Stopwatch.StartNew()
+    let r = Quod.Vcgen.verify "test.quod" typed z3 4
+    Assert.True(clock.Elapsed.TotalSeconds < 9.0, string clock.Elapsed)
+    Assert.True(r.NotAttempted > 0)
+
+[<Fact>]
 let ``sequences as long as a constant of the program are run: requires len(xs) == 9`` () =
     // first-user test of 0.1.0: with lengths 0 to 6 only, the function was never run
     let d =

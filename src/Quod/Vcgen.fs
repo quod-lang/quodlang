@@ -1012,6 +1012,7 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
     /// The branches of the current function that no run took ("line 4 (condition true)").
     let mutable untaken: string list = []
     let constants = programConstants prog
+    do z3.Remaining <- fun () -> if budgetMs <= 0 then None else Some(budgetMs - int clock.ElapsedMilliseconds)
 
     member _.Diagnostics = List.ofSeq diags
     member _.NotAttempted = skipped
@@ -1584,7 +1585,7 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
         afterSolver ()
         match answer with
         | Unsat -> proved <- proved + 1
-        | Unknown _ when cutByBudget ->
+        | Unknown _ when cutByBudget || v.OverBudget ->
             skippedHere <- skippedHere + 1
             skipped <- skipped + 1
         | Sat when isolatedCex.IsSome -> v.ReportModel(o, fst isolatedCex.Value, snd isolatedCex.Value)
