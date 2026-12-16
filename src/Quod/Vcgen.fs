@@ -382,7 +382,8 @@ and private dataFacts (seen: Set<string>) (fresh: unit -> string) (d: DataDecl) 
 
 /// The facts of each data type, under its name: the predicates of the large types, the macros of the small ones, each
 /// after those of the types it holds (two that hold each other are written out in each other's), then what the
-/// predicates mean. A predicate is true of every value of its type, so that a type that holds itself needs no end.
+/// predicates mean: of a value that has one, the facts of each field that is read (opened all at once, a type that holds
+/// itself has no end, and the solver spent its time there); of a value that is built, those of all its fields.
 let private invariantDefs (ds: DataDecl list) : string list =
     let made = HashSet<string>()
     let out = ResizeArray<string>()
@@ -400,8 +401,22 @@ let private invariantDefs (ds: DataDecl list) : string list =
                 out.Add("(define-fun " + invariantName d + " ((x " + sortOf (TyData d) + ")) Bool " + facts d + ")")
     List.iter make ds
     for d in large do
-        let call = "(" + invariantName d + " x)"
-        out.Add("(assert (forall ((x " + sortOf (TyData d) + ")) (! (= " + call + " " + facts d + ") :pattern (" + call + "))))")
+        let inv = "(" + invariantName d + " "
+        let factsOf (terms: string list) (c: DataCase) =
+            let mutable n = 0
+            let fresh () = n <- n + 1; "q@" + string n
+            List.map2 (fun (_, ft) term -> typeFactsWithin (Set.singleton d.DataName) fresh ft term) c.Fields terms
+        for k, c in List.indexed d.DataCases do
+            let fields = c.Fields |> List.mapi (fun i _ -> "(" + selName d k i + " x)")
+            for field, fs in List.zip fields (factsOf fields c) do
+                if not fs.IsEmpty then
+                    out.Add("(assert (forall ((x " + sortOf (TyData d) + ")) (! (=> (and " + inv + "x) " + isCase d k "x" + ") " + conj fs + ") :pattern (" + inv + "x) " + field + "))))")
+            if c.Fields.IsEmpty then out.Add("(assert " + inv + consName d k + "))")
+            else
+                let vars = c.Fields |> List.mapi (fun i _ -> "x" + string i)
+                let built = inv + "(" + consName d k + " " + String.concat " " vars + "))"
+                let sorts = List.map2 (fun v (_, ft) -> "(" + v + " " + sortOf ft + ")") vars c.Fields |> String.concat " "
+                out.Add("(assert (forall (" + sorts + ") (! (= " + built + " " + conj (List.concat (factsOf vars c)) + ") :pattern (" + built + "))))")
     List.ofSeq out
 
 // --- recursive types --------------------------------------------------------------------

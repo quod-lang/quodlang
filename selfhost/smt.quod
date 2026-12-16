@@ -531,7 +531,8 @@ fn field_facts(data: map<string, typed.Data>, seen: set<string>, fuel: nat, t: t
 
 // The facts of each data type, under its name: the predicates of the large types, the macros of the small ones, each
 // after those of the types it holds (two that hold each other are written out in each other's), then what the
-// predicates mean. A predicate is true of every value of its type, so that a type that holds itself needs no end.
+// predicates mean: of a value that has one, the facts of each field that is read (opened all at once, a type that holds
+// itself has no end, and the solver spent its time there); of a value that is built, those of all its fields.
 struct Named {
   made: set<string>,
   lines: seq<string>,
@@ -550,13 +551,81 @@ fn large_lines(data: map<string, typed.Data>, items: seq<Item>, k: nat, meant: b
     (match items[k] {
       IData(name) =>
         if !(name in data) || !is_large(data, name) || !data_bears(data, name) { [] }
-        else if meant {
-          ["(assert (forall ((x D_" + name + ")) (! (= (inv.D_" + name + " x) " + written_out(data, name) + ") :pattern ((inv.D_" + name + " x)))))"]
-        }
+        else if meant { opened(data, data[name], 0) }
         else { ["(declare-fun inv.D_" + name + " (D_" + name + ") Bool)"] },
       ITuple(_) => [],
     }) + large_lines(data, items, k + 1, meant)
   }
+}
+
+// What the predicate of a large type means, from the case k on.
+fn opened(data: map<string, typed.Data>, d: typed.Data, k: nat) -> seq<string>
+  decreases len(d.cases) - k
+{
+  if k >= len(d.cases) { [] }
+  else { read_fields(data, d, k, 0, 0) + [built(data, d, k)] + opened(data, d, k + 1) }
+}
+
+fn held_facts(data: map<string, typed.Data>, d: typed.Data, t: typed.Ty, term: string, n: nat) -> Facts {
+  facts_within(data, set_of([d.name]), 10000, t, term, n)
+}
+
+// The facts of each field of the case k, when it is read.
+fn read_fields(data: map<string, typed.Data>, d: typed.Data, k: nat, i: nat, n: nat) -> seq<string>
+  requires k < len(d.cases)
+  decreases len(d.cases[k].fields) - i
+{
+  if i >= len(d.cases[k].fields) { [] }
+  else {
+    match held_facts(data, d, d.cases[k].fields[i].ty, "(" + sel_name(d, k, i) + " x)", n) {
+      Facts(fs, m) =>
+        (if len(fs) == 0 { [] }
+         else {
+           ["(assert (forall ((x D_" + d.name + ")) (! (=> (and (inv.D_" + d.name + " x) " + is_case(d, k, "x") + ") " + conj(fs)
+              + ") :pattern ((inv.D_" + d.name + " x) (" + sel_name(d, k, i) + " x)))))"]
+         }) + read_fields(data, d, k, i + 1, m),
+    }
+  }
+}
+
+fn field_var(i: nat) -> string {
+  "x" + strings.int_to_string(i)
+}
+
+// The variables that stand for the fields of a case: with their sorts, or alone.
+fn field_vars(fields: seq<typed.DField>, i: nat, sorts: bool) -> seq<string>
+  decreases len(fields) - i
+{
+  if i >= len(fields) { [] }
+  else { [if sorts { "(" + field_var(i) + " " + sort_of(fields[i].ty) + ")" } else { field_var(i) }] + field_vars(fields, i + 1, sorts) }
+}
+
+fn var_facts(data: map<string, typed.Data>, d: typed.Data, fields: seq<typed.DField>, i: nat, n: nat) -> seq<string>
+  decreases len(fields) - i
+{
+  if i >= len(fields) { [] }
+  else {
+    match held_facts(data, d, fields[i].ty, field_var(i), n) {
+      Facts(fs, m) => fs + var_facts(data, d, fields, i + 1, m),
+    }
+  }
+}
+
+// The predicate of a value built by the case k.
+fn built(data: map<string, typed.Data>, d: typed.Data, k: nat) -> string
+  requires k < len(d.cases)
+{
+  if len(d.cases[k].fields) == 0 { "(assert (inv.D_" + d.name + " " + cons_name(d, k) + "))" }
+  else {
+    "(assert (forall (" + strings.join(field_vars(d.cases[k].fields, 0, true), " ") + ") (! (= " + built_term(d, k) + " "
+      + conj(var_facts(data, d, d.cases[k].fields, 0, 0)) + ") :pattern (" + built_term(d, k) + "))))"
+  }
+}
+
+fn built_term(d: typed.Data, k: nat) -> string
+  requires k < len(d.cases)
+{
+  "(inv.D_" + d.name + " (" + cons_name(d, k) + " " + strings.join(field_vars(d.cases[k].fields, 0, false), " ") + "))"
 }
 
 fn written_out(data: map<string, typed.Data>, name: string) -> string
