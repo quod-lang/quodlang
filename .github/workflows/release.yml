@@ -70,7 +70,15 @@ jobs:
           echo "QUOD_Z3=$dir/z3dist/z3$([ "$RUNNER_OS" = "Windows" ] && echo .exe)" >> "$GITHUB_ENV"
 
       - name: Tests
-        run: dotnet test tests/Quod.Tests -c Release -p:PublishAot=false
+        shell: bash
+        run: |
+          # a test that fails is named in an annotation: the logs need an account, the annotations do not
+          set -o pipefail
+          dotnet test tests/Quod.Tests -c Release -p:PublishAot=false 2>&1 | tee tests.txt || {
+            grep -a -A 12 '\[FAIL\]' tests.txt | head -60 | awk '{ printf "%s%%0A", $0 }' | sed 's/^/::error title=failed tests::/'
+            echo
+            exit 1
+          }
 
       - name: The compiler written in Quod, built by itself
         run: |
