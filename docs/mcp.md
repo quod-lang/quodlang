@@ -22,7 +22,15 @@ Each tool returns a text for the agent and the same facts as JSON (`structuredCo
 
 Replace `/path/to/quod` with where you unpacked the release (`quod.exe` on Windows).
 
-**Claude Code**
+**Claude Code**, with the [plugin](../plugins/quod/README.md): the server, a skill that tells the agent how to use it,
+`/quod:prove` for a function of your project, and a guard that keeps the agent from writing `contracts.lock`.
+
+```
+/plugin marketplace add quod-lang/quodlang
+/plugin install quod@quodlang
+```
+
+Or the server alone:
 
 ```bash
 claude mcp add quod -- /path/to/quod mcp

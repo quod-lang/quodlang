@@ -24,7 +24,16 @@ Chaque outil renvoie un texte pour l'agent, et les mêmes faits en JSON (`struct
 Remplacer `/chemin/vers/quod` par l'endroit où la version publiée a été décompressée (`quod.exe`
 sous Windows).
 
-**Claude Code**
+**Claude Code**, avec le [plugin](../plugins/quod/README.md) : le serveur, un savoir-faire qui dit à l'agent comment
+s'en servir, `/quod:prove` pour une fonction de votre projet, et un garde-fou qui empêche l'agent d'écrire
+`contracts.lock`.
+
+```
+/plugin marketplace add quod-lang/quodlang
+/plugin install quod@quodlang
+```
+
+Ou le serveur seul :
 
 ```bash
 claude mcp add quod -- /chemin/vers/quod mcp

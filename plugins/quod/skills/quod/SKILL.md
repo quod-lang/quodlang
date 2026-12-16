@@ -1,0 +1,50 @@
+---
+name: quod
+description: Write a function proved correct in Quod and build it to Python, C# or Rust. Use when the user asks for Quod, for a proof, or for a function that must be right in every case (prices, rights, dates, quotas, allocation, parsing), and when a project has .quod files or a contracts.lock.
+---
+
+# Proved functions with Quod
+
+In Quod each function carries a contract. The compiler proves that the code keeps it, and refuses a contract that
+leaves the result open. You write the code and the proof; the user decides what is promised.
+
+## When it fits
+
+Logic with rules and no framework around it: calculations, decisions, transformations of sequences, strings and maps.
+Keep the rest of the project in its language, and call the generated function from it. When nothing was asked about
+Quod, propose it in one sentence and let the user choose.
+
+## Steps
+
+1. Read the language once with the tool `quod_reference`. Do not write Quod from memory.
+2. Write the contract first. It says **what** the result is (bounds, order, membership, what is kept), not how to
+   compute it. A freedom that is meant is declared with `loose`. Show the contract to the user in plain words when
+   their request left something open.
+3. Write the body, then call `quod_check` until the summary starts with `verified`.
+   - A counterexample gives inputs that break the code or the contract: correct the one that is wrong.
+   - No counterexample and no proof: add an `assert`, a loop invariant or a `lemma` ("Hints and lemmas" in the
+     reference). While you work on one function, give its name in `function`.
+   - Never weaken a contract to make a check pass.
+4. Save the program as a `.quod` file in the project, and check that file by its `path`.
+5. Call `quod_build` with the `target` of the project (`python`, `csharp` or `rust`) and save the result next to the
+   code that calls it. The generated file is not edited by hand: change the `.quod` file and build again.
+6. Tell the user, in a few lines: what is promised, what the contracts rely on (the summary says "to review with the
+   contracts"), and each `loose`. A proof shows that the code agrees with its contract; whether the contract says what
+   was wanted is for the user to judge.
+
+## Sealed contracts
+
+A `contracts.lock` next to the program holds the contracts that a person sealed. You do not write it, and you do not
+run `quod seal`.
+
+- Keep a sealed contract as it is, with the signature of its function, and make the code meet it. If that is not
+  possible, say what is in the way.
+- You may put a stronger contract in its place: `quod_check` proves that it refines the sealed one and says
+  `proposal`. The user accepts it with `quod seal FILE --accept`.
+- When new contracts are ready, give the user the command: `quod seal FILE`.
+
+## If the tools are missing
+
+The tools come from the program `quod`. When they are not there, tell the user to download it from
+https://github.com/quod-lang/quodlang/releases/latest (z3 is included), and to give its path with
+`claude plugin configure quod`, or put it on the PATH. Do not download it yourself.

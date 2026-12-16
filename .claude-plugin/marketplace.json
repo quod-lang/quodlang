@@ -1,0 +1,12 @@
+{
+  "name": "quodlang",
+  "description": "Quod, a programming language written by AI agents and checked by machines",
+  "owner": { "name": "Quod", "url": "https://github.com/quod-lang/quodlang" },
+  "plugins": [
+    {
+      "name": "quod",
+      "source": "./plugins/quod",
+      "description": "Functions proved correct, from inside Claude Code: the agent writes and proves them in Quod, then builds Python, C# or Rust; the contracts you seal stay yours."
+    }
+  ]
+}

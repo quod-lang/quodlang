@@ -1,0 +1,21 @@
+{
+  "name": "quod",
+  "description": "Functions proved correct, from inside Claude Code: the agent writes and proves them in Quod, then builds Python, C# or Rust; the contracts you seal stay yours.",
+  "version": "0.1.0",
+  "author": { "name": "Quod", "url": "https://github.com/quod-lang/quodlang" },
+  "homepage": "https://quod-lang.github.io/quodlang/",
+  "repository": "https://github.com/quod-lang/quodlang",
+  "license": "Apache-2.0",
+  "keywords": ["verification", "proofs", "contracts", "z3", "quod"],
+  "mcpServers": {
+    "quod": { "command": "${user_config.quod_path}", "args": ["mcp"] }
+  },
+  "userConfig": {
+    "quod_path": {
+      "type": "string",
+      "title": "Where quod is",
+      "description": "The full path of the quod program, or just quod when it is on the PATH. Download: https://github.com/quod-lang/quodlang/releases/latest",
+      "default": "quod"
+    }
+  }
+}

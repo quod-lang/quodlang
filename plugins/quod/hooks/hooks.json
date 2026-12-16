@@ -1,0 +1,88 @@
+{
+  "description": "An agent does not write contracts.lock and does not run quod seal",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Edit(**/contracts.lock)",
+            "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"contracts.lock holds the contracts that a person sealed: an agent does not write it. Keep the sealed contracts and make the code meet them. A stronger contract may take the place of a sealed one: quod_check calls it a proposal, and the person accepts it with: quod seal FILE --accept\"}}'",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "if": "Write(**/contracts.lock)",
+            "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"contracts.lock holds the contracts that a person sealed: an agent does not write it. Keep the sealed contracts and make the code meet them. A stronger contract may take the place of a sealed one: quod_check calls it a proposal, and the person accepts it with: quod seal FILE --accept\"}}'",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(quod seal *)",
+            "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "if": "Bash(quod.exe seal *)",
+            "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "if": "Bash(*/quod seal *)",
+            "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "if": "Bash(*/quod.exe seal *)",
+            "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "PowerShell(quod seal *)",
+            "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "if": "PowerShell(quod.exe seal *)",
+            "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "if": "PowerShell(*/quod seal *)",
+            "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "if": "PowerShell(*/quod.exe seal *)",
+            "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "if": "PowerShell(*\\quod.exe seal *)",
+            "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"Sealing a contract is the decision of a person: an agent does not run quod seal. Tell the user which contracts are ready, and the command to run.\"}}'",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
