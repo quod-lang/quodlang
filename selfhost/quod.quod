@@ -29,6 +29,8 @@ import paths
 import generate
 import running
 import command
+import server
+import entry
 
 fn version() -> string
   ensures result == "1.2.0"

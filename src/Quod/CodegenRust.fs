@@ -1005,18 +1005,49 @@ use std::rc::Rc;
 
 /// Where a program writes and reads. `Console::new()` is the standard output, input and error output;
 /// `Console::with(out, input)` and `Console::with_error(out, input, err)` any (a test gives its own). say, say_error
-/// and read_line hand back the same Console: the proofs call it the next one, because a Console is used once.
+/// ready and read_line hand back the same Console: the proofs call it the next one, because a Console is used once.
 #[derive(Clone)]
 pub struct Console {
     out: Rc<RefCell<dyn Write>>,
-    input: Rc<RefCell<dyn BufRead>>,
+    input: Rc<RefCell<Input>>,
     err: Rc<RefCell<dyn Write>>,
 }
 
 impl Console {
-    pub fn new() -> Console { Console::with(Rc::new(RefCell::new(std::io::stdout())), Rc::new(RefCell::new(std::io::BufReader::new(std::io::stdin())))) }
+    pub fn new() -> Console { Console { out: Rc::new(RefCell::new(std::io::stdout())), input: Input::of(None), err: Rc::new(RefCell::new(std::io::stderr())) } }
     pub fn with(out: Rc<RefCell<dyn Write>>, input: Rc<RefCell<dyn BufRead>>) -> Console { Console::with_error(out, input, Rc::new(RefCell::new(std::io::stderr()))) }
-    pub fn with_error(out: Rc<RefCell<dyn Write>>, input: Rc<RefCell<dyn BufRead>>, err: Rc<RefCell<dyn Write>>) -> Console { Console { out, input, err } }
+    pub fn with_error(out: Rc<RefCell<dyn Write>>, input: Rc<RefCell<dyn BufRead>>, err: Rc<RefCell<dyn Write>>) -> Console { Console { out, input: Input::of(Some(input)), err } }
+}
+
+/// Where the lines come from: what was given, or the standard input (None). Once `ready` is asked of it, a thread
+/// reads it, so that the question does not wait; `next` is the line that it found there ("" at the end).
+struct Input { given: Option<Rc<RefCell<dyn BufRead>>>, lines: Option<std::sync::mpsc::Receiver<String>>, next: Option<String> }
+
+impl Input {
+    fn of(given: Option<Rc<RefCell<dyn BufRead>>>) -> Rc<RefCell<Input>> { Rc::new(RefCell::new(Input { given, lines: None, next: None })) }
+    fn line(&mut self) -> String {
+        if let Some(l) = self.next.take() { return l; }
+        if let Some(r) = &self.lines { return r.recv().unwrap_or_default(); }
+        let mut text = String::new();
+        match &self.given { Some(i) => i.borrow_mut().read_line(&mut text), None => std::io::stdin().read_line(&mut text) }.expect("the console cannot be read");
+        text
+    }
+    fn ready(&mut self) -> bool {
+        if self.given.is_some() || self.next.is_some() { return true; }
+        let lines = self.lines.get_or_insert_with(|| {
+            let (send, lines) = std::sync::mpsc::channel();
+            std::thread::spawn(move || loop {
+                let mut text = String::new();
+                match std::io::stdin().read_line(&mut text) { Ok(n) if n > 0 => if send.send(text).is_err() { break; }, _ => break }
+            });
+            lines
+        });
+        match lines.try_recv() {
+            Ok(l) => { self.next = Some(l); true }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(_) => true,
+        }
+    }
 }
 """,
          Map.ofList [
@@ -1028,9 +1059,10 @@ impl Console {
     writeln!(c.err.borrow_mut(), "{}", text).expect("the error output cannot be written");
     c.err.borrow_mut().flush().expect("the error output cannot be written");
     c.clone()"""
-             "read_line", """    let mut text = String::new();
-    let n = c.input.borrow_mut().read_line(&mut text).expect("the console cannot be read");
-    if n == 0 { return (c.clone(), OPTION::None); }
+             "ready", """    let there = c.input.borrow_mut().ready();
+    (c.clone(), there)"""
+             "read_line", """    let mut text = c.input.borrow_mut().line();
+    if text.is_empty() { return (c.clone(), OPTION::None); }
     if text.ends_with('\n') { text.pop(); if text.ends_with('\r') { text.pop(); } }
     (c.clone(), OPTION::Some { f0: text.chars().collect() })""" ])
         "files",
@@ -1460,6 +1492,15 @@ fn open(path: &str, args: &[String]) -> Option<Box<dyn Session>> {
     Some(Box::new(Child { child, input, lines, ended: false }))
 }
 
+/// The programs that the program `id` started are stopped with it.
+fn end_tree(id: u32) {
+    use std::process::{Command, Stdio};
+    let id = id.to_string();
+    let mut c = if cfg!(windows) { let mut c = Command::new("taskkill"); c.args(["/T", "/F", "/PID", &id]); c }
+        else { let mut c = Command::new("pkill"); c.args(["-KILL", "-P", &id]); c };
+    let _ = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
 impl Session for Child {
     fn write(&mut self, text: &str) {
         if let Some(i) = self.input.as_mut() { let _ = i.write_all(text.as_bytes()).and_then(|_| i.flush()); }
@@ -1479,7 +1520,7 @@ impl Session for Child {
             match self.child.try_wait() {
                 Ok(Some(s)) => return s.code().map_or(-1, |c| c as i64),
                 Ok(None) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(10)),
-                _ => { let _ = self.child.kill(); let _ = self.child.wait(); return -1; }
+                _ => { end_tree(self.child.id()); let _ = self.child.kill(); let _ = self.child.wait(); return -1; }
             }
         }
     }

@@ -39,6 +39,17 @@ fn say_error(c: Console, line: string) -> Console
   c
 }
 
+// Whether `read_line` would answer at once: a line is there, or the input has ended. It does not wait, and reads
+// nothing: a program that has something else to do meanwhile asks it. What is typed, and when, is not known.
+// (`return`: a body that is an expression would tell the proofs the answer.)
+fn ready(c: Console) -> (Console, bool)
+  ensures written(result.0) == written(c)
+  ensures pending(result.0) == pending(c)
+  loose (a, b) => true
+{
+  return (c, true);
+}
+
 // The next line, and the console that follows; None when there is nothing left to read.
 fn read_line(c: Console) -> (Console, option.Option<string>)
   ensures written(result.0) == written(c)

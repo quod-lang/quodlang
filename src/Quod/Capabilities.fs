@@ -197,7 +197,9 @@ let pythonRuntime =
         [ "# Written by quod, with the program: the console capability (stdlib/console.quod). Not generated from Quod."
           "from __future__ import annotations"
           ""
+          "import queue as _quod_queue"
           "import sys as _quod_sys"
+          "import threading as _quod_threading"
           ""
           ""
           "import option as _quod_option"
@@ -206,13 +208,30 @@ let pythonRuntime =
           "class Console:"
           "    \"\"\"Where a program writes and reads. Console() is the standard output, input and error output;"
           "    Console(stream, source, errors), any text streams (a test gives io.StringIO objects). say(c, line),"
-          "    say_error(c, line) and read_line(c) return the same Console: the proofs call it the next one, because"
-          "    a Console is used once.\"\"\""
+          "    say_error(c, line), ready(c) and read_line(c) return the same Console: the proofs call it the next one,"
+          "    because a Console is used once.\"\"\""
           ""
           "    def __init__(self, stream=None, source=None, errors=None):"
           "        self._stream = _quod_sys.stdout if stream is None else stream"
           "        self._source = _quod_sys.stdin if source is None else source"
           "        self._errors = _quod_sys.stderr if errors is None else errors"
+          "        # once ready() is asked of the standard input: the lines that a thread reads from it, and the next one"
+          "        self._lines = None"
+          "        self._next = None"
+          ""
+          "    def _read_ahead(self):"
+          "        while True:"
+          "            line = self._source.readline()"
+          "            self._lines.put(line)"
+          "            if line == \"\":"
+          "                return"
+          ""
+          "    def _line(self):"
+          "        if self._lines is None:"
+          "            return self._source.readline()"
+          "        line = self._lines.get() if self._next is None else self._next"
+          "        self._next = \"\" if line == \"\" else None"
+          "        return line"
           ""
           ""
           "def say(c: Console, line: str) -> Console:"
@@ -234,10 +253,26 @@ let pythonRuntime =
           "    return c"
           ""
           ""
+          "def ready(c: Console):"
+          "    if not isinstance(c, Console):"
+          "        raise TypeError(\"a Console is expected\")"
+          "    if c._source is not _quod_sys.stdin:"
+          "        return (c, True)"
+          "    if c._lines is None:"
+          "        c._lines = _quod_queue.Queue()"
+          "        _quod_threading.Thread(target=c._read_ahead, daemon=True).start()"
+          "    if c._next is None:"
+          "        try:"
+          "            c._next = c._lines.get_nowait()"
+          "        except _quod_queue.Empty:"
+          "            return (c, False)"
+          "    return (c, True)"
+          ""
+          ""
           "def read_line(c: Console):"
           "    if not isinstance(c, Console):"
           "        raise TypeError(\"a Console is expected\")"
-          "    line = c._source.readline()"
+          "    line = c._line()"
           "    if line == \"\":"
           "        return (c, _quod_option.Option__string_None())"
           "    if line.endswith(\"\\n\"):"
@@ -247,7 +282,7 @@ let pythonRuntime =
           "    return (c, _quod_option.Option__string_Some(line))"
           ""
           ""
-          "__all__ = [\"Console\", \"say\", \"say_error\", \"read_line\"]"
+          "__all__ = [\"Console\", \"say\", \"say_error\", \"ready\", \"read_line\"]"
           "" ]
 
 /// ConsoleModule.cs, in the namespace of the program: `new ConsoleModule.Console()` writes to the standard
@@ -270,6 +305,10 @@ let csharpRuntime (ns: string) =
           "            internal readonly TextWriter _out;"
           "            internal readonly TextReader _in;"
           "            internal readonly TextWriter _err;"
+          "            // once Ready is asked of the standard input: the lines that a thread reads from it (null at its end), and the next one"
+          "            internal System.Collections.Concurrent.BlockingCollection<string> _lines;"
+          "            internal bool _held;"
+          "            internal string _next;"
           ""
           "            public Console() : this(System.Console.Out, System.Console.In, System.Console.Error) { }"
           ""
@@ -327,11 +366,50 @@ let csharpRuntime (ns: string) =
           "            return c;"
           "        }"
           ""
+          "        /// <summary>Whether ReadLine would answer at once: a line is there, or the input has ended. It does not wait.</summary>"
+          "        public static (Console, bool) Ready(Console c)"
+          "        {"
+          "            if (c == null) throw new ArgumentNullException(\"c\");"
+          "            if (!ReferenceEquals(c._in, System.Console.In) || c._held) return (c, true);"
+          "            if (c._lines == null)"
+          "            {"
+          "                var lines = new System.Collections.Concurrent.BlockingCollection<string>(new System.Collections.Concurrent.ConcurrentQueue<string>());"
+          "                c._lines = lines;"
+          "                var input = c._in;"
+          "                var reader = new System.Threading.Thread(() =>"
+          "                {"
+          "                    while (true)"
+          "                    {"
+          "                        string line = input.ReadLine();"
+          "                        lines.Add(line);"
+          "                        if (line == null) return;"
+          "                    }"
+          "                });"
+          "                reader.IsBackground = true;"
+          "                reader.Start();"
+          "            }"
+          "            c._held = c._lines.TryTake(out c._next);"
+          "            return (c, c._held);"
+          "        }"
+          ""
+          "        internal static (Console, bool) _quod_pub_ready(Console c)"
+          "        {"
+          "            return Ready(c);"
+          "        }"
+          ""
           "        /// <summary>The next line and the console that follows; None when there is nothing left to read.</summary>"
           "        public static (Console, Option.Option_string) ReadLine(Console c)"
           "        {"
           "            if (c == null) throw new ArgumentNullException(\"c\");"
-          "            string line = c._in.ReadLine();"
+          "            string line;"
+          "            if (c._lines == null) line = c._in.ReadLine();"
+          "            else"
+          "            {"
+          "                line = c._held ? c._next : c._lines.Take();"
+          "                // the end stays the end"
+          "                c._held = line == null;"
+          "                c._next = null;"
+          "            }"
           "            if (line == null) return (c, new Option.Option_string.None());"
           "            return (c, new Option.Option_string.Some(line));"
           "        }"
@@ -1175,6 +1253,7 @@ let pythonProcessRuntime =
     """# Written by quod, with the program: the process capability (stdlib/process.quod). Not generated from Quod.
 from __future__ import annotations
 
+import os as _quod_os
 import queue as _quod_queue
 import subprocess as _quod_subprocess
 import threading as _quod_threading
@@ -1233,6 +1312,12 @@ class _QuodSession:
         try:
             return self._proc.wait(timeout=2)
         except _quod_subprocess.TimeoutExpired:
+            # the programs that it started are stopped with it
+            end = ["taskkill", "/T", "/F", "/PID"] if _quod_os.name == "nt" else ["pkill", "-KILL", "-P"]
+            try:
+                _quod_subprocess.run(end + [str(self._proc.pid)], stdin=_quod_subprocess.DEVNULL, stdout=_quod_subprocess.DEVNULL, stderr=_quod_subprocess.DEVNULL)
+            except OSError:
+                pass
             self._proc.kill()
             self._proc.wait()
             return -1
@@ -1405,6 +1490,15 @@ namespace NAMESPACE
             {
                 try { _p.StandardInput.Close(); } catch (Exception) { }
                 if (_p.WaitForExit(2000)) return _p.ExitCode;
+                // the programs that it started are stopped with it
+                try
+                {
+                    bool windows = System.IO.Path.DirectorySeparatorChar == '\\';
+                    var end = new System.Diagnostics.ProcessStartInfo(windows ? "taskkill" : "pkill", (windows ? "/T /F /PID " : "-KILL -P ") + _p.Id)
+                        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                    using (var q = System.Diagnostics.Process.Start(end)) q.WaitForExit();
+                }
+                catch (Exception) { }
                 try { _p.Kill(); } catch (Exception) { }
                 _p.WaitForExit();
                 return -1;

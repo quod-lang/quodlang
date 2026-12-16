@@ -1,65 +1,41 @@
 // The compiler written in Quod, built to Rust, on the command line. The commands are in selfhost/command.quod: this
 // file gives them what a program cannot know by itself (the arguments, the environment, the standard library of this
-// binary, where z3 is) and the capabilities, z3 among them (one process for each session).
+// binary, where z3 is) and the capabilities.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, IsTerminal, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::io::{IsTerminal, Write};
 use std::rc::Rc;
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
-use quodself::driver::{self, chars, text, Z3};
 use quodself::quod::quod_rt::{Int, Seq};
-use quodself::{cli, clock, command, console, files, option, paths, process, rand, running};
+use quodself::{cli, clock, command, console, entry, files, option, paths, process, rand, running};
 
 mod stdlib { include!(concat!(env!("OUT_DIR"), "/stdlib.rs")); }
 mod reference;
-mod mcp;
 
 const VERSION: &str = env!("QUOD_VERSION");
 
-struct Process { stdin: ChildStdin, stdout: BufReader<ChildStdout> }
-/// The z3 processes, one per session; `children` lets another thread kill them, and once `cancel` is set
-/// every answer is "unknown" (quod mcp: a cancelled call)
-#[derive(Default)]
-struct Native { exe: String, sessions: BTreeMap<usize, Process>, log: Option<std::fs::File>,
-    children: Arc<Mutex<Vec<Child>>>, cancel: Option<Arc<AtomicBool>> }
+fn chars(s: &str) -> Seq<char> { s.chars().collect() }
+fn text(v: &[char]) -> String { v.iter().collect() }
 
-impl Native {
-    fn cancelled(&self) -> bool { self.cancel.as_ref().map_or(false, |c| c.load(Ordering::Relaxed)) }
+/// A session whose input also goes to a file (--smt-log): `at` is the session of a Process that really runs the program
+struct Logged { on: process::Process, at: Int, log: Rc<RefCell<std::fs::File>> }
+
+impl process::Session for Logged {
+    fn write(&mut self, t: &str) {
+        self.log.borrow_mut().write_all(t.as_bytes()).expect("the file of --smt-log cannot be written");
+        process::write(&self.on, &self.at, &chars(t));
+    }
+    fn read_line(&mut self, ms: u64) -> Option<String> { given(&process::read_line(&self.on, &self.at, &Int::from(ms as i64)).1) }
+    fn stop(&mut self) -> i64 { process::stop(&self.on, &self.at).1.to_i64() }
 }
 
-impl Z3 for Native {
-    /// Its input closed, the z3 of before ends; the next command starts another.
-    fn fresh(&mut self, id: usize) { self.sessions.remove(&id); }
-    fn eval(&mut self, id: usize, commands: &str) -> String {
-        if self.cancelled() { return "unknown\n".to_string(); }
-        let exe = self.exe.clone();
-        let children = self.children.clone();
-        let p = self.sessions.entry(id).or_insert_with(|| {
-            let mut child = Command::new(&exe).args(["-in", "-smt2"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("z3");
-            let stdin = child.stdin.take().unwrap();
-            let stdout = BufReader::new(child.stdout.take().unwrap());
-            children.lock().unwrap().push(child);
-            Process { stdin, stdout }
-        });
-        if let Some(f) = self.log.as_mut() { f.write_all(commands.as_bytes()).unwrap(); }
-        let sent = p.stdin.write_all(commands.as_bytes()).and_then(|_| p.stdin.write_all(b"(echo \"@@quod-end\")\n")).and_then(|_| p.stdin.flush());
-        let mut out = String::new();
-        if sent.is_ok() {
-            loop {
-                let mut line = String::new();
-                match p.stdout.read_line(&mut line) { Ok(0) | Err(_) => break, _ => {} }
-                if line.trim_end() == "@@quod-end" { break; }
-                out.push_str(&line);
-            }
-        }
-        // killed (a cancelled call): what is left is not decided
-        if self.cancelled() { return "unknown\n".to_string(); }
-        out
-    }
+fn logged(plain: process::Process, log: std::fs::File) -> process::Process {
+    let (on, log) = (plain.clone(), Rc::new(RefCell::new(log)));
+    plain.with_start(Rc::new(move |_: &str, args: &[String]| {
+        let (on, at) = process::start(&on, &chars("z3"), &args.iter().map(|a| chars(a)).collect());
+        if at == Int::from(-1) { None } else { Some(Box::new(Logged { on, at, log: log.clone() }) as Box<dyn process::Session>) }
+    }))
 }
 
 fn given(o: &option::Option__string) -> Option<String> {
@@ -99,28 +75,24 @@ fn world(o: &cli::Opts) -> command::World {
         library: stdlib::STDLIB.iter().map(|(n, t)| (chars(n), chars(&t.replace("\r\n", "\n")))).collect(), z3_missing: false }
 }
 
-/// z3, at the first of the places where it may be ("" when it is at none, which the world then says)
-fn find_z3(w: &mut command::World, o: &cli::Opts) -> String {
-    let found = command::z3_places(w, &o.z3).iter().map(|p| text(p)).find(|p| std::path::Path::new(p).is_file());
-    w.z3_missing = found.is_none();
-    found.unwrap_or_default()
-}
-
 fn run(args: Vec<String>) -> i32 {
     let args: Seq<Seq<char>> = args.iter().map(|a| chars(a)).collect();
     let (o, positional) = cli::parse_options(&args);
     let mut w = world(&o);
-    if let cli::Command::Mcp = cli::command(&o, &positional) { return mcp::serve(&o); }
-    let log = match given(&o.smt_log).map(|f| (std::fs::File::create(&f), f)) {
-        Some((Err(e), f)) => { eprintln!("error: {}: {}", f, e); return 2; }
-        Some((Ok(l), _)) => Some(l),
-        None => None,
-    };
-    let z3: driver::Shared = Rc::new(RefCell::new(Native { exe: find_z3(&mut w, &o), log, ..Default::default() }));
+    // z3 is at the first of the places where it may be; the world says when it is at none
+    let z3 = command::z3_places(&w, &o.z3).iter().map(|p| text(p)).find(|p| std::path::Path::new(p).is_file());
+    w.z3_missing = z3.is_none();
+    let quod = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let mut tools = process::Process::new(&[("z3", z3.as_deref().unwrap_or("")), ("curl", "curl"), ("quod", &quod)]);
+    // the server of `quod mcp` runs no z3: its worker does
+    let serves = matches!(cli::command(&o, &positional), cli::Command::Mcp);
+    if let Some(f) = given(&o.smt_log).filter(|_| !serves) {
+        match std::fs::File::create(&f) { Ok(l) => tools = logged(tools, l), Err(e) => { eprintln!("error: {}: {}", f, e); return 2; } }
+    }
     // of two programs given the same name, the first
     let allowed: Vec<(String, String)> = o.allow_programs.iter().rev().map(|(n, p)| (text(n), text(p))).collect();
     let guest = process::Process::new(&allowed.iter().map(|(n, p)| (n.as_str(), p.as_str())).collect::<Vec<_>>());
-    let (_, _, exit) = command::main(&console::Console::new(), &files::Files::unrooted(), &driver::programs(z3), &guest, &clock::Clock::new(), &rand::Rand::new(), &w, &args);
+    let (_, _, exit) = entry::main(&console::Console::new(), &files::Files::unrooted(), &tools, &guest, &clock::Clock::new(), &rand::Rand::new(), &w, &args);
     exit.to_i64() as i32
 }
 

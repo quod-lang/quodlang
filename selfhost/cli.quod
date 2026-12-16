@@ -143,6 +143,8 @@ enum Command {
   // the title of a section, "" for all
   Reference(string),
   Mcp,
+  // the quod that answers the calls of a server (server.quod starts it)
+  McpWorker,
   Seal(string),
   Run(string),
   Version,
@@ -163,6 +165,7 @@ fn command(o: Opts, args: seq<string>) -> Command {
   else if len(args) == 3 && args[0] == "contract" && option.is_some(o.function) { Contract(args[1], args[2]) }
   else if len(args) >= 1 && args[0] == "reference" { Reference(strings.join(args[1..], " ")) }
   else if len(args) == 1 && args[0] == "mcp" { Mcp }
+  else if len(args) == 2 && args[0] == "worker" && args[1] == "mcp" { McpWorker }
   else if len(args) == 2 && args[0] == "seal" { Seal(args[1]) }
   else if len(args) == 2 && args[0] == "run" { run_command(o, args[1], 0) }
   else if len(args) == 1 && args[0] == "--version" { Version }

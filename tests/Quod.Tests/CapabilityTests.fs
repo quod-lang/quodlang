@@ -577,3 +577,32 @@ let ``the generated Python reads the clock that goes forward and draws within th
         | other -> failwithf "%A" other)
 
 // --- the network (0.10) ---------------------------------------------------------------------------------
+
+let private asking =
+    "import console\nimport option\n\nfn main(c: console.Console) -> console.Console\n"
+    + "{\n  let r = console.ready(c);\n  let l = console.read_line(r.0);\n  console.say(l.0, if r.1 { option.value_or(l.1, \"end\") } else { \"nothing yet\" })\n}\n"
+
+[<Fact>]
+let ``console.ready answers for the lines that were given, and its answer is not known to the proofs`` () =
+    // one that promises the answer is refused: what is typed, and when, is not in the model
+    withMain "import console\n\nfn f(c: console.Console) -> (console.Console, bool)\n  ensures result.1\n  loose (x, y) => true\n{\n  let r = console.ready(c);\n  return (r.0, r.1);\n}\n" (fun _ outcome ->
+        match outcome with
+        | Checked(_, r) -> Assert.True(errorsOf r |> List.exists (fun d -> d.Kind = "proof"))
+        | other -> failwithf "%A" other)
+    withMain asking (fun dir outcome ->
+        match outcome with
+        | Checked(typed, r) ->
+            match generate (Python false) (Path.Combine(dir, "main.quod")) typed r false with
+            | Result.Error why -> failwith why
+            | Ok g ->
+                File.WriteAllText(Path.Combine(dir, "main.py"), g.Code)
+                for m, text in g.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
+                let psi = Diagnostics.ProcessStartInfo("python", "-c \"import io, main, console; o = io.StringIO(); main.main(console.Console(o, io.StringIO('a\\nb\\n'))); main.main(console.Console(o, io.StringIO())); print(repr(o.getvalue()))\"")
+                psi.WorkingDirectory <- dir
+                psi.RedirectStandardOutput <- true
+                psi.UseShellExecute <- false
+                use p = Diagnostics.Process.Start psi
+                let out = p.StandardOutput.ReadToEnd()
+                p.WaitForExit()
+                Assert.Equal("'a\\nend\\n'", out.Trim())
+        | other -> failwithf "%A" other)

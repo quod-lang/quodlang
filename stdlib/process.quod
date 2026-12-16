@@ -108,8 +108,8 @@ fn read_line(p: Process, id: int, ms: nat) -> (Process, option.Option<string>)
   return (q, option.None);
 }
 
-// Ends the session: its input is closed, and the program is given 2 seconds to end before it is stopped. The
-// Process that follows and the exit code (-1 if the program was stopped, or for a session that is not one). In a
+// Ends the session: its input is closed, and the program is given 2 seconds to end before it is stopped, with
+// those that it started. The Process that follows and the exit code (-1 if the program was stopped, or for a session that is not one). In a
 // replay, the code is the next answer.
 fn stop(p: Process, id: int) -> (Process, int)
   ensures ran(result.0) == ran(p)

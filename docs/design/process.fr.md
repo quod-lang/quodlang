@@ -35,7 +35,19 @@ l'évaluateur, ses appels passent par les capacités du compilateur ; un contrat
 arguments, l'environnement, la bibliothèque standard, la liste des fichiers de `--files` et les capacités. Mêmes
 sorties, codes de retour et fichiers que l'ancien `quod` sur 125 commandes (console, fichiers, horloge, hasard, réseau,
 programmes, scellés, code généré), à trois messages d'erreur près.
-Reste : le fil de travail et l'annulation de `quod mcp` (`mcp.rs`, 187 lignes).
+
+Le serveur de `quod mcp` (2026-12-16), dernière pièce : `selfhost/server.quod`. Le serveur ne vérifie rien lui-même :
+il lance un second `quod`, l'ouvrier, par une session de `process`, lui donne les appels un par un et transmet ce qu'il
+dit. Pendant ce temps il lit toujours son entrée (`console.ready`, qui n'attend pas), donc il répond aussitôt à un
+`ping`, et un appel annulé est arrêté avec son ouvrier. C'est une troisième voie pour la question 3 plus bas : aucune
+preuve n'a besoin de la console, et l'annulation n'attend pas la fin d'une obligation (l'ouvrier a 2 secondes, celles de
+`process.stop`). En chemin, `process.stop` arrête aussi les programmes que le programme a lancés, sur les trois cibles :
+sans cela, le z3 de l'ouvrier lui survivait. Réponses identiques à l'ancien serveur, sauf les quatre qui citent
+`console.ready`. `mcp.rs` et `driver.rs` disparaissent.
+
+**L'étape 4 est faite** : aucun code du compilateur n'est écrit hors de Quod. Il reste 205 lignes de Rust, qui donnent
+au programme ce qu'il ne peut pas savoir (arguments, environnement, bibliothèque standard, z3) et ses capacités :
+`bin/quod/main.rs`, `bin/quod/reference.rs` et `host.rs`, pour la page du bac à sable.
 
 **Étape 3 faite** (2026-12-12) : `start`, `write`, `read_line`, `stop` dans `stdlib/process.quod`, les
 runtimes Python, C#, Rust, `quod run` et le rejeu MCP (`{"replies": [...], "answers": [...]}`), F# et natif

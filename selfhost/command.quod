@@ -1,5 +1,5 @@
 // The commands of quod, from the command line to the exit code. The host gives what a program cannot know by itself (the
-// current directory, the environment, the standard library, the z3 found) and the capabilities; `quod mcp` is the host's.
+// current directory, the environment, the standard library, the z3 found) and the capabilities.
 import cache
 import check
 import cli
@@ -92,6 +92,11 @@ fn listed_folder(w: World, path: string) -> string
 fn module_folder(w: World, path: string) -> string {
   let at = w.run.place;
   if paths.folder_as_written(at, path) == "" { path[..paths.name_start(at, path, len(path))] } else { paths.folder_as_written(at, path) }
+}
+
+// A message for the one who runs the command, as a tool says it
+fn without_error(why: string) -> string {
+  if len(why) >= 7 && strings.starts_with(why, "error: ") { why[7..] } else { why }
 }
 
 fn is_listed(w: World, names: seq<string>, name: string, k: nat) -> bool
@@ -782,23 +787,5 @@ fn out_of(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.O
     Version => { return (f, Out(["quod " + w.version], [], 0)); }
     Refused(why, exit) => { return (f, failed(why, exit)); }
     _ => { return (f, failed(cli.usage(), 2)); }
-  }
-}
-
-// `tools` runs z3 and curl; `guest` runs the programs that the command line allows to the program of `quod run`.
-fn main(n: console.Console, f: files.Files, tools: process.Process, guest: process.Process, c: clock.Clock, r: rand.Rand, w: World, args: seq<string>) -> (console.Console, files.Files, int) {
-  let parsed_args = cli.parse_options(args);
-  let o = parsed_args.0;
-  match cli.command(o, parsed_args.1) {
-    Run(path) => {
-      let x = run_command(n, f, tools, guest, c, r, w, o, path);
-      return (x.0, x.1, x.2);
-    }
-    _ => {
-      let x = out_of(tools, c, f, w, o, cli.command(o, parsed_args.1));
-      let m = all_errors(n, x.1.errors, 0);
-      let e = all_said(m, x.1.lines);
-      return (e, x.0, x.1.exit);
-    }
   }
 }

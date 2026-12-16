@@ -1,0 +1,417 @@
+// `quod mcp`: the server of the Model Context Protocol (mcp.quod says what to answer), on the console. It answers at
+// once what costs nothing, and gives the calls of the tools, one at a time, to a second quod, the worker: while that one
+// proves, the server still reads its input, and a call that is cancelled is stopped with its worker.
+import check
+import clock
+import codegen
+import command
+import console
+import cli
+import files
+import generate
+import json
+import mcp
+import option
+import paths
+import process
+import running
+import strings
+import typed
+
+// --- the server --------------------------------------------------------------------------------
+
+// The calls not answered yet (the line of each, and what it asks), the worker (0: none), whether it is on the first of
+// them, and whether the input may still give something
+struct Served {
+  queue: seq<(string, mcp.Call)>,
+  worker: int,
+  busy: bool,
+  open: bool,
+}
+
+fn id_of(c: mcp.Call) -> string {
+  json.compact(c.id)
+}
+
+fn rest(queue: seq<(string, mcp.Call)>) -> seq<(string, mcp.Call)> {
+  if len(queue) == 0 { [] } else { queue[1..] }
+}
+
+fn without_call(queue: seq<(string, mcp.Call)>, id: string, k: nat, acc: seq<(string, mcp.Call)>) -> seq<(string, mcp.Call)>
+  decreases len(queue) - k
+{
+  if k >= len(queue) { acc } else { without_call(queue, id, k + 1, if id_of(queue[k].1) == id { acc } else { acc + [queue[k]] }) }
+}
+
+// A call that is cancelled is not answered: the one that runs is stopped with its worker.
+fn cancelled(p: process.Process, s: Served, id: string) -> (process.Process, Served) {
+  if s.busy && len(s.queue) > 0 && id_of(s.queue[0].1) == id {
+    let r = process.stop(p, s.worker);
+    return (r.0, Served(rest(s.queue), 0, false, s.open));
+  }
+  return (p, s with { queue: without_call(s.queue, id, 0, []) });
+}
+
+// The next line of the input
+fn heard(c: console.Console, p: process.Process, me: mcp.Server, s: Served) -> (console.Console, process.Process, Served) {
+  let r = console.read_line(c);
+  match r.1 {
+    None => { return (r.0, p, s with { open: false }); }
+    Some(line) => {
+      match mcp.line_step(me, line) {
+        Silent => { return (r.0, p, s); }
+        Say(t) => {
+          let d = console.say(r.0, t);
+          return (d, p, s);
+        }
+        Cancel(id) => {
+          let x = cancelled(p, s, id);
+          return (r.0, x.0, x.1);
+        }
+        Run(call) => { return (r.0, p, s with { queue: s.queue + [(line, call)] }); }
+      }
+    }
+  }
+}
+
+fn says(call: mcp.Call, o: mcp.Outcome) -> string {
+  mcp.answer(call.id, o)
+}
+
+// The first call of the queue, answered or given to the worker
+fn begun(c: console.Console, p: process.Process, me: mcp.Server, s: Served, args: seq<string>) -> (console.Console, process.Process, Served) {
+  if len(s.queue) == 0 {
+    return (c, p, s);
+  }
+  let line = s.queue[0].0;
+  let call = s.queue[0].1;
+  if call.name == "quod_reference" {
+    let d = console.say(c, says(call, mcp.reference_answer(me, call.args)));
+    return (d, p, s with { queue: rest(s.queue) });
+  }
+  if s.worker > 0 {
+    let q = process.write(p, s.worker, line + "\n");
+    return (c, q, s with { busy: true });
+  }
+  let r = process.start(p, "quod", ["worker"] + args);
+  if r.1 < 0 {
+    let d = console.say(c, says(call, mcp.failed("quod cannot start the quod that answers the calls")));
+    return (d, r.0, s with { queue: rest(s.queue) });
+  }
+  let q = process.write(r.0, r.1, line + "\n");
+  return (c, q, s with { worker: r.1, busy: true });
+}
+
+// A line of the worker that tells the progress of a call: it is not the answer.
+fn is_notice(line: string) -> bool {
+  strings.starts_with(line, "{\"jsonrpc\":\"2.0\",\"method\"")
+}
+
+// How long to wait for the worker before the input is looked at again, in milliseconds
+fn pause() -> nat {
+  20
+}
+
+// What the worker says next, if anything. One that has ended says so at once: its call is answered by a failure.
+fn listened(c: console.Console, p: process.Process, k: clock.Clock, s: Served) -> (console.Console, process.Process, clock.Clock, Served) {
+  let t0 = clock.ticks(k);
+  let r = process.read_line(p, s.worker, pause());
+  let t1 = clock.ticks(t0.0);
+  match r.1 {
+    Some(line) => {
+      let d = console.say(c, line);
+      if is_notice(line) {
+        return (d, r.0, t1.0, s);
+      }
+      return (d, r.0, t1.0, s with { queue: rest(s.queue), busy: false });
+    }
+    None => {
+      if t1.1 - t0.1 >= pause() / 2 || len(s.queue) == 0 {
+        return (c, r.0, t1.0, s);
+      }
+      let d = console.say(c, says(s.queue[0].1, mcp.failed("quod stopped without an answer: this is a defect of quod, please report it with the program")));
+      let q = process.stop(r.0, s.worker);
+      return (d, q.0, t1.0, Served(rest(s.queue), 0, false, s.open));
+    }
+  }
+}
+
+// The input, when something is there
+fn looked(c: console.Console, p: process.Process, me: mcp.Server, s: Served) -> (console.Console, process.Process, Served) {
+  if !s.open {
+    return (c, p, s);
+  }
+  let r = console.ready(c);
+  if !r.1 {
+    return (r.0, p, s);
+  }
+  let x = heard(r.0, p, me, s);
+  return (x.0, x.1, x.2);
+}
+
+// Serves until the input ends and every call is answered. args: the command line, for the worker.
+fn serve(c: console.Console, p: process.Process, k: clock.Clock, me: mcp.Server, args: seq<string>) -> (console.Console, process.Process, clock.Clock) {
+  let mut d = c;
+  let mut q = p;
+  let mut t = k;
+  let mut s = Served([], 0, false, true);
+  let mut left = running.no_end();
+  while left > 0
+    decreases left
+  {
+    left = left - 1;
+    if s.busy {
+      let x = listened(d, q, t, s);
+      let y = looked(x.0, x.1, me, x.3);
+      d = y.0;
+      q = y.1;
+      t = x.2;
+      s = y.2;
+    } else if len(s.queue) > 0 {
+      let x = begun(d, q, me, s, args);
+      d = x.0;
+      q = x.1;
+      s = x.2;
+    } else if s.open {
+      let x = heard(d, q, me, s);
+      d = x.0;
+      q = x.1;
+      s = x.2;
+    } else {
+      left = 0;
+    }
+  }
+  let e = process.stop(q, s.worker);
+  return (d, e.0, t);
+}
+
+// --- the worker --------------------------------------------------------------------------------
+
+// The program of a call: its name in the diagnostics, its text, and whether it is a file; or why there is none
+enum Given {
+  Got(string, string, bool),
+  Missing(mcp.Outcome),
+}
+
+fn given_program(f: files.Files, w: command.World, args: json.Json) -> (files.Files, Given)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+{
+  match mcp.program(args) {
+    Wrong(why) => { return (f, Missing(mcp.failed(why))); }
+    Text(name, text) => { return (f, Got(name, text, false)); }
+    File(path) => {
+      let r = command.read_program(f, w, path);
+      match r.1 {
+        Ok(text) => { return (r.0, Got(path, text, true)); }
+        Err(why) => {
+          return (r.0, Missing(if strings.ends_with(why, " not found") { mcp.not_found(path, w.run.place.cwd) } else { mcp.failed(command.without_error(why)) }));
+        }
+      }
+    }
+  }
+}
+
+// How long a check through the server may take, unless `quod mcp --budget` says otherwise, in seconds
+fn usual_budget() -> nat {
+  60
+}
+
+fn limit(args: json.Json, name: string, given: option.Option<string>, other: nat) -> nat {
+  command.natural(mcp.int_arg(args, name, if command.seconds(given, other) < 0 { other } else { command.seconds(given, other) }))
+}
+
+fn in_ms(seconds: nat) -> nat {
+  seconds * 1000
+}
+
+// The check that a call asks. A program given as a file: its imported modules proved earlier, and unchanged, are not
+// proved again.
+fn asked(o: cli.Opts, args: json.Json, path: string, text: string, only: option.Option<string>, skip_proofs: bool, is_file: bool) -> command.Asked {
+  command.Asked(path, text, only, in_ms(limit(args, "timeout", o.timeout, 10)), limit(args, "budget", o.budget, usual_budget()),
+                o.require_contracts, skip_proofs, is_file && !skip_proofs, o.lock)
+}
+
+// How far the check is, told to the one who gave a token
+fn told(c: console.Console, token: option.Option<json.Json>, at: option.Option<check.Progress>) -> console.Console {
+  match token {
+    None => { return c; }
+    Some(t) => {
+      match at {
+        None => { return c; }
+        Some(x) => {
+          let d = console.say(c, mcp.progress(t, x.done, x.total, x.what));
+          return d;
+        }
+      }
+    }
+  }
+}
+
+// The tasks of a check, one after the other. The server writes nothing while a call runs: an input that has something
+// to say has ended, and the rest of the check is left.
+fn stepped(c: console.Console, p: process.Process, k: clock.Clock, j: check.Job, token: option.Option<json.Json>) -> (console.Console, process.Process, clock.Clock, check.Job) {
+  let mut d = c;
+  let mut q = p;
+  let mut t = k;
+  let mut i = j;
+  let mut left = len(j.tasks);
+  while left > 0
+    decreases left
+  {
+    left = left - 1;
+    if !check.is_done(i) {
+      let r = console.ready(d);
+      let e = told(r.0, token, check.before(i));
+      let x = check.step(q, t, i, r.1);
+      q = x.0;
+      t = x.1;
+      i = x.2;
+      d = told(e, token, check.after(i));
+    }
+  }
+  return (d, q, t, i);
+}
+
+fn verified(c: console.Console, p: process.Process, k: clock.Clock, f: files.Files, w: command.World, a: command.Asked, token: option.Option<json.Json>) -> (console.Console, process.Process, clock.Clock, files.Files, check.Checked) {
+  let x = command.prepared(f, w, a);
+  match check.opened(x.1, x.2) {
+    Over(r) => { return (c, p, k, x.0, r); }
+    Open(b) => {
+      let y = check.begin(k, x.0, b);
+      let z = stepped(c, p, y.0, y.2, token);
+      let e = check.finish(y.1, z.3);
+      return (z.0, z.1, z.2, e.0, e.1);
+    }
+  }
+}
+
+fn modules_from(w: command.World, path: string, beside: seq<string>, ms: seq<string>, k: nat) -> seq<(string, string)>
+  decreases len(ms) - k
+{
+  if k >= len(ms) { [] }
+  else {
+    [(ms[k], if command.is_listed(w, beside, ms[k] + ".quod", 0) { command.beside_program(w, path, ms[k] + ".quod") } else { "standard library" })]
+      + modules_from(w, path, beside, ms, k + 1)
+  }
+}
+
+// The modules a verdict rests on, and where each came from
+fn modules_of(f: files.Files, w: command.World, path: string, p: typed.TProgram) -> (files.Files, seq<(string, string)>)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+{
+  let l = files.list_files(f, command.listed_folder(w, path));
+  return (l.0, modules_from(w, path, l.1, codegen.imported_modules(p), 0));
+}
+
+fn generation(me: mcp.Server, path: string, b: mcp.Build, checks: seq<string>) -> generate.Asked {
+  generate.Asked(b.target, b.options, me.version, path, checks)
+}
+
+fn others(cs: seq<generate.Code>, k: nat) -> seq<(string, string)>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] } else { [(cs[k].module_name, cs[k].text)] + others(cs, k + 1) }
+}
+
+// What quod_build answers of a program that loads
+fn built(me: mcp.Server, path: string, b: mcp.Build, r: check.Checked, p: typed.TProgram, ms: seq<(string, string)>) -> mcp.Outcome {
+  match generate.unproved(r.report, p, b.runtime_checks) {
+    Err(why) => mcp.not_built(me, why, r.report.diags),
+    Ok(checks) =>
+      match generate.code_files(generation(me, path, b, checks), p) {
+        Err(why) => mcp.not_built(me, why, r.report.diags),
+        Ok(cs) =>
+          if len(cs) == 0 { mcp.not_built(me, "not built", r.report.diags) }
+          else { mcp.built(me, r.report, r.seal_note, b.target, checks, cs[0].text, others(cs, 1), ms) },
+      },
+  }
+}
+
+// What a call answers once its program is checked
+fn outcome_of(me: mcp.Server, call: mcp.Call, path: string, text: string, r: check.Checked, ms: seq<(string, string)>) -> mcp.Outcome {
+  if option.is_some(r.failure) { mcp.failed(option.value_or(r.failure, "")) }
+  else if call.name == "quod_run" { ran(call, path, text, r) }
+  else if call.name == "quod_check" { if r.loaded { mcp.checked(me, r.report, r.seal_note, ms) } else { mcp.unchecked(me, r.report.diags) } }
+  else {
+    match r.program {
+      None => mcp.not_loaded(me, r.report.diags),
+      Some(p) =>
+        match mcp.build_options(call.args) {
+          Err(why) => mcp.failed(why),
+          Ok(b) => if r.loaded { built(me, path, b, r, p, ms) } else { mcp.not_loaded(me, r.report.diags) },
+        },
+    }
+  }
+}
+
+fn ran(call: mcp.Call, path: string, text: string, r: check.Checked) -> mcp.Outcome {
+  match r.program {
+    None => mcp.not_run(r.report.diags),
+    Some(p) => if r.loaded { mcp.run(p, path, text, option.value_or(mcp.str_arg(call.args, "function"), ""), call.args) } else { mcp.not_run(r.report.diags) },
+  }
+}
+
+// Why a call cannot be answered whatever its program, or ""
+fn bad_call(call: mcp.Call) -> string {
+  if call.name == "quod_build" { match mcp.build_options(call.args) { Err(why) => why, Ok(_) => "" } } else { "" }
+}
+
+// The answer to a call
+fn worked(c: console.Console, p: process.Process, k: clock.Clock, f: files.Files, w: command.World, o: cli.Opts, me: mcp.Server, call: mcp.Call) -> (console.Console, process.Process, clock.Clock, files.Files, mcp.Outcome) {
+  if bad_call(call) != "" {
+    return (c, p, k, f, mcp.failed(bad_call(call)));
+  }
+  let g = given_program(f, w, call.args);
+  match g.1 {
+    Missing(why) => { return (c, p, k, g.0, why); }
+    Got(path, text, is_file) => {
+      let running_it = call.name == "quod_run";
+      if running_it && !option.is_some(mcp.str_arg(call.args, "function")) {
+        return (c, p, k, g.0, mcp.failed("give the 'function' to run"));
+      }
+      let only: option.Option<string> = if call.name == "quod_check" { mcp.str_arg(call.args, "function") } else { option.None };
+      let r = verified(c, p, k, g.0, w, asked(o, call.args, path, text, only, running_it, is_file), call.token);
+      match r.4.program {
+        None => { return (r.0, r.1, r.2, r.3, outcome_of(me, call, path, text, r.4, [])); }
+        Some(x) => {
+          let m = modules_of(r.3, w, path, x);
+          return (r.0, r.1, r.2, m.0, outcome_of(me, call, path, text, r.4, m.1));
+        }
+      }
+    }
+  }
+}
+
+// Answers the calls that the server sends, one line each, until the input ends.
+fn work(c: console.Console, p: process.Process, k: clock.Clock, f: files.Files, w: command.World, o: cli.Opts, me: mcp.Server) -> (console.Console, files.Files) {
+  let mut d = c;
+  let mut q = p;
+  let mut t = k;
+  let mut g = f;
+  let mut left = running.no_end();
+  while left > 0
+    decreases left
+  {
+    left = left - 1;
+    let l = console.read_line(d);
+    d = l.0;
+    match l.1 {
+      None => { left = 0; }
+      Some(line) => {
+        match mcp.line_step(me, line) {
+          Run(call) => {
+            let x = worked(d, q, t, g, w, o, me, call);
+            q = x.1;
+            t = x.2;
+            g = x.3;
+            d = console.say(x.0, says(call, x.4));
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+  return (d, g);
+}

@@ -799,7 +799,7 @@ What is left before the native `quod` can replace the F# one, as found on 11 Dec
   --check-requires all in Python.
 - The proof cache has the F# key now (the module's name, its file as the F# names it, its text as
   written, the keys of its imports): the native quod and the F# one read each other's entries.
-- `quod mcp`: done (src/bin/quod/mcp.rs). On a session of 33 messages (the protocol, every tool,
+- `quod mcp`: done (selfhost/server.quod). On a session of 33 messages (the protocol, every tool,
   errors of the caller) the responses are those of the F# `quod`, byte for byte, but two: quod_build
   of a program that uses a capability is refused (the runtimes above), and quod_build to Rust gets
   a response (the F# one stops on an incomplete match and sends none). Progress is told before and

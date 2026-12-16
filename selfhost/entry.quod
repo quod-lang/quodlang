@@ -1,0 +1,41 @@
+// quod: what its command line asks, with the capabilities that the host gives.
+import cli
+import clock
+import command
+import console
+import files
+import mcp
+import process
+import rand
+import server
+
+fn myself(w: command.World) -> mcp.Server {
+  mcp.Server(w.version, w.reference)
+}
+
+// `tools` runs z3, curl and the quod of `quod mcp`; `guest` runs the programs that the command line allows to the program
+// of `quod run`.
+fn main(n: console.Console, f: files.Files, tools: process.Process, guest: process.Process, c: clock.Clock, r: rand.Rand, w: command.World, args: seq<string>) -> (console.Console, files.Files, int) {
+  let parsed = cli.parse_options(args);
+  let o = parsed.0;
+  match cli.command(o, parsed.1) {
+    Run(path) => {
+      let x = command.run_command(n, f, tools, guest, c, r, w, o, path);
+      return (x.0, x.1, x.2);
+    }
+    Mcp => {
+      let x = server.serve(n, tools, c, myself(w), args);
+      return (x.0, f, 0);
+    }
+    McpWorker => {
+      let x = server.work(n, tools, c, f, w, o, myself(w));
+      return (x.0, x.1, 0);
+    }
+    _ => {
+      let x = command.out_of(tools, c, f, w, o, cli.command(o, parsed.1));
+      let m = command.all_errors(n, x.1.errors, 0);
+      let e = command.all_said(m, x.1.lines);
+      return (e, x.0, x.1.exit);
+    }
+  }
+}
