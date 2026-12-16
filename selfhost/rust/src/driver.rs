@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use super::quod::quod_rt::{Seq, Map, Set};
 use std::rc::Rc;
-use super::{cache, capabilities, clock, concrete, modules, parser, process, prove, report, seal, smt, store, style, typecheck, typed};
+use super::{cache, capabilities, clock, concrete, json, modules, option, parser, process, prove, report, seal, smt, store, style, typecheck, typed};
 use super::quod::quod_rt::Int;
 fn int(v: i64) -> Int { Int::from(v) }
 
@@ -855,18 +855,29 @@ thread_local! { static STANDARD: RefCell<Set<String>> = RefCell::new(Set::new())
 
 // ---------- what is said of a check (selfhost/report.quod) ----------
 
-fn said(d: &Diagnostic) -> report::Diagnostic {
+pub fn said(d: &Diagnostic) -> report::Diagnostic {
     report::Diagnostic { file: chars(&d.file), fn_name: chars(&d.fn_name), line: int(d.line), col: int(d.col), kind: chars(&d.kind), status: chars(&d.status),
         severity: chars(&d.severity), property_text: chars(&d.property), pairs: d.pairs.iter().map(|(n, v)| (chars(n), chars(v))).collect(), witness: d.witness,
-        reason: chars(&d.reason), message: chars(&d.message) }
+        reason: chars(&d.reason), message: chars(&d.message), evidence: chars(&d.evidence),
+        end_line: int(d.end_line), end_col: int(d.end_col), early: d.form == 0 }
 }
 
-fn reported(r: &Report) -> report::Report {
+pub fn reported(r: &Report) -> report::Report {
     report::Report { diags: r.diags.iter().map(said).collect(), proved: int(r.proved), determined: int(r.determined), with_contract: int(r.with_contract),
         lemmas: int(r.lemmas), not_attempted: int(r.not_attempted), from_cache: int(r.from_cache),
         library: STANDARD.with(|s| s.borrow().iter().map(|m| chars(m)).collect()) }
 }
 
+pub fn seal_of(r: &Report) -> option::Option__string {
+    match &r.seal_note { Some(n) => option::Option__string::Some { f0: chars(n) }, None => option::Option__string::None }
+}
+/// The summary line followed by what it says of the seal, if a lock applies
+pub fn with_seal_note(r: &Report, line: &str) -> String { text(&report::noted(&chars(line), &seal_of(r))) }
+/// The diagnostics shown, as an indented JSON array (--json)
+pub fn diags_json(ds: &[Diagnostic]) -> String {
+    let nl = if cfg!(windows) { "\r\n" } else { "\n" };
+    text(&json::pretty(&report::shown_json(&ds.iter().map(said).collect()), &chars(nl))) + nl
+}
 /// Diagnostics.toBuildText: the format MSBuild reads, one line with a code (QUOD0001...)
 pub fn build_text_of_diag(d: &Diagnostic) -> String { text(&report::build_text(&said(d))) }
 pub fn text_of_diag(d: &Diagnostic) -> String { text(&report::text(&said(d))) }

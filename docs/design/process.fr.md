@@ -13,7 +13,13 @@ La boucle de vérification (2026-12-15) : `selfhost/solver.quod` (la session z3,
 `selfhost/prove.quod` (obligations, essais, complétude, budget), branchés dans le natif et le bac à sable, où
 `driver.rs` ne garde qu'une enveloppe. Le texte des diagnostics, le résumé et le verdict viennent de
 `selfhost/report.quod` ; un contrat y dit que « verified » exige qu'aucun diagnostic ne soit une erreur.
-Reste : les étapes de `verify_with`, le serveur MCP, le programme principal.
+
+Le serveur MCP (2026-12-16) : `selfhost/mcp.quod` (les messages, les arguments, les réponses de chaque outil, la
+recherche d'une section de la référence ; une notification ne reçoit jamais de réponse, c'est prouvé) et
+`selfhost/values.quod` (les valeurs en JSON, et `quod contract`). Réponses identiques à l'ancien serveur sur
+1 031 messages. `json.rs` et `contract.rs` ont disparu ; `mcp.rs` ne garde que les lignes lues, le fil de
+travail et l'annulation, jusqu'au programme principal en Quod (`console.ready`).
+Reste : les étapes de `verify_with`, le programme principal (trouver z3, les commandes), `run.rs`.
 
 **Étape 3 faite** (2026-12-12) : `start`, `write`, `read_line`, `stop` dans `stdlib/process.quod`, les
 runtimes Python, C#, Rust, `quod run` et le rejeu MCP (`{"replies": [...], "answers": [...]}`), F# et natif

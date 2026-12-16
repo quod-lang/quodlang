@@ -8,12 +8,15 @@
 
 use std::io::{IsTerminal, Read, Write};
 
-use super::contract::{data, text_value};
+
 use super::{chars, codegen, driver, text, Opts, VERSION};
 use quodself::{files::Files, store};
 use quodself::eval::{self, Value};
 use quodself::quod::quod_rt::{self, Int, Seq};
 use quodself::typed::{self, Ty};
+
+fn text_value(s: &str) -> Value { quodself::values::of_text(&chars(s)) }
+fn data(name: &str, fields: Vec<Value>) -> Value { Value::VData { f0: chars(name), f1: fields.into_iter().collect() } }
 
 const CAPABILITY_TYPES: [&str; 6] = ["console.Console", "files.Files", "clock.Clock", "rand.Rand", "net.Net", "process.Process"];
 

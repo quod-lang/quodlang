@@ -1,0 +1,701 @@
+// The Model Context Protocol server: JSON-RPC 2.0, one message per line, with the tools quod_check,
+// quod_build, quod_run and quod_reference. What to answer is decided here; the host reads the lines, makes
+// the checks, and stops the one that is cancelled.
+import codegen
+import csharp
+import eval
+import json
+import option
+import report
+import strings
+import typecheck
+import typed
+import values
+
+// --- what a message asks -----------------------------------------------------------------------
+
+// A call of a tool: its id, the tool, its arguments, and the token to tell its progress with, if any.
+struct Call {
+  id: json.Json,
+  name: string,
+  args: json.Json,
+  token: option.Option<json.Json>,
+}
+
+enum Step {
+  // nothing to answer
+  Silent,
+  // the response to write
+  Say(string),
+  // the call of this id (its JSON text) is cancelled
+  Cancel(string),
+  Run(Call),
+}
+
+// What the server says of itself: the version, and the language reference.
+struct Server {
+  version: string,
+  reference: string,
+}
+
+fn str(s: string) -> json.Json {
+  json.JStr(s)
+}
+
+fn response(id: json.Json, key: string, body: json.Json) -> string {
+  json.compact(json.JObj([("jsonrpc", str("2.0")), ("id", id), (key, body)]))
+}
+
+fn error(id: json.Json, number: int, message: string) -> string {
+  response(id, "error", json.JObj([("code", values.num(number)), ("message", str(message))]))
+}
+
+fn result_of(id: json.Json, body: json.Json) -> string {
+  response(id, "result", body)
+}
+
+// The value of a key of the params, and the text of one.
+fn param(msg: json.Json, key: string) -> option.Option<json.Json> {
+  match json.get(msg, "params") {
+    Some(p) => json.get(p, key),
+    None => option.None,
+  }
+}
+
+fn text_at(j: option.Option<json.Json>) -> option.Option<string> {
+  match j {
+    Some(x) => json.str_of(x),
+    None => option.None,
+  }
+}
+
+fn method_of(msg: json.Json) -> string {
+  option.value_or(text_at(json.get(msg, "method")), "")
+}
+
+fn line_step(s: Server, line: string) -> Step {
+  if strings.trim(line) == "" { Silent }
+  else {
+    match json.parse(line) {
+      Ok(msg) => step(s, msg),
+      Err(_) => Say(error(json.JNull, -32700, "parse error")),
+    }
+  }
+}
+
+fn replies(s: Step) -> bool {
+  match s {
+    Say(_) => true,
+    Run(_) => true,
+    _ => false,
+  }
+}
+
+// A message without an id is a notification: it is never answered.
+fn step(s: Server, msg: json.Json) -> Step
+  ensures json.get(msg, "id") == option.None ==> !replies(result)
+  loose (a, b) => true
+{
+  let id = json.get(msg, "id");
+  let request: option.Option<json.Json> = if method_of(msg) == "notifications/cancelled" { param(msg, "requestId") } else { option.None };
+  let stop = cancelled(request);
+  let other = addressed(s, msg, id);
+  if option.is_some(request) {
+    return stop;
+  }
+  return other;
+}
+
+fn cancelled(id: option.Option<json.Json>) -> Step
+  property !replies(result)
+{
+  match id {
+    Some(x) => Cancel(json.compact(x)),
+    None => Silent,
+  }
+}
+
+fn addressed(s: Server, msg: json.Json, id: option.Option<json.Json>) -> Step
+  property id == option.None ==> !replies(result)
+{
+  match id {
+    None => Silent,
+    Some(x) => asked(s, msg, method_of(msg), x),
+  }
+}
+
+fn asked(s: Server, msg: json.Json, method: string, id: json.Json) -> Step {
+  if method == "initialize" { Say(result_of(id, hello(s, option.value_or(text_at(param(msg, "protocolVersion")), "")))) }
+  else if method == "ping" { Say(result_of(id, json.JObj([]))) }
+  else if method == "tools/list" { Say(result_of(id, tools())) }
+  else if method == "tools/call" { called(msg, id, option.value_or(text_at(param(msg, "name")), "(none)")) }
+  else if method == "resources/list" {
+    Say(result_of(id, json.JObj([("resources", json.JArr([json.JObj([("uri", str("quod://reference")), ("name", str("Quod language reference")),
+                                                                   ("mimeType", str("text/markdown"))])]))])))
+  }
+  else if method == "resources/read" { Say(read_resource(s, id, option.value_or(text_at(param(msg, "uri")), "(none)"))) }
+  else { Say(error(id, -32601, "method not found: " + method)) }
+}
+
+fn called(msg: json.Json, id: json.Json, name: string) -> Step {
+  if !(name in set_of(["quod_check", "quod_build", "quod_run", "quod_reference"])) { Say(error(id, -32602, "unknown tool: " + name)) }
+  else { Run(Call(id, name, object_at(param(msg, "arguments")), json.get(object_at(param(msg, "_meta")), "progressToken"))) }
+}
+
+fn object_at(j: option.Option<json.Json>) -> json.Json {
+  match j {
+    Some(x) =>
+      match x {
+        JObj(_) => x,
+        _ => json.JObj([]),
+      },
+    None => json.JObj([]),
+  }
+}
+
+// The version the client asks, when it is one the server speaks; its latest otherwise.
+fn protocol(wanted: string) -> string {
+  if wanted in set_of(["2025-06-18", "2025-03-26", "2024-11-05"]) { wanted } else { "2025-06-18" }
+}
+
+fn hello(s: Server, wanted: string) -> json.Json {
+  json.JObj([("protocolVersion", str(protocol(wanted))),
+             ("capabilities", json.JObj([("tools", json.JObj([])), ("resources", json.JObj([]))])),
+             ("serverInfo", json.JObj([("name", str("quod")), ("version", str(s.version))])),
+             ("instructions", str(instructions()))])
+}
+
+fn read_resource(s: Server, id: json.Json, uri: string) -> string {
+  if uri == "quod://reference" {
+    result_of(id, json.JObj([("contents", json.JArr([json.JObj([("uri", str(uri)), ("mimeType", str("text/markdown")), ("text", str(s.reference))])]))]))
+  }
+  else { error(id, -32002, "resource not found: " + uri) }
+}
+
+// What is told after each function: how far the check is, as a number the host writes.
+fn progress(token: json.Json, at: string, total: int, what: string) -> string {
+  json.compact(json.JObj([("jsonrpc", str("2.0")), ("method", str("notifications/progress")),
+    ("params", json.JObj([("progressToken", token), ("progress", json.JNum(at)), ("total", values.num(total)), ("message", str(what))]))]))
+}
+
+// --- the answer of a tool ----------------------------------------------------------------------
+
+// A text for the agent, the same facts as JSON, and whether the tool could not do its job.
+struct Outcome {
+  text: string,
+  structured: json.Json,
+  is_error: bool,
+}
+
+fn answer(id: json.Json, o: Outcome) -> string {
+  result_of(id, json.JObj([("content", json.JArr([json.JObj([("type", str("text")), ("text", str(o.text))])])),
+                           ("structuredContent", o.structured), ("isError", json.JBool(o.is_error))]))
+}
+
+fn failed(message: string) -> Outcome {
+  Outcome(message, json.JObj([("error", str(message))]), true)
+}
+
+// --- the arguments of a tool -------------------------------------------------------------------
+
+fn str_arg(args: json.Json, name: string) -> option.Option<string> {
+  text_at(json.get(args, name))
+}
+
+// An integer argument that a 64-bit integer holds.
+fn int_arg(args: json.Json, name: string, other: int) -> int {
+  match json.get(args, name) {
+    Some(j) =>
+      match json.int_of(j) {
+        Some(n) => if n >= -9223372036854775808 && n <= 9223372036854775807 { n } else { other },
+        None => other,
+      },
+    None => other,
+  }
+}
+
+enum Given {
+  // its name in the diagnostics, and its text
+  Text(string, string),
+  File(string),
+  Wrong(string),
+}
+
+// The program of a call: `source` (the text) or `path` (a file).
+fn program(args: json.Json) -> Given {
+  match str_arg(args, "source") {
+    Some(s) =>
+      if option.is_some(str_arg(args, "path")) { Wrong("give 'source' or 'path', not both: the verdict would be on one of them only") }
+      else { Text(option.value_or(str_arg(args, "file_name"), "input.quod"), s) },
+    None =>
+      match str_arg(args, "path") {
+        Some(p) => File(p),
+        None => Wrong("give the program as 'source' (its text) or 'path' (a file)"),
+      },
+  }
+}
+
+fn not_found(path: string, folder: string) -> Outcome {
+  failed("file not found: " + path + " (relative to " + folder + ")")
+}
+
+struct Build {
+  target: string,
+  options: csharp.Options,
+  runtime_checks: bool,
+}
+
+// What quod_build is asked to generate.
+fn build_options(args: json.Json) -> option.Result<Build, string> {
+  build_target(args, option.value_or(str_arg(args, "target"), "python"))
+}
+
+fn build_target(args: json.Json, target: string) -> option.Result<Build, string> {
+  if !(target in set_of(["python", "csharp", "rust"])) { option.Err("unknown target '" + target + "' (python, csharp or rust)") }
+  else if target == "csharp" { build_csharp(args, str_arg(args, "csharp_version")) }
+  else { option.Ok(built_as(args, target, csharp.latest_lang_version())) }
+}
+
+fn build_csharp(args: json.Json, version: option.Option<string>) -> option.Result<Build, string> {
+  match version {
+    None => option.Ok(built_as(args, "csharp", csharp.latest_lang_version())),
+    Some(v) =>
+      match csharp.parse_lang_version(v) {
+        Ok(lang) => option.Ok(built_as(args, "csharp", lang)),
+        Err(why) => option.Err(why),
+      },
+  }
+}
+
+fn built_as(args: json.Json, target: string, lang: nat) -> Build {
+  Build(target, csharp.Options(option.value_or(str_arg(args, "namespace"), "Quod.Generated"), str_arg(args, "check_requires") == option.Some("all"),
+                               lang, str_arg(args, "int") == option.Some("big")),
+        json.get(args, "runtime_checks") == option.Some(json.JBool(true)))
+}
+
+// --- checking and building ---------------------------------------------------------------------
+
+// A summary line, followed by the version of quod that produced it.
+fn stamped(s: Server, line: string) -> string {
+  line + " [quod " + s.version + "]"
+}
+
+// Are they all about sealed contracts? Those are told as such, not as syntax or type errors.
+fn sealed_only(ds: seq<report.Diagnostic>, k: nat) -> bool
+  decreases len(ds) - k
+{
+  if k >= len(ds) { len(ds) > 0 } else { strings.starts_with(ds[k].status, "sealed-") && sealed_only(ds, k + 1) }
+}
+
+fn modules_line(ms: seq<(string, string)>) -> string {
+  if len(ms) == 0 { "" } else { "\nmodules: " + strings.join(module_texts(ms, 0), ", ") }
+}
+
+fn module_texts(ms: seq<(string, string)>, k: nat) -> seq<string>
+  decreases len(ms) - k
+{
+  if k >= len(ms) { [] } else { [ms[k].0 + " (" + ms[k].1 + ")"] + module_texts(ms, k + 1) }
+}
+
+// The texts of the diagnostics, then the line.
+fn under(ds: seq<report.Diagnostic>, line: string) -> string {
+  if len(report.shown_texts(ds, 0)) == 0 { line } else { strings.join(report.shown_texts(ds, 0), "\n") + "\n" + line }
+}
+
+fn count_text(ds: seq<report.Diagnostic>) -> string {
+  strings.int_to_string(len(ds))
+}
+
+// The answer of quod_check when the program does not load or type-check.
+fn unchecked(s: Server, ds: seq<report.Diagnostic>) -> Outcome {
+  unchecked_as(ds, stamped(s, "rejected: " + count_text(ds) + (if sealed_only(ds, 0) { " sealed contract(s) changed" } else { " syntax or type error(s)" })
+                              + "; nothing was proved"))
+}
+
+fn unchecked_as(ds: seq<report.Diagnostic>, line: string) -> Outcome {
+  Outcome(strings.join(report.shown_texts(ds, 0), "\n") + "\n" + line,
+          json.JObj([("verified", json.JBool(false)), ("summary", str(line)), ("diagnostics", report.shown_json(ds))]), false)
+}
+
+// The answer of quod_check; modules: the imported ones, and where each came from.
+fn checked(s: Server, r: report.Report, seal: option.Option<string>, modules: seq<(string, string)>) -> Outcome {
+  checked_as(r, stamped(s, report.noted(report.verdict(r), seal)), modules)
+}
+
+fn checked_as(r: report.Report, line: string, modules: seq<(string, string)>) -> Outcome {
+  Outcome(under(r.diags, line) + modules_line(modules),
+          json.JObj([("verified", json.JBool(report.verified(r.diags))), ("summary", str(line)), ("modules", json.JObj(report.pairs_json(modules, 0))),
+                     ("diagnostics", report.shown_json(r.diags))]), false)
+}
+
+fn not_built(s: Server, why: string, ds: seq<report.Diagnostic>) -> Outcome {
+  Outcome(under(ds, stamped(s, why)),
+          json.JObj([("built", json.JBool(false)), ("summary", str(stamped(s, why))), ("diagnostics", report.shown_json(ds))]), false)
+}
+
+// The answer of quod_build when the program does not load or type-check.
+fn not_loaded(s: Server, ds: seq<report.Diagnostic>) -> Outcome {
+  not_built(s, "not built: " + count_text(ds) + (if sealed_only(ds, 0) { " sealed contract(s) changed" } else { " syntax or type error(s)" }), ds)
+}
+
+// The answer of quod_build: its code, then that of the modules, as (name, text).
+fn built(s: Server, r: report.Report, seal: option.Option<string>, target: string, unproved: seq<string>, code: string,
+         imported: seq<(string, string)>, modules: seq<(string, string)>) -> Outcome {
+  built_line(r, stamped(s, report.noted("built (" + report.summary(r) + ")"
+                 + (if len(unproved) == 0 { "" } else { "; not fully proved, contracts checked at run time in: " + strings.join(unproved, ", ") }), seal)),
+             target, unproved, code, imported, modules)
+}
+
+fn built_line(r: report.Report, line: string, target: string, unproved: seq<string>, code: string,
+              imported: seq<(string, string)>, modules: seq<(string, string)>) -> Outcome {
+  Outcome(line + "\n\n" + code + module_codes(imported, 0),
+          json.JObj([("built", json.JBool(true)), ("summary", str(line)), ("language", str(target)), ("code", str(code)),
+                     ("modules", json.JObj(report.pairs_json(modules, 0))), ("imported", json.JObj(report.pairs_json(imported, 0))),
+                     ("runtime_checked", json.JArr(strs(unproved, 0))), ("diagnostics", report.shown_json(r.diags))]), false)
+}
+
+fn module_codes(ms: seq<(string, string)>, k: nat) -> string
+  decreases len(ms) - k
+{
+  if k >= len(ms) { "" } else { "\n\n--- module " + ms[k].0 + " ---\n\n" + ms[k].1 + module_codes(ms, k + 1) }
+}
+
+fn strs(xs: seq<string>, k: nat) -> seq<json.Json>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [str(xs[k])] + strs(xs, k + 1) }
+}
+
+// --- running one function ----------------------------------------------------------------------
+
+// The answer of quod_run when the program does not load or type-check.
+fn not_run(ds: seq<report.Diagnostic>) -> Outcome {
+  failed("the program " + (if typing(ds, 0) { "does not type-check" } else { "does not parse or import" }) + ":\n" + strings.join(report.shown_texts(ds, 0), "\n"))
+}
+
+fn typing(ds: seq<report.Diagnostic>, k: nat) -> bool
+  decreases len(ds) - k
+{
+  k < len(ds) && (ds[k].kind == "type" || typing(ds, k + 1))
+}
+
+// A function to run: its file and its text, the function, its arguments.
+struct Job {
+  file: string,
+  source: string,
+  f: typed.TFn,
+  args: seq<eval.Value>,
+}
+
+// Run one function on given arguments with the evaluator, checking every obligation on the way.
+fn run(p: typed.TProgram, file: string, source: string, name: string, args: json.Json) -> Outcome {
+  match values.find_fn(p.fns, name, 0) {
+    None => failed("no function '" + name + "' (there are: " + strings.join(fn_names(p.fns, 0), ", ") + ")"),
+    Some(f) => run_fn(p, file, source, f, values.given_items(args, "args")),
+  }
+}
+
+fn fn_names(fs: seq<typed.TFn>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k].name] + fn_names(fs, k + 1) }
+}
+
+fn param_texts(ps: seq<typed.TParam>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k].name + ": " + codegen.ty_text(ps[k].ty)] + param_texts(ps, k + 1) }
+}
+
+// "an int", "a nat": a type in a sentence.
+fn a_type(t: typed.Ty) -> string {
+  (if strings.starts_with(codegen.ty_text(t), "i") { "an " } else { "a " }) + codegen.ty_text(t)
+}
+
+fn run_fn(p: typed.TProgram, file: string, source: string, f: typed.TFn, given: seq<json.Json>) -> Outcome {
+  if len(given) != len(f.params) {
+    failed("'" + f.name + "' takes " + strings.int_to_string(len(f.params)) + " argument(s): " + strings.join(param_texts(f.params, 0), ", "))
+  }
+  else {
+    match values.arguments(f.params, given, 0, []) {
+      Err(k) =>
+        if k < len(f.params) && k < len(given) {
+          failed("argument '" + f.params[k].name + "' is not " + a_type(f.params[k].ty) + ": " + json.compact(given[k]))
+        }
+        else { failed("an argument does not fit its type") },
+      Ok(vs) => run_on(values.context(p, false), Job(file, unix(source, 0), f, vs)),
+    }
+  }
+}
+
+fn outcome(status: string, text: string, more: seq<(string, json.Json)>) -> Outcome {
+  Outcome(text, json.JObj([("status", str(status))] + more), false)
+}
+
+fn shown(v: eval.Value) -> string {
+  eval.value_text(values.deep(), v)
+}
+
+fn run_on(cx: eval.Cx, j: Job) -> Outcome {
+  let bad = values.first_unfit(cx, j.f.params, j.args, 0);
+  if bad < len(j.f.params) && bad < len(j.args) {
+    outcome("invalid-input", "argument '" + j.f.params[bad].name + "' = " + shown(j.args[bad]) + " is not " + a_type(j.f.params[bad].ty), [])
+  }
+  else { run_fit(cx, j, first_false(cx, j.f.pre, 0, eval.param_env(j.f.params, j.args, 0, map_of([])))) }
+}
+
+fn run_fit(cx: eval.Cx, j: Job, no: nat) -> Outcome {
+  if no < len(j.f.pre) {
+    outcome("requires-false", "the requires #" + strings.int_to_string(no + 1) + " does not hold for these arguments: " + typecheck.etext(cx.data, j.f.pre[no]),
+            [("requires", values.num(no + 1))])
+  }
+  else { ran(cx, j, eval.run(cx with { checking: true }, values.deep(), j.f, j.args, eval.fresh())) }
+}
+
+// The first clause that is not true, or how many there are.
+fn first_false(cx: eval.Cx, es: seq<typed.TExpr>, k: nat, env: map<string, eval.Value>) -> nat
+  decreases len(es) - k
+{
+  if k >= len(es) { len(es) } else if values.holds(cx, es[k], env) != option.Some(true) { k } else { first_false(cx, es, k + 1, env) }
+}
+
+fn ran(cx: eval.Cx, j: Job, r: eval.R) -> Outcome {
+  match r {
+    Ok(v, _) => returned(j, v),
+    Returned(v, _, _, _) => returned(j, v),
+    Broken(label, start, _, _) => broken(cx, j, label, place(j.source, start, 0, 1, 0)),
+    Cannot(why, _) => outcome("not-evaluated", "could not run '" + j.f.name + "': " + why, [("reason", str(why))]),
+  }
+}
+
+fn returned(j: Job, v: eval.Value) -> Outcome {
+  outcome("ok", j.f.name + " returns " + (if j.f.ret == values.text_ty() && v == eval.VSeq([]) { "\"\"" } else { shown(v) }),
+          [("result", values.write_typed(values.deep(), j.f.ret, v))])
+}
+
+// The text with the line ends of Windows as those of Unix: the positions count them so.
+fn unix(s: string, k: nat) -> string
+  decreases len(s) - k
+{
+  if k >= len(s) { "" }
+  else if s[k] == '\r' && k + 1 < len(s) && s[k + 1] == '\n' { unix(s, k + 1) }
+  else { [s[k]] + unix(s, k + 1) }
+}
+
+// A position of the source: its line, its column (from 1), and where its line starts.
+struct Place {
+  line: nat,
+  col: nat,
+  start: nat,
+}
+
+fn place(s: string, at: nat, k: nat, line: nat, start: nat) -> Place
+  requires start <= k
+  decreases len(s) - k
+{
+  if k >= at || k >= len(s) { Place(line, k - start + 1, start) }
+  else if s[k] == '\n' { place(s, at, k + 1, line + 1, k + 1) }
+  else { place(s, at, k + 1, line, start) }
+}
+
+fn line_from(s: string, k: nat) -> string
+  decreases len(s) - k
+{
+  if k >= len(s) || s[k] == '\n' { "" } else { [s[k]] + line_from(s, k + 1) }
+}
+
+// The number of the ensures that a label names, or 0.
+fn ensures_of(label: string, f: typed.TFn) -> nat {
+  if strings.starts_with(label, "postcondition (ensures #") && len(label) > 24 { clause(label[24..len(label) - 1], f) } else { 0 }
+}
+
+fn clause(n: string, f: typed.TFn) -> nat {
+  if strings.is_int(n) && strings.parse_int(n) >= 1 && strings.parse_int(n) <= len(f.post) { strings.parse_int(n) } else { 0 }
+}
+
+// What was broken: the clause of a postcondition, with the value returned; else the line of the source.
+fn broken(cx: eval.Cx, j: Job, label: string, at: Place) -> Outcome {
+  let k = ensures_of(label, j.f);
+  if k >= 1 && k <= len(j.f.post) {
+    violation(j, label, at, typecheck.etext(cx.data, j.f.post[k - 1]), value_returned(eval.run(cx, values.deep(), j.f, j.args, eval.fresh())))
+  }
+  else { violation(j, label, at, strings.trim(line_from(j.source, at.start)), option.None) }
+}
+
+fn value_returned(r: eval.R) -> option.Option<eval.Value> {
+  match r {
+    Ok(v, _) => option.Some(v),
+    Returned(v, _, _, _) => option.Some(v),
+    _ => option.None,
+  }
+}
+
+fn shown_all(vs: seq<eval.Value>, k: nat) -> seq<string>
+  decreases len(vs) - k
+{
+  if k >= len(vs) { [] } else { [shown(vs[k])] + shown_all(vs, k + 1) }
+}
+
+fn violation(j: Job, label: string, at: Place, what: string, v: option.Option<eval.Value>) -> Outcome {
+  outcome("violation",
+    j.file + "(" + strings.int_to_string(at.line) + "," + strings.int_to_string(at.col) + "): " + j.f.name + "(" + strings.join(shown_all(j.args, 0), ", ") + ")"
+    + returned_text(v) + label + " fails: `" + what + "`",
+    [("property", str(label)), ("text", str(what))] + returned_json(v) + [("line", values.num(at.line)), ("col", values.num(at.col))])
+}
+
+fn returned_text(v: option.Option<eval.Value>) -> string {
+  match v {
+    Some(x) => " returned " + shown(x) + ", but ",
+    None => ": ",
+  }
+}
+
+fn returned_json(v: option.Option<eval.Value>) -> seq<(string, json.Json)> {
+  match v {
+    Some(x) => [("returned", values.write(values.deep(), x))],
+    None => [],
+  }
+}
+
+// --- the language reference --------------------------------------------------------------------
+
+fn level(line: string) -> nat {
+  if strings.starts_with(line, "### ") { 3 } else if strings.starts_with(line, "## ") { 2 } else { 0 }
+}
+
+// The first heading, from the k-th line on, that contains a title (in lower case), or how many lines there are.
+fn heading(lines: seq<string>, title: string, k: nat) -> nat
+  decreases len(lines) - k
+{
+  if k >= len(lines) { len(lines) }
+  else if level(lines[k]) > 0 && strings.find(csharp.lower_text(lines[k], 0), title) >= 0 { k }
+  else { heading(lines, title, k + 1) }
+}
+
+// The lines from the k-th to the next heading of a level, or of one above.
+fn until_heading(lines: seq<string>, most: nat, k: nat) -> seq<string>
+  decreases len(lines) - k
+{
+  if k >= len(lines) || (level(lines[k]) > 0 && level(lines[k]) <= most) { [] } else { [lines[k]] + until_heading(lines, most, k + 1) }
+}
+
+fn headings(lines: seq<string>, k: nat) -> seq<string>
+  decreases len(lines) - k
+{
+  if k >= len(lines) { [] } else { (if level(lines[k]) > 0 { [lines[k]] } else { [] }) + headings(lines, k + 1) }
+}
+
+// The first n characters, without the spaces and the line ends that close them.
+fn trim_end(s: string, n: nat) -> string
+  requires n <= len(s)
+  decreases n
+{
+  if n > 0 && strings.is_space(s[n - 1]) { trim_end(s, n - 1) } else { s[..n] }
+}
+
+fn section(lines: seq<string>, title: string, k: nat) -> option.Result<string, string> {
+  if k >= len(lines) { option.Err("no section '" + title + "'; the sections are:\n" + strings.join(headings(lines, 0), "\n")) }
+  else { option.Ok(closed(strings.join([lines[k]] + until_heading(lines, level(lines[k]), k + 1), "\n"))) }
+}
+
+fn closed(body: string) -> string {
+  trim_end(body, len(body)) + "\n"
+}
+
+// The reference, or the first section whose heading contains a title; else the sections there are.
+fn reference(all: string, title: string) -> option.Result<string, string> {
+  if title == "" { option.Ok(all) }
+  else { section(strings.split(all, '\n'), title, heading(strings.split(all, '\n'), csharp.lower_text(title, 0), 0)) }
+}
+
+fn reference_answer(s: Server, args: json.Json) -> Outcome {
+  match reference(s.reference, option.value_or(str_arg(args, "section"), "")) {
+    Ok(t) => Outcome(t, json.JObj([("reference", str(t))]), false),
+    Err(why) => failed(why),
+  }
+}
+
+// --- the tools, as they are announced ----------------------------------------------------------
+
+// What the arguments of a tool may be: the schemas are sent as they are written here.
+fn program_properties() -> string {
+  "\"source\": {\"type\": \"string\", \"description\": \"The Quod program, as text\"},\"path\": {\"type\": "
+  + "\"string\", \"description\": \"Or a .quod file: an absolute path, or one relative to the server's working "
+  + "directory (the folder the client started it in; a file not found names it)\"},\"file_name\": {\"type\": "
+  + "\"string\", \"description\": \"The name shown in diagnostics when 'source' is given\"}"
+}
+
+fn budget_properties() -> string {
+  "\"timeout\": {\"type\": \"integer\", \"description\": \"Seconds per proof obligation (default "
+  + "10)\"},\"budget\": {\"type\": \"integer\", \"description\": \"Seconds for the whole check (default 60, 0 "
+  + "for none): obligations left when it is used up are reported as not attempted\"}"
+}
+
+fn tool(name: string, description: string, schema: string) -> json.Json {
+  json.JObj([("name", str(name)), ("description", str(description)), ("inputSchema", json.JRaw(schema))])
+}
+
+fn check_tool() -> json.Json {
+  tool("quod_check",
+    "Check a Quod program: types, proofs of every contract with the z3 solver, and completeness (each contract "
+    + "must determine its result). Before the solver, each function runs on small inputs: a broken obligation "
+    + "comes with a confirmed counterexample. Returns the diagnostics and a summary line that starts with "
+    + "'verified' or 'rejected'. Fix the program until it is verified.",
+    "{\"type\": \"object\", \"properties\": {"
+    + program_properties()
+    + ","
+    + budget_properties()
+    + ",\"function\": {\"type\": \"string\", \"description\": \"Prove this function only (lib.f for one of "
+    + "module lib), the others taken as proved: quicker while working on one function of a large program. The "
+    + "summary says so; check the whole program at the end\"}}}")
+}
+
+fn build_tool() -> json.Json {
+  tool("quod_build",
+    "Check a Quod program, then generate its Python module or C# class (returned as text, no file is written). "
+    + "Only a verified program is built, unless runtime_checks is true: the contracts that are not proved are "
+    + "then checked at run time (an underspecified contract still blocks the build).",
+    "{\"type\": \"object\", \"properties\": {"
+    + program_properties()
+    + ","
+    + budget_properties()
+    + ",\"target\": {\"type\": \"string\", \"enum\": [\"python\", \"csharp\", \"rust\"]}, \"runtime_checks\": "
+    + "{\"type\": \"boolean\"}, \"namespace\": {\"type\": \"string\", \"description\": \"C#: the namespace of "
+    + "the class\"}, \"check_requires\": {\"type\": \"string\", \"enum\": [\"all\"], \"description\": \"Also "
+    + "check the quantified requires when a public function is called\"},\"csharp_version\": {\"type\": "
+    + "\"string\", \"description\": \"The C# the generated code is written in (target csharp): 7.3 for .NET "
+    + "Framework 4.7.2, or 8 to 14; latest by default\"}, \"int\": {\"type\": \"string\", \"enum\": [\"64\", "
+    + "\"big\"], \"description\": \"Quod's int in the generated code (target csharp): 64, a checked 64-bit "
+    + "integer whose overflow throws (default), or big, exact at any size (BigInteger)\"}}}")
+}
+
+fn run_tool() -> json.Json {
+  tool("quod_run",
+    "Run one function of a Quod program on given arguments, checking every assertion, invariant, bound and "
+    + "contract on the way, without the solver. Integers are JSON numbers (or strings for big ones), sequences "
+    + "and tuples are arrays. Returns the result, or the obligation that fails, with its text (and the value "
+    + "returned, for a postcondition).",
+    "{\"type\": \"object\", \"properties\": {"
+    + program_properties()
+    + ",\"function\": {\"type\": \"string\"}, \"args\": {\"type\": \"array\", \"description\": \"One JSON value "
+    + "per parameter, in order\"}}, \"required\": [\"function\"]}")
+}
+
+fn reference_tool() -> json.Json {
+  tool("quod_reference",
+    "The Quod language reference: syntax, types, contracts, lemmas, verification, completeness, diagnostics, "
+    + "command line. Read it before writing Quod. Give a section title (e.g. 'Hints and lemmas', 'Contract "
+    + "style') to get only that section.",
+    "{\"type\": \"object\", \"properties\": {\"section\": {\"type\": \"string\"}}}")
+}
+
+fn tools() -> json.Json {
+  json.JObj([("tools", json.JArr([check_tool(), build_tool(), run_tool(), reference_tool()]))])
+}
+
+fn instructions() -> string {
+  "Quod is a language in which every function carries a contract that the compiler proves, and every "
+  + "contract must determine its result. To write a function in Quod: read quod_reference once, write the "
+  + "program, call quod_check until it says 'verified' (a counterexample shows the inputs that break the code "
+  + "or the contract), then quod_build to get the Python module."
+}

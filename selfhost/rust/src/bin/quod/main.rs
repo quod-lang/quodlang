@@ -15,8 +15,6 @@ use quodself::{codegen, csharp, option, runtimes, rust};
 
 mod stdlib { include!(concat!(env!("OUT_DIR"), "/stdlib.rs")); }
 mod reference;
-mod json;
-mod contract;
 mod mcp;
 mod run;
 
@@ -233,7 +231,7 @@ fn parse_options(args: &[String]) -> (Opts, Vec<String>) {
 
 /// Program.report: the diagnostics shown, as JSON or as text on the error output (notes are in the summary)
 fn report_diags(o: &Opts, ds: &[Diagnostic]) {
-    if o.json { print!("{}{}", json::pretty(&json::Json::Arr(ds.iter().filter(|d| d.severity == "error" || !d.file.replace('\\', "/").starts_with("stdlib/")).map(mcp::diagnostic).collect())), if cfg!(windows) { "\r\n" } else { "\n" }); }
+    if o.json { print!("{}", driver::diags_json(ds)); }
     else {
         for d in ds.iter().filter(|d| d.severity != "info" && (d.severity == "error" || !d.file.replace('\\', "/").starts_with("stdlib/"))) {
             eprintln!("{}", if o.msbuild { driver::build_text_of_diag(d) } else { driver::text_of_diag(d) });
@@ -301,7 +299,7 @@ fn parse_command(path: &str, o: &Opts) -> i32 {
         }
         quodself::parser::Outcome::Rejected { f0, f1 } => driver::syntax_diagnostics(driver::plain_error(path, &src, &f1, "parse", text(&f0), String::new()), &src),
     };
-    if o.json { print!("{}{}", json::pretty(&json::Json::Arr(ds.iter().map(mcp::diagnostic).collect())), if cfg!(windows) { "\r\n" } else { "\n" }); }
+    if o.json { print!("{}", driver::diags_json(&ds)); }
     else { for d in &ds { eprintln!("{}", if o.msbuild { driver::build_text_of_diag(d) } else { driver::text_of_diag(d) }); } }
     1
 }
@@ -320,14 +318,14 @@ fn run(a: Vec<String>) -> i32 {
             if !std::path::Path::new(file).is_file() { eprintln!("error: {} not found", file); return 2; }
             let prog = match load_program(file) { Some(p) => p, None => { eprintln!("error: the program has type errors"); return 1; } };
             let cases_text = match std::fs::read_to_string(cases) { Ok(t) => t, Err(e) => { eprintln!("error: {}: {}", cases, e); return 2; } };
-            match contract::cases(&prog, o.function.as_ref().unwrap(), &cases_text) {
-                Ok(t) => { println!("{}", t); 0 }
-                Err(why) => { eprintln!("error: {}", why); 1 }
+            match quodself::values::cases(&prog, &chars(o.function.as_ref().unwrap()), &chars(&cases_text)) {
+                option::Result__string__string::Ok { f0 } => { println!("{}", text(&f0)); 0 }
+                option::Result__string__string::Err { f0 } => { eprintln!("error: {}", text(&f0)); 1 }
             }
         }
-        ["reference", title @ ..] => match reference::text(if title.is_empty() { None } else { Some(title.join(" ")) }) {
-            Ok(t) => { print!("{}", t); 0 }
-            Err(why) => { eprintln!("{}", why); 2 }
+        ["reference", title @ ..] => match quodself::mcp::reference(&chars(&reference::whole()), &chars(&title.join(" "))) {
+            option::Result__string__string::Ok { f0 } => { print!("{}", text(&f0)); 0 }
+            option::Result__string__string::Err { f0 } => { eprintln!("{}", text(&f0)); 2 }
         },
         ["mcp"] => mcp::serve(&o),
         ["seal", file] => seal_command(file, &o),
@@ -422,7 +420,7 @@ fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
     let ok = r.loaded && !r.diags.iter().any(|d| d.severity == "error");
     if json {
         // Diagnostics.toJson: the diagnostics shown, as an array (the summary is not written)
-        print!("{}{}", json::pretty(&json::Json::Arr(shown(&r).map(mcp::diagnostic).collect())), if cfg!(windows) { "\r\n" } else { "\n" });
+        print!("{}", driver::diags_json(&r.diags));
     } else {
         for d in shown(&r) { if d.severity != "info" { eprintln!("{}", if msbuild { driver::build_text_of_diag(d) } else { driver::text_of_diag(d) }); } }
     }
@@ -431,7 +429,7 @@ fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
     }
     if command == "check" {
         if !json {
-            let line = mcp::with_seal_note(&r, format!("{}: {}", if ok { "verified" } else { "rejected" }, driver::summary(&r)));
+            let line = driver::with_seal_note(&r, &format!("{}: {}", if ok { "verified" } else { "rejected" }, driver::summary(&r)));
             if ok { println!("{}", line); } else { eprintln!("{}", line); }
         }
         return if ok { 0 } else { 1 };

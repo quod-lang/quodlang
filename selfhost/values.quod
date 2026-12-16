@@ -1,0 +1,471 @@
+// Values as JSON: the arguments of quod_run and the cases of `quod contract`, read as values of a type, and
+// the values written back. Integers are numbers, or strings for those past 64 bits; sequences, tuples and sets are
+// arrays; a map is an array of pairs; a capability is given and shown as its model.
+import codegen
+import eval
+import json
+import option
+import smt
+import strings
+import typed
+
+// More than any evaluation or any type needs: a bound for the recursion, not a limit.
+fn deep() -> nat {
+  1000000000
+}
+
+fn text_ty() -> typed.Ty {
+  typed.TSeq(typed.TChar)
+}
+
+// --- reading -----------------------------------------------------------------------------------
+
+fn codes(s: string, k: nat) -> seq<eval.Value>
+  decreases len(s) - k
+{
+  if k >= len(s) { [] } else { [eval.VChar(code(s[k]))] + codes(s, k + 1) }
+}
+
+fn of_text(s: string) -> eval.Value {
+  eval.VSeq(codes(s, 0))
+}
+
+fn is_int_ty(t: typed.Ty) -> bool {
+  t == typed.TInt || t == typed.TNat || t == typed.TI32 || t == typed.TI64
+}
+
+fn int_value(s: string) -> option.Option<eval.Value> {
+  let t = strings.trim(s);
+  if strings.is_int(t) { option.Some(eval.VInt(strings.parse_int(t))) } else { option.None }
+}
+
+// The value of type t that j writes, a capability given as its model; None when j is not one.
+fn read(t: typed.Ty, j: json.Json) -> option.Option<eval.Value>
+  decreases j, 3, 0
+{
+  match t {
+    TData(name) => read_capability(name, j),
+    _ => read_plain(t, j),
+  }
+}
+
+fn read_capability(name: string, j: json.Json) -> option.Option<eval.Value>
+  decreases j, 2, 0
+{
+  match j {
+    // the lines it will read; or {"written": [...], "input": [...]}, for a contract
+    JArr(_) =>
+      if name == "console.Console" { wrapped(name, [], read_plain(typed.TSeq(text_ty()), j), [eval.VSeq([])]) }
+      // the answers it will get: [[200, "body"]]
+      else if name == "net.Net" { wrapped(name, [eval.VSeq([])], read_plain(typed.TSeq(typed.TTuple([typed.TInt, text_ty()])), j), []) }
+      else { option.None },
+    JNum(n) =>
+      if name == "clock.Clock" || name == "rand.Rand" { wrapped(name, [], int_value(n), []) } else { option.None },
+    JObj(kv) =>
+      if name == "files.Files" { wrapped(name, [], files_read(kv, 0, eval.VMap([], [])), []) }
+      else if name == "console.Console" {
+        both(name, [], part(typed.TSeq(text_ty()), j, "written", 0), part(typed.TSeq(text_ty()), j, "input", 0))
+      }
+      // what a Process will get: {"replies": [[0, "output", "error output"]], "answers": [[1, "a line"]]}, both optional:
+      // quod_run never runs a program
+      else if name == "process.Process" && only_keys(kv, 0) {
+        both(name, [eval.VSeq([]), eval.VSeq([]), eval.VSeq([])],
+             part(typed.TSeq(typed.TTuple([typed.TInt, text_ty(), text_ty()])), j, "replies", 0),
+             part(typed.TSeq(typed.TTuple([typed.TInt, text_ty()])), j, "answers", 0))
+      }
+      else { option.None },
+    _ => option.None,
+  }
+}
+
+fn wrapped(name: string, before: seq<eval.Value>, v: option.Option<eval.Value>, after: seq<eval.Value>) -> option.Option<eval.Value> {
+  match v {
+    Some(x) => option.Some(eval.VData(name, before + [x] + after)),
+    None => option.None,
+  }
+}
+
+fn both(name: string, before: seq<eval.Value>, a: option.Option<eval.Value>, b: option.Option<eval.Value>) -> option.Option<eval.Value> {
+  match a {
+    Some(x) => wrapped(name, before + [x], b, []),
+    None => option.None,
+  }
+}
+
+fn only_keys(kv: seq<(string, json.Json)>, k: nat) -> bool
+  decreases len(kv) - k
+{
+  k >= len(kv) || (kv[k].0 in set_of(["replies", "answers"]) && only_keys(kv, k + 1))
+}
+
+// The value of a key of an object, the empty sequence when it is not given.
+fn part(t: typed.Ty, j: json.Json, key: string, k: nat) -> option.Option<eval.Value>
+  decreases j, 1, len(json.members_of(j)) - k
+{
+  match j {
+    JObj(kv) =>
+      if k >= len(kv) { option.Some(eval.VSeq([])) }
+      else if kv[k].0 == key { read_plain(t, kv[k].1) }
+      else { part(t, j, key, k + 1) },
+    _ => option.Some(eval.VSeq([])),
+  }
+}
+
+// The files by path: {"a.txt": "its text"}.
+fn files_read(kv: seq<(string, json.Json)>, k: nat, m: eval.Value) -> option.Option<eval.Value>
+  decreases len(kv) - k
+{
+  if k >= len(kv) { option.Some(m) }
+  else {
+    match json.str_of(kv[k].1) {
+      Some(s) => files_read(kv, k + 1, eval.put_entry(m, of_text(kv[k].0), of_text(s))),
+      None => option.None,
+    }
+  }
+}
+
+// A value of a type that is not a capability.
+fn read_plain(t: typed.Ty, j: json.Json) -> option.Option<eval.Value>
+  decreases j, 1, 0
+{
+  match j {
+    JNum(n) => if is_int_ty(t) { int_value(n) } else { option.None },
+    JStr(s) =>
+      if is_int_ty(t) { int_value(s) }
+      else if t == typed.TChar && len(s) == 1 { option.Some(eval.VChar(code(s[0]))) }
+      else if t == text_ty() { option.Some(of_text(s)) }
+      else { option.None },
+    JBool(b) => if t == typed.TBool { option.Some(eval.VBool(b)) } else { option.None },
+    JArr(xs) =>
+      match t {
+        TSeq(u) => sequence(read_items([u], j, 0, [])),
+        TTuple(ts) => if len(ts) == len(xs) && len(ts) > 0 { tuple(read_items(ts, j, 0, [])) } else { option.None },
+        TSet(u) => set_read(read_items([u], j, 0, [])),
+        TMap(a, b) => map_read(read_items([typed.TTuple([a, b])], j, 0, [])),
+        _ => option.None,
+      },
+    _ => option.None,
+  }
+}
+
+// The items of an array, the k-th of the k-th type (of the last one past the end).
+fn read_items(ts: seq<typed.Ty>, j: json.Json, k: nat, acc: seq<eval.Value>) -> option.Option<seq<eval.Value>>
+  requires len(ts) > 0
+  decreases j, 0, len(json.items(j)) - k
+{
+  match j {
+    JArr(xs) =>
+      if k >= len(xs) { option.Some(acc) }
+      else {
+        match read(ts[if k < len(ts) { k } else { len(ts) - 1 }], xs[k]) {
+          Some(v) => read_items(ts, j, k + 1, acc + [v]),
+          None => option.None,
+        }
+      },
+    _ => option.Some(acc),
+  }
+}
+
+fn sequence(vs: option.Option<seq<eval.Value>>) -> option.Option<eval.Value> {
+  match vs {
+    Some(xs) => option.Some(eval.VSeq(xs)),
+    None => option.None,
+  }
+}
+
+fn tuple(vs: option.Option<seq<eval.Value>>) -> option.Option<eval.Value> {
+  match vs {
+    Some(xs) => option.Some(eval.VTuple(xs)),
+    None => option.None,
+  }
+}
+
+fn set_read(vs: option.Option<seq<eval.Value>>) -> option.Option<eval.Value> {
+  match vs {
+    Some(xs) => option.Some(eval.VSet(elements(xs, 0, []))),
+    None => option.None,
+  }
+}
+
+fn elements(xs: seq<eval.Value>, k: nat, acc: seq<eval.Value>) -> seq<eval.Value>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { elements(xs, k + 1, eval.add_element(acc, xs[k])) }
+}
+
+fn map_read(vs: option.Option<seq<eval.Value>>) -> option.Option<eval.Value> {
+  match vs {
+    Some(xs) => option.Some(entries(xs, 0, eval.VMap([], []))),
+    None => option.None,
+  }
+}
+
+fn entries(xs: seq<eval.Value>, k: nat, m: eval.Value) -> eval.Value
+  decreases len(xs) - k
+{
+  if k >= len(xs) { m }
+  else {
+    match xs[k] {
+      VTuple(kv) => entries(xs, k + 1, if len(kv) == 2 { eval.put_entry(m, kv[0], kv[1]) } else { m }),
+      _ => entries(xs, k + 1, m),
+    }
+  }
+}
+
+// --- writing -----------------------------------------------------------------------------------
+
+fn num(n: int) -> json.Json {
+  json.JNum(strings.int_to_string(n))
+}
+
+fn is_chars(xs: seq<eval.Value>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  if k >= len(xs) { true }
+  else {
+    match xs[k] {
+      VChar(_) => is_chars(xs, k + 1),
+      _ => false,
+    }
+  }
+}
+
+fn chars_text(xs: seq<eval.Value>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" }
+  else {
+    (match xs[k] {
+      VChar(c) => [json.scalar(c)],
+      _ => "",
+    }) + chars_text(xs, k + 1)
+  }
+}
+
+fn text_of(v: eval.Value) -> string {
+  match v {
+    VSeq(xs) => chars_text(xs, 0),
+    _ => "",
+  }
+}
+
+// A value with no type at hand: a sequence of characters that is not empty is a string.
+fn write(fuel: nat, v: eval.Value) -> json.Json
+  decreases fuel, 1, 0
+{
+  if fuel == 0 { json.JNull }
+  else {
+    match v {
+      VInt(n) => if n >= -9223372036854775808 && n <= 9223372036854775807 { num(n) } else { json.JStr(strings.int_to_string(n)) },
+      VBool(b) => json.JBool(b),
+      VChar(c) => json.JStr([json.scalar(c)]),
+      VData(name, xs) => write_data(fuel - 1, name, xs),
+      VSeq(xs) => if len(xs) > 0 && is_chars(xs, 0) { json.JStr(chars_text(xs, 0)) } else { json.JArr(write_all(fuel - 1, xs, 0)) },
+      VTuple(xs) => json.JArr(write_all(fuel - 1, xs, 0)),
+      VSet(xs) => json.JArr(write_all(fuel - 1, xs, 0)),
+      VMap(ks, vs) => json.JArr(write_pairs(fuel - 1, ks, vs, 0)),
+    }
+  }
+}
+
+// A capability is what it did.
+fn write_data(fuel: nat, name: string, xs: seq<eval.Value>) -> json.Json
+  decreases fuel, 3, 0
+{
+  if name == "files.Files" && len(xs) == 1 { json.JObj(files_written(xs[0])) }
+  else if (name == "console.Console" || name == "net.Net") && len(xs) == 2 { write(fuel, xs[0]) }
+  else if name == "process.Process" && len(xs) == 5 {
+    json.JObj([("runs", write(fuel, xs[0])), ("started", write(fuel, xs[1])), ("sent", write(fuel, xs[2]))])
+  }
+  else if (name == "clock.Clock" || name == "rand.Rand") && len(xs) == 1 { write(fuel, xs[0]) }
+  else { json.JArr([json.JStr(name)] + write_all(fuel, xs, 0)) }
+}
+
+fn write_all(fuel: nat, xs: seq<eval.Value>, k: nat) -> seq<json.Json>
+  decreases fuel, 2, len(xs) - k
+{
+  if k >= len(xs) { [] } else { [write(fuel, xs[k])] + write_all(fuel, xs, k + 1) }
+}
+
+fn write_pairs(fuel: nat, ks: seq<eval.Value>, vs: seq<eval.Value>, k: nat) -> seq<json.Json>
+  decreases fuel, 2, len(ks) - k
+{
+  if k >= len(ks) || k >= len(vs) { [] } else { [json.JArr([write(fuel, ks[k]), write(fuel, vs[k])])] + write_pairs(fuel, ks, vs, k + 1) }
+}
+
+fn files_written(m: eval.Value) -> seq<(string, json.Json)> {
+  match m {
+    VMap(ks, vs) => file_entries(ks, vs, 0),
+    _ => [],
+  }
+}
+
+fn file_entries(ks: seq<eval.Value>, vs: seq<eval.Value>, k: nat) -> seq<(string, json.Json)>
+  decreases len(ks) - k
+{
+  if k >= len(ks) || k >= len(vs) { [] } else { [(text_of(ks[k]), json.JStr(text_of(vs[k])))] + file_entries(ks, vs, k + 1) }
+}
+
+// A value of type t: a string is a string, the empty one too.
+fn write_typed(fuel: nat, t: typed.Ty, v: eval.Value) -> json.Json
+  decreases fuel, 1, 0
+{
+  if fuel == 0 { json.JNull }
+  else {
+    match v {
+      VSeq(xs) =>
+        if t == text_ty() { json.JStr(chars_text(xs, 0)) }
+        else {
+          match t {
+            TSeq(u) => json.JArr(typed_all(fuel - 1, [u], xs, 0)),
+            _ => write(fuel, v),
+          }
+        },
+      VTuple(xs) =>
+        match t {
+          TTuple(ts) => if len(ts) == len(xs) && len(ts) > 0 { json.JArr(typed_all(fuel - 1, ts, xs, 0)) } else { write(fuel, v) },
+          _ => write(fuel, v),
+        },
+      VData(name, xs) => if t == typed.TData(name) { typed_data(fuel - 1, name, xs) } else { write(fuel, v) },
+      _ => write(fuel, v),
+    }
+  }
+}
+
+fn typed_all(fuel: nat, ts: seq<typed.Ty>, xs: seq<eval.Value>, k: nat) -> seq<json.Json>
+  requires len(ts) > 0
+  decreases fuel, 2, len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else { [write_typed(fuel, ts[if k < len(ts) { k } else { len(ts) - 1 }], xs[k])] + typed_all(fuel, ts, xs, k + 1) }
+}
+
+fn typed_data(fuel: nat, name: string, xs: seq<eval.Value>) -> json.Json
+  decreases fuel, 4, 0
+{
+  if name == "console.Console" && len(xs) == 2 { write_typed(fuel, typed.TSeq(text_ty()), xs[0]) }
+  else if name == "net.Net" && len(xs) == 2 { write_typed(fuel, typed.TSeq(typed.TTuple([text_ty(), text_ty(), text_ty()])), xs[0]) }
+  else if name == "process.Process" && len(xs) == 5 {
+    json.JObj([("runs", write_typed(fuel, typed.TSeq(typed.TTuple([text_ty(), typed.TSeq(text_ty()), text_ty()])), xs[0])),
+               ("started", write_typed(fuel, typed.TSeq(typed.TTuple([text_ty(), typed.TSeq(text_ty())])), xs[1])),
+               ("sent", write_typed(fuel, typed.TSeq(typed.TTuple([typed.TInt, text_ty()])), xs[2]))])
+  }
+  else { write_data(fuel, name, xs) }
+}
+
+// --- a contract on given cases (quod contract FILE CASES --function NAME) ----------------------
+
+// The evaluator on a program: checking its obligations on the way, or only computing.
+fn context(p: typed.TProgram, checking: bool) -> eval.Cx {
+  eval.Cx(codegen.data_map(p.types, 0, map_of([])), smt.fns_by_name(p.fns, 0, map_of([])), checking, 0, [], 1000000)
+}
+
+// true or false, or None when it cannot be computed.
+fn holds(cx: eval.Cx, e: typed.TExpr, env: map<string, eval.Value>) -> option.Option<bool> {
+  match eval.expr(cx, deep(), e, env, eval.fresh()) {
+    Ok(v, _) =>
+      match v {
+        VBool(b) => option.Some(b),
+        _ => option.None,
+      },
+    _ => option.None,
+  }
+}
+
+// All the clauses: false if one is, else None if one cannot be computed.
+fn verdict(cx: eval.Cx, es: seq<typed.TExpr>, k: nat, env: map<string, eval.Value>, known: bool) -> option.Option<bool>
+  decreases len(es) - k
+{
+  if k >= len(es) { if known { option.Some(true) } else { option.None } }
+  else {
+    match holds(cx, es[k], env) {
+      Some(b) => if b { verdict(cx, es, k + 1, env, known) } else { option.Some(false) },
+      None => verdict(cx, es, k + 1, env, false),
+    }
+  }
+}
+
+fn said(v: option.Option<bool>) -> json.Json {
+  match v {
+    Some(b) => json.JBool(b),
+    None => json.JNull,
+  }
+}
+
+fn find_fn(fs: seq<typed.TFn>, name: string, k: nat) -> option.Option<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { option.None } else if fs[k].name == name { option.Some(fs[k]) } else { find_fn(fs, name, k + 1) }
+}
+
+// The arguments, one per parameter; or the index of the first that is not of its type.
+fn arguments(ps: seq<typed.TParam>, given: seq<json.Json>, k: nat, acc: seq<eval.Value>) -> option.Result<seq<eval.Value>, nat>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(given) { option.Ok(acc) }
+  else {
+    match read(ps[k].ty, given[k]) {
+      Some(v) => arguments(ps, given, k + 1, acc + [v]),
+      None => option.Err(k),
+    }
+  }
+}
+
+// The first parameter whose value is not one of its type (a negative nat, an i32 too big), or how many there are.
+fn first_unfit(cx: eval.Cx, ps: seq<typed.TParam>, vs: seq<eval.Value>, k: nat) -> nat
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(vs) { len(ps) } else if !eval.fits(cx.data, deep(), ps[k].ty, vs[k]) { k } else { first_unfit(cx, ps, vs, k + 1) }
+}
+
+fn given_items(j: json.Json, key: string) -> seq<json.Json> {
+  match json.get(j, key) {
+    Some(a) => json.items(a),
+    None => [],
+  }
+}
+
+fn one_result(cx: eval.Cx, f: typed.TFn, env: map<string, eval.Value>, j: json.Json) -> json.Json {
+  match read(f.ret, j) {
+    Some(v) => if eval.fits(cx.data, deep(), f.ret, v) { said(verdict(cx, f.post, 0, put(env, "result", v), true)) } else { json.JBool(false) },
+    None => json.JBool(false),
+  }
+}
+
+fn each_result(cx: eval.Cx, f: typed.TFn, env: map<string, eval.Value>, js: seq<json.Json>, k: nat) -> seq<json.Json>
+  decreases len(js) - k
+{
+  if k >= len(js) { [] } else { [one_result(cx, f, env, js[k])] + each_result(cx, f, env, js, k + 1) }
+}
+
+fn one_case(cx: eval.Cx, f: typed.TFn, j: json.Json) -> json.Json {
+  match arguments(f.params, given_items(j, "args"), 0, []) {
+    Err(_) => json.JObj([("error", json.JStr("an argument does not fit its type"))]),
+    Ok(vs) => judged(cx, f, vs, eval.param_env(f.params, vs, 0, map_of([])), j),
+  }
+}
+
+fn judged(cx: eval.Cx, f: typed.TFn, vs: seq<eval.Value>, env: map<string, eval.Value>, j: json.Json) -> json.Json {
+  json.JObj([("requires", said(if first_unfit(cx, f.params, vs, 0) < len(f.params) { option.Some(false) } else { verdict(cx, f.pre, 0, env, true) })),
+             ("results", json.JArr(each_result(cx, f, env, given_items(j, "results"), 0)))])
+}
+
+fn each_case(cx: eval.Cx, f: typed.TFn, js: seq<json.Json>, k: nat, acc: seq<json.Json>) -> option.Result<string, string>
+  decreases len(js) - k
+{
+  if k >= len(js) { option.Ok(json.compact(json.JArr(acc))) }
+  else if len(given_items(js[k], "args")) < len(f.params) { option.Err("a case does not give one argument per parameter") }
+  else { each_case(cx, f, js, k + 1, acc + [one_case(cx, f, js[k])]) }
+}
+
+// The requires and the ensures of a function on the arguments and the results of each case, as JSON.
+fn cases(p: typed.TProgram, name: string, text: string) -> option.Result<string, string> {
+  match find_fn(p.fns, name, 0) {
+    None => option.Err("no function '" + name + "'"),
+    Some(f) =>
+      match json.parse(text) {
+        Err(why) => option.Err("the cases are not JSON: " + why),
+        Ok(doc) => each_case(context(p, false), f, json.items(doc), 0, []),
+      },
+  }
+}

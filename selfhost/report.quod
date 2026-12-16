@@ -1,4 +1,6 @@
 // What a check says: the text of a diagnostic, the summary of a program, the verdict.
+import json
+import option
 import strings
 
 struct Diagnostic {
@@ -18,6 +20,12 @@ struct Diagnostic {
   // why the solver gave up ("" when it did not)
   reason: string,
   message: string,
+  // what only the JSON shows: the evidence of a counterexample, where the function ends
+  evidence: string,
+  end_line: int,
+  end_col: int,
+  // an error of loading or typing, found before the proofs
+  early: bool,
 }
 
 struct Report {
@@ -83,6 +91,76 @@ fn one_line(lines: seq<string>, k: nat) -> string
   if k >= len(lines) { "" }
   else {
     (if k == 0 { lines[k] } else if strings.starts_with(lines[k], "    ") { "; " + lines[k][4..] } else { " " + lines[k] }) + one_line(lines, k + 1)
+  }
+}
+
+// --- as JSON -----------------------------------------------------------------------------------
+
+fn num(n: int) -> json.Json {
+  json.JNum(strings.int_to_string(n))
+}
+
+fn filled(name: string, s: string) -> seq<(string, json.Json)> {
+  if s == "" { [] } else { [(name, json.JStr(s))] }
+}
+
+fn pairs_json(ps: seq<(string, string)>, k: nat) -> seq<(string, json.Json)>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [(ps[k].0, json.JStr(ps[k].1))] + pairs_json(ps, k + 1) }
+}
+
+// A diagnostic for a program to read: a note for "info", a syntax error for "parse".
+fn diagnostic_json(d: Diagnostic) -> json.Json {
+  json.JObj([("file", json.JStr(d.file))] + filled("fn", d.fn_name)
+    + [("line", num(d.line)), ("col", num(d.col)), ("endLine", num(d.end_line)), ("endCol", num(d.end_col)),
+       ("kind", json.JStr(if d.kind == "parse" { "syntax" } else { d.kind })),
+       ("status", json.JStr(if d.early && d.status == "" { "error" } else { d.status })),
+       ("severity", json.JStr(if d.severity == "info" { "note" } else { d.severity }))]
+    + filled("property", d.property_text) + values_json(d)
+    + filled("evidence", d.evidence) + filled("reason", d.reason) + [("message", json.JStr(d.message))])
+}
+
+fn values_json(d: Diagnostic) -> seq<(string, json.Json)> {
+  if len(d.pairs) == 0 { [] } else { [(if d.kind == "completeness" { "witness" } else { "counterexample" }, json.JObj(pairs_json(d.pairs, 0)))] }
+}
+
+// --- what is shown -----------------------------------------------------------------------------
+
+fn from_library(file: string) -> bool {
+  len(file) >= 7 && file[..6] == "stdlib" && (file[6] == '/' || file[6] == char_of(92))
+}
+
+// The errors, and what is said of the program itself: not the notes on the standard library.
+fn shown(ds: seq<Diagnostic>, k: nat) -> seq<Diagnostic>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { [] } else { (if ds[k].severity == "error" || !from_library(ds[k].file) { [ds[k]] } else { [] }) + shown(ds, k + 1) }
+}
+
+fn all_json(ds: seq<Diagnostic>, k: nat) -> seq<json.Json>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { [] } else { [diagnostic_json(ds[k])] + all_json(ds, k + 1) }
+}
+
+fn shown_json(ds: seq<Diagnostic>) -> json.Json {
+  json.JArr(all_json(shown(ds, 0), 0))
+}
+
+// The texts of the diagnostics shown; the notes are in the summary.
+fn shown_texts(ds: seq<Diagnostic>, k: nat) -> seq<string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { [] }
+  else { (if ds[k].severity != "info" && (ds[k].severity == "error" || !from_library(ds[k].file)) { [text(ds[k])] } else { [] }) + shown_texts(ds, k + 1) }
+}
+
+// A line, followed by what is said of the seal when a lock applies.
+fn noted(line: string, seal: option.Option<string>) -> string {
+  match seal {
+    Some(note) => line + "; " + note,
+    None => line,
   }
 }
 
