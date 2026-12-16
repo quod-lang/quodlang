@@ -1,0 +1,28 @@
+# GitHub cancels a macOS job that found no free machine in 15 minutes, and the release then stops. This starts again the
+# jobs that did not pass, and only when no job failed by itself: a real failure is left for a person to read.
+name: Retry without a machine
+
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ github.event.workflow_run.id }}
+      REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          set -euo pipefail
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN/jobs?per_page=100")
+          failed=$(jq '[.jobs[] | select(.conclusion == "failure")] | length' <<< "$jobs")
+          # cancelled before its first step: no machine took it
+          waiting=$(jq '[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0)] | length' <<< "$jobs")
+          echo "failed: $failed, without a machine: $waiting"
+          if [ "$failed" = 0 ] && [ "$waiting" != 0 ]; then gh api -X POST "repos/$REPO/actions/runs/$RUN/rerun-failed-jobs"; fi
