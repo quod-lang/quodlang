@@ -1,0 +1,244 @@
+// What a check says: the text of a diagnostic, the summary of a program, the verdict.
+import strings
+
+struct Diagnostic {
+  file: string,
+  fn_name: string,
+  line: int,
+  col: int,
+  // "syntax", "type", "proof", "completeness", "contract", "loose", "review"...
+  kind: string,
+  status: string,
+  // "error", "warning" or "info"
+  severity: string,
+  property_text: string,
+  // the names and the values of a counterexample, or of a witness
+  pairs: seq<(string, string)>,
+  witness: bool,
+  // why the solver gave up ("" when it did not)
+  reason: string,
+  message: string,
+}
+
+struct Report {
+  diags: seq<Diagnostic>,
+  proved: nat,
+  determined: nat,
+  with_contract: nat,
+  lemmas: nat,
+  // the obligations past the time budget, and those proved by an earlier check
+  not_attempted: nat,
+  from_cache: nat,
+  // the modules of the standard library
+  library: set<string>,
+}
+
+// --- a diagnostic ------------------------------------------------------------------------------
+
+fn place(d: Diagnostic) -> string {
+  d.file + "(" + strings.int_to_string(d.line) + "," + strings.int_to_string(d.col) + "): " + d.severity
+}
+
+fn equalities(ps: seq<(string, string)>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k].0 + " = " + ps[k].1] + equalities(ps, k + 1) }
+}
+
+fn values_said(d: Diagnostic) -> string {
+  if len(d.pairs) == 0 { "" }
+  else { (if d.witness { "\n    witness: " } else { "\n    counterexample: " }) + strings.join(equalities(d.pairs, 0), ", ") }
+}
+
+fn reason_said(d: Diagnostic) -> string {
+  if d.reason == "" || d.reason == "timeout" || d.reason == "budget" { "" } else { "\n    solver: " + d.reason }
+}
+
+fn body(d: Diagnostic) -> string {
+  (if d.fn_name == "" { "" } else { "in " + d.fn_name + ": " }) + d.message + values_said(d) + reason_said(d)
+}
+
+fn text(d: Diagnostic) -> string {
+  place(d) + ": " + body(d)
+}
+
+fn msbuild_code(kind: string) -> string {
+  if kind == "syntax" || kind == "parse" { "QUOD0001" }
+  else if kind == "type" { "QUOD0002" }
+  else if kind == "proof" { "QUOD0003" }
+  else if kind == "completeness" { "QUOD0004" }
+  else if kind == "contract" { "QUOD0005" }
+  else if kind == "loose" { "QUOD0006" }
+  else { "QUOD0007" }
+}
+
+// The form that MSBuild reads: one line, with a code.
+fn build_text(d: Diagnostic) -> string {
+  place(d) + " " + msbuild_code(d.kind) + ": " + one_line(strings.split(strings.join(strings.split(body(d), char_of(13)), ""), char_of(10)), 0)
+}
+
+fn one_line(lines: seq<string>, k: nat) -> string
+  decreases len(lines) - k
+{
+  if k >= len(lines) { "" }
+  else {
+    (if k == 0 { lines[k] } else if strings.starts_with(lines[k], "    ") { "; " + lines[k][4..] } else { " " + lines[k] }) + one_line(lines, k + 1)
+  }
+}
+
+// --- the verdict -------------------------------------------------------------------------------
+
+// A program is verified when nothing said of it is an error.
+fn verified(ds: seq<Diagnostic>) -> bool
+  ensures result == (forall i in 0..len(ds): ds[i].severity != "error")
+{
+  let mut k: nat = 0;
+  while k < len(ds)
+    invariant k <= len(ds)
+    invariant forall i in 0..k: ds[i].severity != "error"
+    decreases len(ds) - k
+  {
+    if ds[k].severity == "error" {
+      return false;
+    }
+    k = k + 1;
+  }
+  return true;
+}
+
+fn verdict(r: Report) -> string {
+  (if verified(r.diags) { "verified: " } else { "rejected: " }) + summary(r)
+}
+
+// --- the summary -------------------------------------------------------------------------------
+
+// The errors of a kind whose status is `status`, or is none of `others` when `status` is "".
+fn errors(ds: seq<Diagnostic>, kind: string, status: string, others: seq<string>, k: nat) -> nat
+  decreases len(ds) - k
+{
+  if k >= len(ds) { 0 }
+  else {
+    (if ds[k].severity == "error" && (kind == "" || ds[k].kind == kind)
+        && (if status == "" { !listed(others, ds[k].status, 0) } else { ds[k].status == status }) { 1 } else { 0 })
+      + errors(ds, kind, status, others, k + 1)
+  }
+}
+
+fn listed(xs: seq<string>, x: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == x || listed(xs, x, k + 1))
+}
+
+// Is it a function of the standard library?
+fn standard(r: Report, name: string) -> bool {
+  strings.find(name, ".") >= 0 && name[..strings.find(name, ".")] in r.library
+}
+
+fn of_style(r: Report, status: string, k: nat) -> nat
+  decreases len(r.diags) - k
+{
+  if k >= len(r.diags) { 0 }
+  else { (if r.diags[k].kind == "contract" && r.diags[k].status == status && !standard(r, r.diags[k].fn_name) { 1 } else { 0 }) + of_style(r, status, k + 1) }
+}
+
+fn style(r: Report, status: string, said: string) -> seq<string> {
+  if of_style(r, status, 0) == 0 { [] } else { [strings.int_to_string(of_style(r, status, 0)) + said] }
+}
+
+fn styles(r: Report) -> seq<string> {
+  style(r, "properties", " by properties") + style(r, "model", " by a model") + style(r, "restated", " restating the body")
+  + style(r, "none", " missing (no ensures)") + style(r, "lemma-as-function", " lemma written as a function")
+  + style(r, "pinned-input", " input fixed by its requires") + style(r, "returns-argument", " already guaranteed by its requires")
+}
+
+fn value_of(ps: seq<(string, string)>, name: string, k: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { "" } else if ps[k].0 == name { ps[k].1 } else { value_of(ps, name, k + 1) }
+}
+
+fn inputs(ps: seq<(string, string)>, k: nat) -> seq<(string, string)>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { (if ps[k].0 == "result_a" || ps[k].0 == "result_b" { [] } else { [ps[k]] }) + inputs(ps, k + 1) }
+}
+
+// A function whose contract leaves the result free, with two results that it accepts when they are known.
+fn freedom(ds: seq<Diagnostic>, name: string, k: nat) -> string
+  decreases len(ds) - k
+{
+  if k >= len(ds) { name }
+  else if ds[k].kind == "loose" && ds[k].status == "witness" && ds[k].fn_name == name {
+    name + " (" + strings.join(equalities(inputs(ds[k].pairs, 0), 0), ", ") + (if len(inputs(ds[k].pairs, 0)) == 0 { "" } else { ": " })
+      + value_of(ds[k].pairs, "result_a", 0) + " or " + value_of(ds[k].pairs, "result_b", 0) + ")"
+  }
+  else { freedom(ds, name, k + 1) }
+}
+
+fn free_ones(ds: seq<Diagnostic>, k: nat) -> seq<string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { [] }
+  else { (if ds[k].kind == "loose" && ds[k].status == "declared" { [freedom(ds, ds[k].fn_name, 0)] } else { [] }) + free_ones(ds, k + 1) }
+}
+
+// The functions of a list "a, b" that are not of the standard library.
+fn users(r: Report, names: seq<string>, k: nat) -> seq<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { [] }
+  else if k > 0 && strings.starts_with(names[k], " ") { (if standard(r, names[k][1..]) { [] } else { [names[k][1..]] }) + users(r, names, k + 1) }
+  else { (if standard(r, names[k]) { [] } else { [names[k]] }) + users(r, names, k + 1) }
+}
+
+fn after(s: string, n: nat) -> string {
+  if n >= len(s) { "" } else { s[n..] }
+}
+
+// The functions that contracts call, to read with them, each with those that use it.
+fn models(r: Report, k: nat) -> seq<string>
+  decreases len(r.diags) - k
+{
+  if k >= len(r.diags) { [] }
+  else if r.diags[k].kind != "review" { models(r, k + 1) }
+  else { model(r, r.diags[k].fn_name, after(r.diags[k].property_text, len("used by the contracts of "))) + models(r, k + 1) }
+}
+
+fn model(r: Report, name: string, by: string) -> seq<string> {
+  if !standard(r, name) { [name + " (" + by + ")"] }
+  else if len(users(r, strings.split(by, ','), 0)) == 0 { [] }
+  else { [name + " (" + strings.join(users(r, strings.split(by, ','), 0), ", ") + ")"] }
+}
+
+// The function proved alone (--function).
+fn alone(ds: seq<Diagnostic>, k: nat) -> string
+  decreases len(ds) - k
+{
+  if k >= len(ds) { "" } else if ds[k].status == "partial" { "; only " + ds[k].fn_name + " was proved (--function)" } else { alone(ds, k + 1) }
+}
+
+fn counted(before: string, n: nat, after_it: string) -> string {
+  if n == 0 { "" } else { before + strings.int_to_string(n) + after_it }
+}
+
+fn list_of(before: string, xs: seq<string>) -> string {
+  if len(xs) == 0 { "" } else { before + strings.join(xs, ", ") }
+}
+
+// The counts, then the styles of the contracts and what to review.
+fn summary(r: Report) -> string {
+  strings.int_to_string(r.proved) + " proof obligation(s) proved"
+  + counted(" (", r.from_cache, " of them by an earlier check, in imported modules that have not changed)")
+  + counted(", ", errors(r.diags, "proof", "", ["inconclusive", "not-attempted"], 0), " failed")
+  + counted(", ", errors(r.diags, "proof", "inconclusive", [], 0), " not proved (inconclusive: no counterexample either)")
+  + counted(", ", r.not_attempted, " not attempted (time budget used up)")
+  + "; " + strings.int_to_string(r.determined) + " of " + strings.int_to_string(r.with_contract) + " contract(s) determine their result"
+  + counted(", ", errors(r.diags, "completeness", "", ["loose-accepts-all"], 0), " underspecified")
+  + counted(", ", errors(r.diags, "", "loose-accepts-all", [], 0), " with a 'loose' that accepts every result")
+  + list_of("; contracts: ", styles(r))
+  + counted("; ", r.lemmas, " lemma(s)")
+  + alone(r.diags, 0)
+  + list_of("; loose: ", free_ones(r.diags, 0))
+  + list_of("; to review with the contracts: ", models(r, 0))
+}

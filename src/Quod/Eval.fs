@@ -569,6 +569,9 @@ type Evaluator(fns: Map<string, TFn>, checking: bool, runsStatements: bool) =
             | _ when runsStatements && not checking && f.RunBy.IsSome && fns.ContainsKey f.RunBy.Value -> ev.Run(fns.[f.RunBy.Value], values)
             | TStmtBody _ when not checking && not runsStatements -> raise (CannotEvaluate("'" + name + "' is a statement function"))
             | _ when checking ->
+                // a call is a step: a program written in expressions has no statement to count
+                steps <- steps + 1
+                if steps > stepLimit then raise (CannotEvaluate "too many steps")
                 // the caller's obligation: the callee's precondition
                 let callEnv = List.zip (f.Params |> List.map (fun p -> p.Name)) values |> Map.ofList
                 for (r, k) in List.zip f.Requires [ 1 .. f.Requires.Length ] do

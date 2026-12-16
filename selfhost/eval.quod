@@ -649,8 +649,10 @@ fn call(cx: Cx, fuel: nat, e: typed.TExpr, name: string, vs: seq<Value>, ev: Ev)
   else if fuel == 0 { Cannot(too_deep(name), ev) }
   else if name == "hash.sha256" && option.is_some(hashed(vs)) { Ok(hashed_value(vs), ev) }
   else if running(ev) { run_call(cx, fuel - 1, name, vs, ev) }
+  // a call is a step: a program written in expressions has no statement to count
+  else if cx.checking && ev.steps + 1 > cx.limit { Cannot("too many steps", stepped(ev)) }
   else if cx.checking {
-    match requires_hold(cx, fuel - 1, cx.fns[name], param_env(cx.fns[name].params, vs, 0, map_of([])), 0, e, ev) {
+    match requires_hold(cx, fuel - 1, cx.fns[name], param_env(cx.fns[name].params, vs, 0, map_of([])), 0, e, stepped(ev)) {
       Ok(_, ev1) =>
         match call_measure(cx, fuel - 1, cx.fns[name], param_env(cx.fns[name].params, vs, 0, map_of([])), e, ev1) {
           Ok(_, ev2) =>

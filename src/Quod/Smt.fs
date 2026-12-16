@@ -275,6 +275,8 @@ type Session(z3Path: string, timeoutMs: int, log: TextWriter option, cancel: Thr
                 restarted <- true // by the watchdog, or because z3 stopped
                 if stopped then Unknown "z3 stopped" else Unknown "timeout"
             | Some first ->
+            // the limit reached while z3 was still reading the context: a limit, not a failure
+            if not (isNull first) && first.StartsWith "(error" && (first.Contains "resource limit" || first.Contains "canceled") then Unknown "timeout" else
             match readAnswerFrom (Some first) with
             | "sat" -> Sat
             | "unsat" -> Unsat

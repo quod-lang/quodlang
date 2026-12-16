@@ -25,6 +25,7 @@ const EXAMPLES = [
 
 // z3.wasm, built for the web: its wasm given by hand, as Node has no fetch for files.
 const initZ3 = new Function(read("z3.js").toString() + "\nreturn initZ3;")();
+const quodProcess = new Function(read("process.js").toString() + "\nreturn quodProcess;")();
 const z3bytes = read("z3.wasm");
 const Z = await initZ3({
   instantiateWasm: (imports, receive) => {
@@ -40,7 +41,7 @@ for (const n of read("lib/list.txt").toString().trim().split(/\s+/))
 const enc = new TextEncoder(), dec = new TextDecoder();
 async function check(source, timeout) {
   let inst;
-  const imports = { quod: {
+  const imports = { quod_process: quodProcess(Z, () => inst), quod: {
     z3_eval: (id, ptr, len) => {
       const p = Z._z3_buffer(len);
       Z.HEAPU8.set(new Uint8Array(inst.exports.memory.buffer, ptr, len), p);

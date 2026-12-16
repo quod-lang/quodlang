@@ -1,6 +1,6 @@
 // The compiler in Quod, built to WebAssembly (quodself.wasm), checks a program; z3.wasm answers its
 // queries. This runs in a worker: a check takes from a moment to a minute, and the page stays usable.
-importScripts("z3.js");
+importScripts("z3.js", "process.js");
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 let Z, mod, lib = "";
@@ -18,7 +18,7 @@ onmessage = async ({ data }) => {
   try { await ready; }
   catch (e) { postMessage({ report: "The playground could not load: " + e, ms: 0 }); return; }
   let inst;
-  const imports = { quod: {
+  const imports = { quod_process: quodProcess(Z, () => inst), quod: {
     // z3_eval(session, commands): the commands are in the module's memory; z3's answer goes back
     // into the buffer `reply` gives.
     z3_eval: (id, ptr, len) => {

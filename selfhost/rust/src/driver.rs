@@ -4,8 +4,7 @@
 use std::cell::RefCell;
 use super::quod::quod_rt::{Seq, Map, Set};
 use std::rc::Rc;
-use super::{cache, capabilities, concrete, modules, parser, seal, smt, store, style, typecheck, typed};
-use super::option::{Option__map__string__string as OptMap, Option__smt__Diag as OptDiag};
+use super::{cache, capabilities, clock, concrete, modules, parser, process, prove, report, seal, smt, store, style, typecheck, typed};
 use super::quod::quod_rt::Int;
 fn int(v: i64) -> Int { Int::from(v) }
 
@@ -23,12 +22,6 @@ pub fn mark(label: &str) {
     }
 }
 
-/// The clock of the budget: none in WebAssembly, where std::time::Instant panics.
-#[cfg(not(target_arch = "wasm32"))]
-fn start_clock() -> Option<std::time::Instant> { Some(std::time::Instant::now()) }
-#[cfg(target_arch = "wasm32")]
-fn start_clock() -> Option<std::time::Instant> { None }
-
 pub fn chars(s: &str) -> Seq<char> { s.chars().collect() }
 fn seq_of<T: Clone>(xs: &[T]) -> Seq<T> { xs.iter().cloned().collect() }
 pub fn text(v: &[char]) -> String { v.iter().collect() }
@@ -36,411 +29,83 @@ pub fn text(v: &[char]) -> String { v.iter().collect() }
 /// z3 as text: the commands sent to session `id`, and what z3 printed for them.
 pub trait Z3 {
     fn eval(&mut self, id: usize, commands: &str) -> String;
-    /// A new context for the session `id` (z3.wasm: one a resource limit stopped stays canceled).
+    /// A new z3 for the session `id`: one that its limit stopped is not asked anything again.
     fn fresh(&mut self, _id: usize) {}
 }
 
 pub type Shared = Rc<RefCell<dyn Z3>>;
 
-// ---------- Session ----------
+// ---------- the proofs (selfhost/prove.quod, over solver.quod) ----------
 
-/// z3 as Smt.fs drives it: the frames of the context, to retry a check on a fresh solver.
-pub struct Session {
-    z3: Shared,
-    id: usize,
-    pending: String,
-    output: String,
-    timeout: i64,
-    frames: Seq<Seq<String>>,
-    dirty: bool,
-    again: bool,
-    pub timed_out: bool,
-}
+/// A z3 of the host, as a program in a dialogue: what is written is evaluated at once, its answer read line by line.
+struct Wire { z3: Shared, id: usize, taken: Rc<RefCell<Set<usize>>>, lines: std::collections::VecDeque<String> }
 
-impl Session {
-    pub fn new(z3: Shared, id: usize, timeout: i64) -> Session {
-        Session { z3, id, pending: String::new(), output: String::new(), timeout, frames: vec![Seq::new()].into(), dirty: false, again: false, timed_out: false }
+impl process::Session for Wire {
+    fn write(&mut self, text: &str) {
+        let out = self.z3.borrow_mut().eval(self.id, text);
+        self.lines.extend(out.lines().map(|l| l.to_string()));
     }
-    fn raw(&mut self, c: &str) { self.pending.push_str(c); self.pending.push('\n'); }
-    fn limits(ms: i64) -> Seq<String> {
-        vec![format!("(set-option :rlimit {})", ms * 4000), format!("(set-option :timeout {})", std::cmp::min(2147483647, ms * 16))].into()
-    }
-    pub fn init(&mut self) {
-        let mut cs: Seq<String> = ["(set-option :print-success false)", "(set-option :produce-models true)", "(set-option :smt.mbqi false)"]
-            .iter().map(|s| s.to_string()).collect();
-        cs.extend(Session::limits(self.timeout));
-        cs.push("(set-logic ALL)".to_string());
-        for c in cs { self.send(&c); }
-    }
-    fn restore(&mut self) {
-        if self.dirty {
-            self.raw("(reset)");
-            let frames = self.frames.clone();
-            for (k, frame) in frames.iter().enumerate() {
-                if k > 0 { self.raw("(push 1)"); }
-                for c in frame { self.raw(c); }
-            }
-            self.dirty = false;
-        }
-    }
-    pub fn send(&mut self, c: &str) {
-        self.restore();
-        self.frames.last_mut().unwrap().push(c.to_string());
-        self.raw(c);
-    }
-    pub fn push(&mut self) { self.restore(); self.frames.push(Seq::new()); self.raw("(push 1)"); }
-    pub fn pop(&mut self) {
-        self.restore();
-        if self.frames.len() > 1 { self.frames.pop(); self.raw("(pop 1)"); }
-    }
-    /// One S-expression or atom from z3's output (lines, until the parentheses close).
-    fn answer(&mut self) -> String {
-        if !self.pending.is_empty() {
-            let cmds = std::mem::take(&mut self.pending);
-            let out = self.z3.borrow_mut().eval(self.id, &cmds);
-            self.output.push_str(&out);
-        }
-        let mut text = String::new();
-        let mut depth: i64 = 0;
-        loop {
-            let line = match self.output.find('\n') {
-                Some(k) => { let l = self.output[..k + 1].to_string(); self.output.drain(..k + 1); l }
-                None => {
-                    if self.output.is_empty() { panic!("z3 stopped") }
-                    std::mem::take(&mut self.output)
-                }
-            };
-            text.push_str(&line);
-            depth += line.matches('(').count() as i64 - line.matches(')').count() as i64;
-            if depth <= 0 && !text.trim().is_empty() { return text.trim().to_string(); }
-        }
-    }
-    fn result(&mut self) -> String {
-        let a = self.answer();
-        let r = if a == "sat" || a == "unsat" { a }
-        else if a == "unknown" {
-            self.raw("(get-info :reason-unknown)");
-            let why = self.answer();
-            "unknown ".to_string() + if why.contains("timeout") || why.contains("canceled") || why.contains("resource limit") { "timeout" } else { &why }
-        } else if cfg!(target_arch = "wasm32") && a.starts_with("(error") && a.contains("canceled") && !self.again {
-            // z3.wasm has no timer: once a resource limit stops it, its context cancels the next
-            // commands, even after a (reset). Start again in a new context and ask once more.
-            self.output.clear();
-            self.z3.borrow_mut().fresh(self.id);
-            self.dirty = true;
-            self.again = true;
-            let r = self.check();
-            self.again = false;
-            return r;
-        } else { panic!("unexpected answer from z3: {}", a) };
-        self.timed_out = r == "unknown timeout";
-        r
-    }
-    pub fn check(&mut self) -> String { self.restore(); self.raw("(check-sat)"); self.result() }
-    /// The limit of the next checks, in milliseconds (what is left of the budget, then the usual one again)
-    pub fn set_limit(&mut self, ms: i64) {
-        self.timeout = ms;
-        for c in Session::limits(ms) { self.raw(&c); }
-    }
-    pub fn check_both(&mut self) -> String {
-        let first = self.check();
-        if !first.starts_with("unknown") || first == "unknown timeout" { return first; }
-        self.raw("(reset)");
-        let frames = self.frames.clone();
-        for frame in &frames { for c in frame { self.raw(c); } }
-        for c in Session::limits(self.timeout) { self.raw(&c); }
-        self.raw("(check-sat)");
-        self.dirty = true;
-        self.result()
-    }
-    pub fn get_value(&mut self, terms: &[Seq<char>]) -> String {
-        let ts: Seq<String> = terms.iter().map(|t| text(t)).collect();
-        self.raw(&format!("(get-value ({}))", ts.join(" ")));
-        self.answer()
+    fn read_line(&mut self, _ms: u64) -> Option<String> { self.lines.pop_front() }
+    fn stop(&mut self) -> i64 {
+        self.z3.borrow_mut().fresh(self.id);
+        self.taken.borrow_mut().remove(&self.id);
+        0
     }
 }
 
-fn counterexample(z3: &mut Session, data: &Map<Seq<char>, typed::Data>, q: &smt::Query) -> Seq<smt::Pair> {
-    if z3.timed_out { return Seq::new(); }
-    let mut known: Map<Seq<char>, Seq<char>> = Map::new();
-    for _ in 0..100 {
-        let r = smt::counterexample(data, &q.params, &known);
-        if r.done { return r.pairs; }
-        let answer = chars(&z3.get_value(&r.asks));
-        match smt::learned(&known, &r.asks, &answer) { OptMap::Some { f0 } => known = f0, OptMap::None => return Seq::new() }
-    }
-    Seq::new()
+fn programs(z3: Shared) -> process::Process {
+    let taken: Rc<RefCell<Set<usize>>> = Rc::new(RefCell::new(Set::new()));
+    process::Process::new(&[("z3", "z3")]).with_start(Rc::new(move |_: &str, _: &[String]| {
+        let id = (0..).find(|k| !taken.borrow().contains(k)).unwrap();
+        taken.borrow_mut().insert(id);
+        Some(Box::new(Wire { z3: z3.clone(), id, taken: taken.clone(), lines: Default::default() }) as Box<dyn process::Session>)
+    }))
 }
 
-// ---------- Run ----------
+/// WebAssembly has no clock: no time passes there, so no budget.
+fn host_clock() -> clock::Clock {
+    if cfg!(target_arch = "wasm32") { clock::Clock::with(Rc::new(|| 0), Rc::new(|| 0)) } else { clock::Clock::new() }
+}
 
-/// The commands of smt.quod sent as they come, the checks answered.
+/// The state of prove.quod, with the capabilities it goes through.
 pub struct Run {
-    pub z3: Session,
-    arith: Option<Session>,
-    shared: Shared,
-    data: Map<Seq<char>, typed::Data>,
-    fns: Map<Seq<char>, typed::TFn>,
-    timeout: i64,
-    li: usize,
-    qi: usize,
-    pub proved: i64,
-    pub diags: Seq<smt::Diag>,
-    f: Option<typed::TFn>,
+    p: process::Process,
+    c: clock::Clock,
+    r: prove::Run,
     pub determined: i64,
     pub with_contract: i64,
-    /// the time budget of the whole check, in milliseconds (0: none), and the obligations past it
-    budget: i64,
-    /// started with the budget; WebAssembly has no clock, so no budget there
-    clock: Option<std::time::Instant>,
-    skipped_here: i64,
-    pub not_attempted: i64,
     /// stopped from outside (quod mcp): as if the budget were used up
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Run {
-    pub fn new(shared: Shared, data: Map<Seq<char>, typed::Data>, fns: Map<Seq<char>, typed::TFn>, timeout: i64) -> Run {
-        let mut z3 = Session::new(shared.clone(), 0, timeout);
-        z3.init();
-        Run { z3, arith: None, shared, data, fns, timeout, li: 0, qi: 0, proved: 0, diags: Seq::new(), f: None, determined: 0, with_contract: 0,
-            budget: 0, clock: None, skipped_here: 0, not_attempted: 0, cancel: None }
+    pub fn new(shared: Shared, data: Map<Seq<char>, typed::Data>, fns: Map<Seq<char>, typed::TFn>, timeout: i64, budget: i64) -> Run {
+        let (c, r) = prove::start(&host_clock(), &data, &fns, &int(timeout), &int(budget));
+        Run { p: programs(shared), c, r, determined: 0, with_contract: 0, cancel: None }
     }
-
-    /// Vcgen.Isolated: the obligation on a second z3, without the axioms.
-    fn isolated(&mut self, q: &smt::Query, only_complete: bool) -> Option<(String, Seq<smt::Pair>, Seq<smt::Pair>)> {
-        let iso = &q.iso;
-        if iso.lines.is_empty() || (only_complete && !iso.complete) { return None; }
-        if self.arith.is_none() {
-            let mut a = Session::new(self.shared.clone(), 1, self.timeout);
-            a.init();
-            self.arith = Some(a);
-        }
-        let a = self.arith.as_mut().unwrap();
-        a.push();
-        for l in &iso.lines { a.send(&text(l)); }
-        let ans = a.check();
-        let mut out = None;
-        if ans == "unsat" { out = Some(("unsat".to_string(), Seq::new(), Seq::new())); }
-        else if ans.starts_with("unknown") && iso.complete { out = Some((ans, Seq::new(), Seq::new())); }
-        else if ans == "sat" && iso.complete {
-            let vals = if !iso.params.is_empty() { a.get_value(&smt::sym_terms(&iso.params, &int(0))) } else { "()".to_string() };
-            let cex = smt::iso_cex(&iso.params, &chars(&vals));
-            let state = if !iso.state.is_empty() { smt::local_values(&iso.state, &chars(&a.get_value(&smt::local_terms(&iso.state, &int(0))))) } else { Seq::new() };
-            out = Some(("sat".to_string(), cex, state));
-        }
-        a.pop();
-        out
-    }
-
-    /// Milliseconds left in the budget (None: no budget)
-    fn remaining(&self) -> Option<i64> {
-        match self.clock { Some(c) if self.budget > 0 => Some(self.budget - c.elapsed().as_millis() as i64), _ => None }
-    }
+    pub fn proved(&self) -> i64 { self.r.proved.to_i64() }
+    pub fn not_attempted(&self) -> i64 { self.r.not_attempted.to_i64() }
+    pub fn diags(&self) -> &Seq<smt::Diag> { &self.r.diags }
     pub fn over_budget(&self) -> bool {
-        matches!(self.remaining(), Some(r) if r <= 0)
-            || self.cancel.as_ref().map_or(false, |c| c.load(std::sync::atomic::Ordering::Relaxed))
+        prove::over_budget(&self.c, &self.r).1 || self.cancel.as_ref().map_or(false, |c| c.load(std::sync::atomic::Ordering::Relaxed))
     }
-
-    /// Vcgen.ReportSkipped: one diagnostic for the obligations of f past the budget
-    pub fn report_skipped(&mut self, f: &typed::TFn) {
-        if self.skipped_here > 0 {
-            self.diags.push(smt::Diag { start: f.start.clone(), stop: f.stop.clone(), fn_name: f.name.clone(), label: chars("time budget"),
-                status: chars("not-attempted"), cex: Seq::new(), reason: chars("budget"), evidence: Seq::new(),
-                message: chars(&format!("{} proof obligation(s) not attempted: the time budget of the check ({} s) was used up before them. \
-Check this function in a file of its own, or raise the budget (the budget argument of quod_check through MCP, --budget on the command line)",
-                    self.skipped_here, self.budget / 1000)) });
-            self.skipped_here = 0;
-        }
-    }
-
-    /// Vcgen.Completeness past the budget: not checked, a warning
-    pub fn completeness_skipped(&mut self, f: &typed::TFn) {
-        self.diags.push(smt::Diag { start: f.start.clone(), stop: f.stop.clone(), fn_name: f.name.clone(),
-            label: chars(COMPLETENESS[0]), status: chars("not-attempted"), cex: Seq::new(), reason: chars("budget"), evidence: Seq::new(),
-            message: chars("completeness not checked: the time budget of the check was used up (raise it with the budget argument of quod_check through MCP, --budget on the command line)") });
-    }
-
-    pub fn drain(&mut self, v: &smt::V) {
-        while self.li < v.lines.len() {
-            let line = text(&v.lines[self.li]);
-            self.li += 1;
-            if line == "(push 1)" { self.z3.push(); }
-            else if line == "(pop 1)" { self.z3.pop(); }
-            else if line == "(check-sat)" && text(&v.queries[self.qi].kind) == "loose" {
-                self.qi += 1;
-                let a = self.z3.check();
-                let d = smt::loose_verdict(&self.data, self.f.as_ref().unwrap(), a == "unsat");
-                if let OptDiag::Some { f0 } = d { self.diags.push(f0); }
-            }
-            else if line == "; run" {
-                let q = v.queries[self.qi].clone();
-                self.qi += 1;
-                self.verdict(&q, "", &[], "", &[]);
-            }
-            else if line == "(check-sat)" {
-                let q = v.queries[self.qi].clone();
-                self.qi += 1;
-                let kind = text(&q.kind);
-                // past the budget, a goal is not sent to the solver
-                if kind == "goal" && self.over_budget() { self.skipped_here += 1; self.not_attempted += 1; continue; }
-                let iso = if kind == "goal" { self.isolated(&q, true) } else { None };
-                let mut cut = false;
-                let mut state: Option<Seq<smt::Pair>> = None;
-                let a: String;
-                let mut cex: Seq<smt::Pair> = Seq::new();
-                if let Some((a1, c1, s1)) = iso { a = a1; cex = c1; state = Some(s1); }
-                else {
-                    // the time limit cut to what is left of the budget
-                    let t = self.timeout;
-                    if let Some(left) = self.remaining() { if kind == "goal" && left < t { cut = true; self.z3.set_limit(std::cmp::max(1, left)); } }
-                    let mut a1 = if kind == "requires" { self.z3.check() } else { self.z3.check_both() };
-                    if cut { self.z3.set_limit(t); }
-                    if kind == "goal" && a1.starts_with("unknown") && a1 != "unknown timeout" {
-                        if let Some((a2, c2, s2)) = self.isolated(&q, false) { a1 = a2; cex = c2; state = Some(s2); }
-                    }
-                    a = a1;
-                    if state.is_none() {
-                        cex = if kind == "goal" && a != "unsat" { counterexample(&mut self.z3, &self.data, &q) } else { Seq::new() };
-                    }
-                }
-                if cut && a.starts_with("unknown") { self.skipped_here += 1; self.not_attempted += 1; continue; }
-                if kind == "goal" && a == "unsat" { self.proved += 1; }
-                let rep = if a == "sat" && kind == "goal" && self.f.is_some() {
-                    let names: Seq<Seq<char>> = cex.iter().map(|p| p.name.clone()).collect();
-                    let values: Seq<Seq<char>> = cex.iter().map(|p| p.value.clone()).collect();
-                    text(&concrete::replay(&self.data, &self.fns, self.f.as_ref().unwrap(), &q.label, &q.start, &q.stop, &names, &values))
-                } else { String::new() };
-                let state = match state {
-                    Some(s) => s,
-                    None => if rep == "no" && !q.state.is_empty() {
-                        smt::local_values(&q.state, &chars(&self.z3.get_value(&smt::local_terms(&q.state, &int(0)))))
-                    } else { Seq::new() },
-                };
-                self.verdict(&q, &a, &cex, &rep, &state);
-            }
-            else { self.z3.send(&line); }
-        }
-    }
-
-    fn verdict(&mut self, q: &smt::Query, a: &str, cex: &[smt::Pair], rep: &str, state: &[smt::Pair]) {
-        if let OptDiag::Some { f0 } = smt::verdict(q, &chars(a), &seq_of(cex), &chars(rep), &seq_of(state), &int(self.timeout)) { self.diags.push(f0); }
-    }
-
-    /// Run f (concrete.quod), finding inputs with the solver when few satisfy its requires.
+    pub fn report_skipped(&mut self, f: &typed::TFn) { self.r = prove::report_skipped(&self.r, f); }
+    pub fn completeness_skipped(&mut self, f: &typed::TFn) { self.r = prove::completeness_skipped(&self.r, f); }
+    pub fn drain(&mut self, v: &smt::V) { self.r = prove::drain(&self.p, &self.c, &self.r, v).2; }
     pub fn runs(&mut self, ps: &smt::Ps, f: &typed::TFn, consts: &Seq<Int>, source: &Seq<char>) -> smt::Ps {
-        self.f = Some(f.clone());
-        let mut st = concrete::first_runs(&self.data, &self.fns, consts, f);
-        let mut n = ps.v.n.clone();
-        if st.runs.to_i64() < 20 {
-            let mut step = concrete::search_start(&concrete::ctx_of(&self.data, &self.fns, consts, f), &st, &n, &int(self.timeout));
-            loop {
-                for l in &step.lines {
-                    let l = text(l);
-                    if l == "(push 1)" { self.z3.push(); } else if l == "(pop 1)" { self.z3.pop(); } else { self.z3.send(&l); }
-                }
-                if step.done { break; }
-                let a = if step.check { self.z3.check() } else { "unsat".to_string() };
-                let vals = if a != "unsat" && !step.asks.is_empty() { self.z3.get_value(&step.asks) } else { String::new() };
-                step = concrete::search_answer(&step.search, &chars(&a), &chars(&vals));
-            }
-            n = step.search.n.clone();
-            st = concrete::run_all(&self.data, &self.fns, consts, f, &st, &step.search.found, &int(0));
-        }
-        let no_cex = concrete::no_counterexample(&st, &concrete::untaken(f, &st, source));
-        smt::with_runs(ps, &st.hits, &no_cex, &n)
+        let (_, _, r, ps) = prove::runs(&self.p, &self.c, &self.r, ps, f, consts, source);
+        self.r = r;
+        ps
     }
-
-    /// The values of ps in the model, as shown; None unless all read.
-    fn model(&mut self, ps: &Seq<smt::Sym>) -> Option<Seq<Seq<char>>> {
-        let mut known: Map<Seq<char>, Seq<char>> = Map::new();
-        for _ in 0..100 {
-            let rd = smt::counterexample(&self.data, ps, &known);
-            if rd.done {
-                return if rd.pairs.len() == ps.len() { Some(rd.pairs.iter().map(|x| x.value.clone()).collect()) } else { None };
-            }
-            let answer = chars(&self.z3.get_value(&rd.asks));
-            match smt::learned(&known, &rd.asks, &answer) { OptMap::Some { f0 } => known = f0, OptMap::None => return None }
-        }
-        None
-    }
-
-    fn confirmed(&mut self, f: &typed::TFn, ps: &Seq<smt::Sym>, accepted_only: bool) -> Seq<Seq<char>> {
-        match self.model(ps) { None => Seq::new(), Some(shown) => concrete::confirm(&self.data, &self.fns, f, &shown, accepted_only) }
-    }
-
-    fn witness_pairs(f: &typed::TFn, texts: &[Seq<char>]) -> Seq<smt::Pair> {
-        let mut names: Seq<Seq<char>> = f.params.iter().map(|p| p.name.clone()).collect();
-        names.push(chars("result_a"));
-        names.push(chars("result_b"));
-        names.into_iter().zip(texts.iter()).map(|(n, t)| smt::Pair { name: n.clone(), value: t.clone() }).collect()
-    }
-
-    /// Vcgen.Completeness: does the contract determine the result? Returns v and whether it does.
     pub fn completeness(&mut self, cx: &smt::Ctx, v: &smt::V, f: &typed::TFn) -> (smt::V, bool) {
-        let t = self.timeout;
-        self.f = Some(f.clone());
-        let c = smt::completeness(cx, v, f, &int(t));
-        self.drain(&c.v);
-        let a = self.z3.check();
-        let mut w: Seq<Seq<char>> = Seq::new();
-        if a != "unsat" {
-            w = self.confirmed(f, &c.ps, false);
-            if w.is_empty() {
-                for l in smt::mbqi(true, &int(t)) { self.z3.send(&text(&l)); }
-                if self.z3.check() != "unsat" { w = self.confirmed(f, &c.ps, false); }
-                for l in smt::mbqi(false, &int(t)) { self.z3.send(&text(&l)); }
-                if w.is_empty() { w = concrete::comp_search(&self.data, &self.fns, f, false); }
-            }
-        }
-        if let OptDiag::Some { f0 } = smt::comp_verdict(f, &chars(&a), &Run::witness_pairs(f, &w), &int(t)) { self.diags.push(f0); }
-        self.z3.pop();
-        if let super::option::Option__typed__TLoose::Some { .. } = f.relax {
-            let mut w2 = concrete::comp_search(&self.data, &self.fns, f, true);
-            if w2.is_empty() {
-                self.z3.push();
-                self.z3.send(&format!("(assert (not {}))", text(&c.same)));
-                for l in smt::mbqi(true, &int(t)) { self.z3.send(&text(&l)); }
-                if self.z3.check() != "unsat" { w2 = self.confirmed(f, &c.ps, true); }
-                for l in smt::mbqi(false, &int(t)) { self.z3.send(&text(&l)); }
-                self.z3.pop();
-            }
-            if let OptDiag::Some { f0 } = smt::loose_witness(f, &Run::witness_pairs(f, &w2)) { self.diags.push(f0); }
-        }
-        self.z3.pop();
-        self.li = c.v.lines.len();
-        self.qi = c.v.queries.len();
-        (c.v, a == "unsat")
+        let (_, _, r, v, whole) = prove::completeness(&self.p, &self.c, &self.r, cx, v, f);
+        self.r = r;
+        (v, whole)
     }
-
-    /// Vcgen.PinnedInputs (--require-contracts).
     pub fn pinned(&mut self, cx: &smt::Ctx, v: &smt::V, f: &typed::TFn) -> smt::V {
-        let p = smt::pinned(cx, v, f, &int(self.timeout));
-        self.drain(&p.v);
-        if p.rest.is_empty() { return p.v; }
-        if self.z3.check() != "unsat" {
-            for pin in &p.pins {
-                self.z3.push(); self.z3.send(&format!("(assert {})", text(&pin.differ))); let a = self.z3.check(); self.z3.pop();
-                let degenerate = if pin.is_seq && a == "unsat" {
-                    self.z3.push(); self.z3.send(&format!("(assert {})", text(&pin.small))); let small = self.z3.check(); self.z3.pop();
-                    small != "unsat"
-                } else { a == "unsat" };
-                if degenerate { self.diags.push(smt::pin_diag(f, pin)); }
-            }
-            for arg in &p.args {
-                for l in &arg.lines {
-                    let l = text(l);
-                    if l == "(push 1)" { self.z3.push(); } else { self.z3.send(&l); }
-                }
-                let a = self.z3.check(); self.z3.pop();
-                if a == "unsat" { self.diags.push(smt::arg_diag(f, arg)); }
-            }
-        }
-        for l in &p.rest {
-            let l = text(l);
-            if l == "(pop 1)" { self.z3.pop(); } else { self.z3.send(&l); }
-        }
-        p.v
+        let (_, _, r, v) = prove::pinned(&self.p, &self.c, &self.r, cx, v, f);
+        self.r = r;
+        v
     }
 }
 
@@ -483,9 +148,6 @@ fn linecol_at(src: &[char], k: i64) -> (i64, i64) {
 
 const COMPLETENESS: [&str; 2] = ["the contract determines a unique result", "the 'loose' relation restricts the results"];
 const REVIEW: &str = "used by the contracts of ";
-const STYLES: [(&str, &str); 7] = [("properties", " by properties"), ("model", " by a model"), ("restated", " restating the body"),
-    ("none", " missing (no ensures)"), ("lemma-as-function", " lemma written as a function"),
-    ("pinned-input", " input fixed by its requires"), ("returns-argument", " already guaranteed by its requires")];
 
 struct Texts { by_mod: Map<String, (String, Seq<char>)>, root: (String, Seq<char>), library: Set<String> }
 
@@ -933,9 +595,7 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
     let skip = |f: &typed::TFn| { let n = text(&f.name); cached.contains(&n) || omitted.contains(&n) };
     let mut proved_by: Map<String, i64> = Map::new();
     // run_program
-    let mut r = Run::new(z3, data.clone(), fns, timeout);
-    r.budget = settings.budget * 1000;
-    r.clock = start_clock();
+    let mut r = Run::new(z3, data.clone(), fns, timeout, settings.budget * 1000);
     r.cancel = settings.cancel.clone();
     let b = smt::begin(&data, &fns_list);
     mark("smt.begin");
@@ -944,18 +604,17 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
     r.drain(&v);
     for f in &fns_list {
         if smt::terminating(f) && !skip(f) {
-            let before = r.proved;
+            let before = r.proved();
             let ps = smt::head(&cx, &v, f); r.drain(&ps.v);
             mark(&format!("head {}", text(&f.name)));
             let ran = if r.over_budget() { ps.clone() } else { r.runs(&ps, f, &consts, &source_of(f)) };
             mark(&format!("runs {}", text(&f.name)));
             v = smt::termination_from(&cx, &ran, f); r.drain(&v);
             r.report_skipped(f);
-            *proved_by.entry(text(&f.name)).or_insert(0) += r.proved - before;
+            *proved_by.entry(text(&f.name)).or_insert(0) += r.proved() - before;
             mark(&format!("termination {}", text(&f.name)));
         }
     }
-    r.f = None;
     v = smt::recursive_defs(&cx, &v, &fns_list, &int(0)); r.drain(&v);
     mark("recursive_defs");
     let total = fns_list.iter().filter(|f| !skip(f)).count() as i64
@@ -965,14 +624,14 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
     for f in &fns_list {
         if skip(f) { continue; }
         tell(step as f64 + 0.5, format!("checking the obligations of {}", text(&f.name)));
-        let before = r.proved;
+        let before = r.proved();
         let ps = smt::head(&cx, &v, f); r.drain(&ps.v);
         mark(&format!("head {}", text(&f.name)));
         let ran = if r.over_budget() { ps.clone() } else { r.runs(&ps, f, &consts, &source_of(f)) };
         mark(&format!("runs {}", text(&f.name)));
         v = smt::function_from(&cx, &ran, f, &int(timeout)); r.drain(&v);
         r.report_skipped(f);
-        *proved_by.entry(text(&f.name)).or_insert(0) += r.proved - before;
+        *proved_by.entry(text(&f.name)).or_insert(0) += r.proved() - before;
         mark(&format!("function {}", text(&f.name)));
         step += 1;
         tell(step as f64, format!("checked the obligations of {}", text(&f.name)));
@@ -982,14 +641,14 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
             let det = if cached.contains(&text(&f.name)) { true }
                 else if r.over_budget() { r.completeness_skipped(f); false }
                 else {
-                    let before = r.proved;
+                    let before = r.proved();
                     tell(step as f64 + 0.5, format!("checking the completeness of {}", text(&f.name)));
                     let (v2, det) = r.completeness(&cx, &v, f);
                     step += 1;
                     tell(step as f64, format!("checked the completeness of {}", text(&f.name)));
                     mark(&format!("completeness {}", text(&f.name)));
                     v = v2;
-                    *proved_by.entry(text(&f.name)).or_insert(0) += r.proved - before;
+                    *proved_by.entry(text(&f.name)).or_insert(0) += r.proved() - before;
                     det
                 };
             let name = text(&f.name);
@@ -1006,8 +665,8 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
     let from_cache_total: i64 = from_cache.iter().map(|(_, n)| n).sum();
     // a module is remembered when all its functions were proved, with nothing to say about any of them;
     // the cache is only a speed-up: a file that cannot be written is left out
-    if let (Some(dir), None, 0) = (&settings.cache, &settings.only, r.not_attempted) {
-        let spoken: Set<String> = r.diags.iter().map(|d| text(&d.fn_name)).collect();
+    if let (Some(dir), None, 0) = (&settings.cache, &settings.only, r.not_attempted()) {
+        let spoken: Set<String> = r.diags().iter().map(|d| text(&d.fn_name)).collect();
         let done: Seq<(Seq<char>, Int)> = by_module.iter()
             .filter(|(m, fs)| !from_cache.iter().any(|(x, _)| x == m) && !fs.iter().any(|f| spoken.contains(f)))
             .map(|(m, fs)| (chars(m), int(fs.iter().map(|f| proved_by.get(f).cloned().unwrap_or(0)).sum()))).collect();
@@ -1015,7 +674,7 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
     }
     // the diagnostics, as selfquod.py lists them
     let mut ds: Vec<Diagnostic> = Vec::new();
-    for d in &r.diags {
+    for d in r.diags() {
         let status = text(&d.status);
         let label = text(&d.label);
         let kd = if status == "pinned-input" || status == "returns-argument" { "contract" } else if status == "witness" { "loose" }
@@ -1055,8 +714,8 @@ pub fn verify_with(src: &Sources, z3: Shared, timeout: i64, require_contracts: b
         && !sealing.as_ref().map_or(false, |s| s.lemmas.contains(&text(&f.name)))).count() as i64;
     let ds = settle(ds);
     let seal_note = note_of(&ds);
-    let mut rep = Report { loaded: true, proved: r.proved + from_cache_total, determined: r.determined, with_contract: r.with_contract, lemmas, diags: ds,
-        program: Some(whole), not_attempted: r.not_attempted, from_cache: from_cache_total, failure: None, seal_note };
+    let mut rep = Report { loaded: true, proved: r.proved() + from_cache_total, determined: r.determined, with_contract: r.with_contract, lemmas, diags: ds,
+        program: Some(whole), not_attempted: r.not_attempted(), from_cache: from_cache_total, failure: None, seal_note };
     // what the summary needs to know of the standard library travels in the report
     STANDARD.with(|s| *s.borrow_mut() = texts.library.clone());
     rep
@@ -1194,78 +853,25 @@ fn seal_note(s: &Sealing, root: &super::tree::Program, mods: &Map<Seq<char>, mod
 
 thread_local! { static STANDARD: RefCell<Set<String>> = RefCell::new(Set::new()); }
 
-fn standard(name: &str) -> bool {
-    match name.find('.') { Some(k) => STANDARD.with(|s| s.borrow().contains(&name[..k])), None => false }
+// ---------- what is said of a check (selfhost/report.quod) ----------
+
+fn said(d: &Diagnostic) -> report::Diagnostic {
+    report::Diagnostic { file: chars(&d.file), fn_name: chars(&d.fn_name), line: int(d.line), col: int(d.col), kind: chars(&d.kind), status: chars(&d.status),
+        severity: chars(&d.severity), property_text: chars(&d.property), pairs: d.pairs.iter().map(|(n, v)| (chars(n), chars(v))).collect(), witness: d.witness,
+        reason: chars(&d.reason), message: chars(&d.message) }
+}
+
+fn reported(r: &Report) -> report::Report {
+    report::Report { diags: r.diags.iter().map(said).collect(), proved: int(r.proved), determined: int(r.determined), with_contract: int(r.with_contract),
+        lemmas: int(r.lemmas), not_attempted: int(r.not_attempted), from_cache: int(r.from_cache),
+        library: STANDARD.with(|s| s.borrow().iter().map(|m| chars(m)).collect()) }
 }
 
 /// Diagnostics.toBuildText: the format MSBuild reads, one line with a code (QUOD0001...)
-pub fn build_text_of_diag(j: &Diagnostic) -> String {
-    let code = match j.kind.as_str() {
-        "syntax" | "parse" => "QUOD0001", "type" => "QUOD0002", "proof" => "QUOD0003", "completeness" => "QUOD0004",
-        "contract" => "QUOD0005", "loose" => "QUOD0006", _ => "QUOD0007",
-    };
-    let t = text_of_diag(j).replace('\r', "").replace("\n    ", "; ").replace('\n', " ");
-    let head = format!("{}({},{}): {}: ", j.file, j.line, j.col, j.severity);
-    format!("{}({},{}): {} {}: {}", j.file, j.line, j.col, j.severity, code, &t[head.len()..])
-}
-
-pub fn text_of_diag(j: &Diagnostic) -> String {
-    let mut s = format!("{}({},{}): {}: ", j.file, j.line, j.col, j.severity);
-    if !j.fn_name.is_empty() { s += &format!("in {}: ", j.fn_name); }
-    s += &j.message;
-    if !j.pairs.is_empty() {
-        s += if j.witness { "\n    witness: " } else { "\n    counterexample: " };
-        s += &j.pairs.iter().map(|(n, v)| format!("{} = {}", n, v)).collect::<Seq<_>>().join(", ");
-    }
-    if !j.reason.is_empty() && j.reason != "timeout" && j.reason != "budget" { s += &format!("\n    solver: {}", j.reason); }
-    s
-}
-
+pub fn build_text_of_diag(d: &Diagnostic) -> String { text(&report::build_text(&said(d))) }
+pub fn text_of_diag(d: &Diagnostic) -> String { text(&report::text(&said(d))) }
 /// Pipeline.summary: the counts, then the styles of the contracts and what to review.
-pub fn summary(r: &Report) -> String {
-    let ds = &r.diags;
-    let errors: Seq<&Diagnostic> = ds.iter().filter(|d| d.severity == "error").collect();
-    let failed = errors.iter().filter(|d| d.kind == "proof" && d.status != "inconclusive" && d.status != "not-attempted").count();
-    let unproved = errors.iter().filter(|d| d.kind == "proof" && d.status == "inconclusive").count();
-    let under = errors.iter().filter(|d| d.kind == "completeness" && d.status != "loose-accepts-all").count();
-    // errors only, as Pipeline.summary counts them: a warning is shown on its own
-    let loose_all = errors.iter().filter(|d| d.status == "loose-accepts-all").count();
-    let styles: Seq<String> = STYLES.iter().map(|(st, t)| (ds.iter().filter(|d| d.kind == "contract" && d.status == *st && !standard(&d.fn_name)).count(), t))
-        .filter(|(n, _)| *n > 0).map(|(n, t)| format!("{}{}", n, t)).collect();
-    let freedom = |fname: &str| -> String {
-        match ds.iter().find(|d| d.kind == "loose" && d.status == "witness" && d.fn_name == fname) {
-            None => fname.to_string(),
-            Some(w) => {
-                let get = |k: &str| w.pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
-                let inputs: Seq<String> = w.pairs.iter().filter(|(k, _)| k != "result_a" && k != "result_b").map(|(k, v)| format!("{} = {}", k, v)).collect();
-                format!("{} ({}{}{} or {})", fname, inputs.join(", "), if inputs.is_empty() { "" } else { ": " }, get("result_a"), get("result_b"))
-            }
-        }
-    };
-    let loose: Seq<String> = ds.iter().filter(|d| d.kind == "loose" && d.status == "declared").map(|d| freedom(&d.fn_name)).collect();
-    let mut models: Seq<String> = Seq::new();
-    for d in ds {
-        if d.kind != "review" { continue; }
-        let listed = d.property.get(REVIEW.len()..).unwrap_or("").to_string();
-        let users: Seq<&str> = listed.split(", ").filter(|u| !standard(u)).collect();
-        if standard(&d.fn_name) && users.is_empty() { continue; }
-        models.push(format!("{} ({})", d.fn_name, if standard(&d.fn_name) { users.join(", ") } else { listed.clone() }));
-    }
-    let mut s = format!("{} proof obligation(s) proved", r.proved);
-    if r.from_cache > 0 { s += &format!(" ({} of them by an earlier check, in imported modules that have not changed)", r.from_cache); }
-    if failed > 0 { s += &format!(", {} failed", failed); }
-    if unproved > 0 { s += &format!(", {} not proved (inconclusive: no counterexample either)", unproved); }
-    if r.not_attempted > 0 { s += &format!(", {} not attempted (time budget used up)", r.not_attempted); }
-    s += &format!("; {} of {} contract(s) determine their result", r.determined, r.with_contract);
-    if under > 0 { s += &format!(", {} underspecified", under); }
-    if loose_all > 0 { s += &format!(", {} with a 'loose' that accepts every result", loose_all); }
-    if !styles.is_empty() { s += &format!("; contracts: {}", styles.join(", ")); }
-    if r.lemmas > 0 { s += &format!("; {} lemma(s)", r.lemmas); }
-    if let Some(d) = ds.iter().find(|d| d.status == "partial") { s += &format!("; only {} was proved (--function)", d.fn_name); }
-    if !loose.is_empty() { s += &format!("; loose: {}", loose.join(", ")); }
-    if !models.is_empty() { s += &format!("; to review with the contracts: {}", models.join(", ")); }
-    s
-}
+pub fn summary(r: &Report) -> String { text(&report::summary(&reported(r))) }
 
 /// What `selfquod.py check` prints (stderr, then stdout), as lines.
 pub fn check_text(r: &Report) -> String {
@@ -1274,8 +880,5 @@ pub fn check_text(r: &Report) -> String {
         if d.severity != "info" { out += &text_of_diag(d); out.push('\n'); }
     }
     if !r.loaded { out += "rejected: the program does not load or type-check\n"; return out; }
-    let ok = !r.diags.iter().any(|d| d.severity == "error");
-    out += &format!("{}: {}\n", if ok { "verified" } else { "rejected" }, summary(r));
-    out
+    out + &text(&report::verdict(&reported(r))) + "\n"
 }
-

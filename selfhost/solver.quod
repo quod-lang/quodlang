@@ -1,0 +1,264 @@
+// z3 as the verifier drives it: a session of the capability process, with the texts sent in each open frame, to ask a
+// question again on a fresh solver. push, pop and send only prepare what to send; check and get_value send it and
+// read the answer. A z3 that stops, or that does not answer within twice its own limit, is replaced by a new one
+// that is told the same context; its question is left without an answer ("unknown"), never taken as proved.
+import clock
+import option
+import process
+import strings
+
+struct Session {
+  // the number of the process (0: not started)
+  id: int,
+  // the limit of a check, in "milliseconds" (4000 operations of z3 each)
+  timeout: nat,
+  // the texts sent in each open frame, the outermost first
+  frames: seq<seq<string>>,
+  pending: seq<string>,
+  // the context of z3 is no longer that of the frames: to be told again
+  dirty: bool,
+  timed_out: bool,
+}
+
+fn limits(ms: nat) -> string {
+  "(set-option :rlimit " + strings.int_to_string(ms * 4000) + ")\n(set-option :timeout " + strings.int_to_string(if ms * 16 < 2147483647 { ms * 16 } else { 2147483647 }) + ")\n"
+}
+
+fn new(timeout: nat) -> Session {
+  send(Session(0, timeout, [[]], [], false, false),
+       "(set-option :print-success false)\n(set-option :produce-models true)\n(set-option :smt.mbqi false)\n" + limits(timeout) + "(set-logic ALL)\n")
+}
+
+// The texts of the frames from k on, in order, with a push before each but the outermost (none for `flat`).
+fn replayed(frames: seq<seq<string>>, flat: bool, k: nat) -> seq<string>
+  decreases len(frames) - k
+{
+  if k >= len(frames) { [] }
+  else { (if k > 0 && !flat { ["(push 1)\n"] } else { [] }) + frames[k] + replayed(frames, flat, k + 1) }
+}
+
+fn restored(s: Session) -> Session {
+  if s.dirty { s with { pending: s.pending + ["(reset)\n"] + replayed(s.frames, false, 0), dirty: false } } else { s }
+}
+
+// `text` (whole lines) said in the current frame.
+fn send(s: Session, text: string) -> Session
+  ensures result.id == s.id && result.timeout == s.timeout && result.timed_out == s.timed_out && !result.dirty
+  ensures len(result.frames) == (if len(s.frames) == 0 { 1 } else { len(s.frames) })
+  loose (a, b) => true
+{
+  return told(restored(s), text);
+}
+
+fn told(s: Session, text: string) -> Session {
+  s with { frames: in_last(s.frames, text), pending: s.pending + [text] }
+}
+
+fn in_last(frames: seq<seq<string>>, text: string) -> seq<seq<string>> {
+  if len(frames) == 0 { [[text]] } else { frames[..len(frames) - 1] + [frames[len(frames) - 1] + [text]] }
+}
+
+fn push(s: Session) -> Session
+  ensures result.id == s.id && result.timeout == s.timeout && result.timed_out == s.timed_out && !result.dirty
+  ensures len(result.frames) == len(s.frames) + 1
+  loose (a, b) => true
+{
+  return pushed(restored(s));
+}
+
+fn pushed(s: Session) -> Session {
+  s with { frames: s.frames + [[]], pending: s.pending + ["(push 1)\n"] }
+}
+
+fn pop(s: Session) -> Session
+  ensures result.id == s.id && result.timeout == s.timeout && result.timed_out == s.timed_out && !result.dirty
+  ensures len(result.frames) == (if len(s.frames) > 1 { len(s.frames) - 1 } else { len(s.frames) })
+  loose (a, b) => true
+{
+  return popped(restored(s));
+}
+
+fn popped(s: Session) -> Session {
+  if len(s.frames) > 1 { s with { frames: s.frames[..len(s.frames) - 1], pending: s.pending + ["(pop 1)\n"] } } else { s }
+}
+
+// The limit of the next checks (what is left of a budget, then the usual one again).
+fn set_limit(s: Session, ms: nat) -> Session {
+  s with { timeout: ms, pending: s.pending + [limits(ms)] }
+}
+
+// What z3 writes before this line answers what was sent.
+fn mark() -> string {
+  "@@quod-done"
+}
+
+// How long to wait for a line, in milliseconds, before z3 is taken as hung.
+fn patience(s: Session) -> nat {
+  32 * s.timeout + 5000
+}
+
+// Sends what is pending and reads the answer, its lines joined; None when z3 stopped, was not found or hung.
+fn answer(p: process.Process, s: Session) -> (process.Process, Session, option.Option<string>)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  let t = strings.join(s.pending, "") + "(echo \"" + mark() + "\")\n";
+  if s.id > 0 {
+    let w = process.write(p, s.id, t);
+    let r = read(w, s.id, patience(s));
+    return (r.0, s with { pending: [] }, r.1);
+  }
+  let o = process.start(p, "z3", ["-in", "-smt2"]);
+  if o.1 < 0 {
+    return (o.0, s with { pending: [], dirty: true }, option.None);
+  }
+  let w = process.write(o.0, o.1, t);
+  let r = read(w, o.1, patience(s));
+  return (r.0, s with { id: o.1, pending: [] }, r.1);
+}
+
+fn read(p: process.Process, id: int, ms: nat) -> (process.Process, option.Option<string>)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  let mut q = p;
+  let mut lines: seq<string> = [];
+  let mut left: nat = 10000000;
+  while left > 0
+    invariant process.ran(q) == process.ran(p)
+    decreases left
+  {
+    let r = process.read_line(q, id, ms);
+    q = r.0;
+    match r.1 {
+      None => { return (q, option.None); }
+      Some(l) => {
+        if l == mark() {
+          return (q, option.Some(strings.trim(strings.join(lines, "\n"))));
+        }
+        lines = lines + [l];
+      }
+    }
+    left = left - 1;
+  }
+  return (q, option.None);
+}
+
+// z3 no longer answers: it is ended, and the next command starts another with the same context.
+fn replaced(p: process.Process, s: Session) -> (process.Process, Session)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  if s.id <= 0 {
+    return (p, s with { pending: [], dirty: true });
+  }
+  let r = process.stop(p, s.id);
+  return (r.0, s with { id: 0, pending: [], dirty: true });
+}
+
+// The answer to a check: "sat", "unsat", or "unknown" and why ("unknown timeout" past the limit).
+fn check(p: process.Process, c: clock.Clock, s: Session) -> (process.Process, clock.Clock, Session, string)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  let s1 = restored(s);
+  return asked(p, c, s1 with { pending: s1.pending + ["(check-sat)\n"] }, true);
+}
+
+fn asked(p: process.Process, c: clock.Clock, s: Session, again: bool) -> (process.Process, clock.Clock, Session, string)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+  decreases if again { 1 } else { 0 }
+{
+  let t0 = clock.ticks(c);
+  let r = answer(p, s);
+  match r.2 {
+    None => {
+      let t1 = clock.ticks(t0.0);
+      let q = replaced(r.0, r.1);
+      if t1.1 - t0.1 >= patience(s) {
+        return (q.0, t1.0, q.1 with { timed_out: true }, "unknown timeout");
+      }
+      return (q.0, t1.0, q.1 with { timed_out: false }, "unknown z3 stopped");
+    }
+    Some(a) => {
+      if a == "sat" || a == "unsat" {
+        return (r.0, t0.0, r.1 with { timed_out: false }, a);
+      }
+      if a == "unknown" {
+        let w = answer(r.0, r.1 with { pending: ["(get-info :reason-unknown)\n"] });
+        let why = reason(w.2);
+        if why == "timeout" {
+          return interrupted(w.0, t0.0, w.1);
+        }
+        return (w.0, t0.0, w.1 with { timed_out: false }, "unknown " + why);
+      }
+      // z3.wasm has no timer: once a resource limit stops it, its context cancels the next commands, even
+      // after a (reset). Asked once more, in a new one.
+      if again && strings.starts_with(a, "(error") && strings.find(a, "canceled") >= 0 {
+        let q = replaced(r.0, r.1);
+        let s1 = restored(q.1);
+        return asked(q.0, t0.0, s1 with { pending: s1.pending + ["(check-sat)\n"] }, false);
+      }
+      // the limit reached while z3 was still reading the context
+      if strings.starts_with(a, "(error") && (strings.find(a, "canceled") >= 0 || strings.find(a, "resource limit") >= 0) {
+        return interrupted(r.0, t0.0, r.1);
+      }
+      // an error before the answer: whatever follows it is not an answer to the question
+      return (r.0, t0.0, r.1 with { timed_out: false }, "unknown " + a);
+    }
+  }
+}
+
+// A z3 stopped by its limit is not asked anything again: about once in 200 such stops, one answered "unsat" to a
+// question that has a model, a few checks later, and an "unsat" is what a proof rests on.
+fn interrupted(p: process.Process, c: clock.Clock, s: Session) -> (process.Process, clock.Clock, Session, string)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.3 == "unknown timeout" && result.2.timed_out
+  loose (a, b) => true
+{
+  let q = replaced(p, s);
+  return (q.0, c, q.1 with { timed_out: true }, "unknown timeout");
+}
+
+fn reason(a: option.Option<string>) -> string {
+  match a {
+    None => "z3 stopped",
+    Some(w) => if strings.find(w, "timeout") >= 0 || strings.find(w, "canceled") >= 0 || strings.find(w, "resource limit") >= 0 { "timeout" } else { w },
+  }
+}
+
+fn undecided(a: string) -> bool {
+  strings.starts_with(a, "unknown")
+}
+
+// check, then, when z3 gives up before its limit, the same question to a fresh solver, without its frames.
+fn check_both(p: process.Process, c: clock.Clock, s: Session) -> (process.Process, clock.Clock, Session, string)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  let r = check(p, c, s);
+  if !undecided(r.3) || r.3 == "unknown timeout" {
+    return r;
+  }
+  let t = r.2 with { pending: ["(reset)\n"] + replayed(r.2.frames, true, 0) + [limits(r.2.timeout), "(check-sat)\n"], dirty: true };
+  return asked(r.0, r.1, t, true);
+}
+
+// The values of the terms in the last model, as z3 writes them ("" when it does not answer, or was stopped by its limit).
+fn get_value(p: process.Process, s: Session, terms: seq<string>) -> (process.Process, Session, string)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  if s.timed_out {
+    return (p, s, "");
+  }
+  let r = answer(p, s with { pending: s.pending + ["(get-value (" + strings.join(terms, " ") + "))\n"] });
+  match r.2 {
+    None => {
+      let q = replaced(r.0, r.1);
+      return (q.0, q.1, "");
+    }
+    Some(a) => { return (r.0, r.1, a); }
+  }
+}

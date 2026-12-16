@@ -295,7 +295,48 @@ let private boundFact (t: Ty) (term: string) =
     let lo, hi = (boundsOf t).Value
     "(and (<= " + intLit lo + " " + term + ") (<= " + term + " " + intLit hi + "))"
 
-/// Facts that a value of type t carries: a nat is >= 0, and so are the elements of a seq<nat>.
+/// The data types that a type holds, itself included, at any depth.
+let rec private dataIn (seen: Map<string, DataDecl>) (t: Ty) : Map<string, DataDecl> =
+    match t with
+    | TySeq e | TySet e -> dataIn seen e
+    | TyMap(k, v) -> dataIn (dataIn seen k) v
+    | TyTuple ts -> List.fold dataIn seen ts
+    | TyData d when not (seen.ContainsKey d.DataName) ->
+        d.DataCases |> List.collect (fun c -> List.map snd c.Fields) |> List.fold dataIn (seen.Add(d.DataName, d))
+    | _ -> seen
+
+/// Does a value of type t carry facts of its own, without those of the data types it holds?
+let rec private bearsFacts (t: Ty) =
+    match t with
+    | TyNat | TyChar | TyI32 | TyI64 -> true
+    | TySeq e | TySet e -> bearsFacts e
+    | TyMap(k, v) -> bearsFacts k || bearsFacts v
+    | TyTuple ts -> List.exists bearsFacts ts
+    | _ -> false
+
+let private dataBearsFacts (d: DataDecl) =
+    dataIn Map.empty (TyData d) |> Map.exists (fun _ e -> e.DataCases |> List.exists (fun c -> c.Fields |> List.exists (snd >> bearsFacts)))
+
+/// Is a data type large, written out with the types it holds (more than 100 fields)? Its facts are then a predicate
+/// that the solver opens when it needs it. Those of a small type are a macro: the same formulas as written out.
+let private isLarge (d: DataDecl) =
+    let rec room (seen: Set<string>) (left: int) (t: Ty) =
+        if left = 0 then 0 else
+        match t with
+        | TySeq e | TySet e -> room seen left e
+        | TyMap(k, v) -> room seen (room seen left k) v
+        | TyTuple ts -> List.fold (room seen) left ts
+        | TyData d when not (seen.Contains d.DataName) ->
+            let fields = d.DataCases |> List.collect (fun c -> List.map snd c.Fields)
+            List.fold (room (seen.Add d.DataName)) (max 0 (left - fields.Length)) fields
+        | _ -> left
+    room Set.empty 100 (TyData d) = 0
+
+/// The name of the facts of a data type, for the solver (see invariantDefs).
+let private invariantName (d: DataDecl) = "inv." + sortOf (TyData d)
+
+/// Facts that a value of type t carries: a nat is >= 0, and so are the elements of a seq<nat>. Those of a data type
+/// are named, not written out: a parameter that holds a whole program took 700 KB each time.
 let rec private typeFacts (fresh: unit -> string) (t: Ty) (term: string) : string list = typeFactsWithin Set.empty fresh t term
 
 /// The same, for a value inside the data types `seen`: a type that holds itself is unfolded once (the facts of a
@@ -323,15 +364,45 @@ and private typeFactsWithin (seen: Set<string>) (fresh: unit -> string) (t: Ty) 
         | fs -> [ "(forall ((" + q + " " + sortOf k + ")) (=> (" + colOp "has" t + " " + term + " " + q + ") " + conj fs + "))" ]
     | TyTuple ts ->
         ts |> List.mapi (fun k ct -> typeFacts fresh ct ("(" + tupleName ts + "_" + string k + " " + term + ")")) |> List.concat
+    | TyData d when isLarge d -> if dataBearsFacts d then [ "(" + invariantName d + " " + term + ")" ] else []
     | TyData d when seen.Contains d.DataName -> []
-    | TyData d ->
+    | TyData d when seen |> Set.exists (dataIn Map.empty t).ContainsKey |> not ->
+        if dataBearsFacts d then [ "(" + invariantName d + " " + term + ")" ] else []
+    | TyData d -> dataFacts seen fresh d term
+    | _ -> []
+
+/// The facts of a data type written out, from its fields.
+and private dataFacts (seen: Set<string>) (fresh: unit -> string) (d: DataDecl) (term: string) : string list =
         d.DataCases
         |> List.indexed
         |> List.collect (fun (k, c) ->
             match c.Fields |> List.mapi (fun i (_, ft) -> typeFactsWithin (seen.Add d.DataName) fresh ft ("(" + selName d k i + " " + term + ")")) |> List.concat with
             | [] -> []
             | fs -> [ "(=> " + isCase d k term + " " + conj fs + ")" ])
-    | _ -> []
+
+/// The facts of each data type, under its name: the predicates of the large types, the macros of the small ones, each
+/// after those of the types it holds (two that hold each other are written out in each other's), then what the
+/// predicates mean. A predicate is true of every value of its type, so that a type that holds itself needs no end.
+let private invariantDefs (ds: DataDecl list) : string list =
+    let made = HashSet<string>()
+    let out = ResizeArray<string>()
+    let large = ds |> List.filter (fun d -> isLarge d && dataBearsFacts d)
+    let facts (d: DataDecl) =
+        let mutable n = 0
+        let fresh () = n <- n + 1; "q@" + string n
+        conj (dataFacts Set.empty fresh d "x")
+    for d in large do out.Add("(declare-fun " + invariantName d + " (" + sortOf (TyData d) + ") Bool)")
+    let rec make (d: DataDecl) =
+        if made.Add d.DataName then
+            for KeyValue(_, e) in dataIn Map.empty (TyData d) do
+                if not ((dataIn Map.empty (TyData e)).ContainsKey d.DataName) then make e
+            if dataBearsFacts d && not (isLarge d) then
+                out.Add("(define-fun " + invariantName d + " ((x " + sortOf (TyData d) + ")) Bool " + facts d + ")")
+    List.iter make ds
+    for d in large do
+        let call = "(" + invariantName d + " x)"
+        out.Add("(assert (forall ((x " + sortOf (TyData d) + ")) (! (= " + call + " " + facts d + ") :pattern (" + call + "))))")
+    List.ofSeq out
 
 // --- recursive types --------------------------------------------------------------------
 
@@ -587,17 +658,18 @@ and private smallValuesAt (depth: int) (t: Ty) : Eval.Value list =
     | TyNat -> [ 0; 1; 2; 3 ] |> List.map (fun n -> Eval.VInt(bigint (n: int)))
     | TyBool -> [ Eval.VBool false; Eval.VBool true ]
     | TyChar -> [ 'a'; 'b'; 'A'; '0'; ' ' ] |> List.map (fun c -> Eval.VChar(int c))
-    // each case, with a few small values of its fields
+    // each case, with a few small values of its fields; the combinations kept come from the first ones of each step, so
+    // that only those are built (all of them, for a type of 13 fields, are 1.6 million)
     | TyData d ->
         d.DataCases
         |> List.collect (fun c ->
             c.Fields
-            |> List.fold (fun acc (_, ft) -> [ for prefix in acc do for v in smallValues ft |> List.truncate 3 -> prefix @ [ v ] ]) [ [] ]
+            |> List.fold (fun acc (_, ft) -> [ for prefix in acc do for v in smallValues ft |> List.truncate 3 -> prefix @ [ v ] ] |> List.truncate 6) [ [] ]
             |> List.truncate 6
             |> List.map (fun xs -> Eval.VData(c.CaseName, xs)))
     | TyTuple ts ->
         ts
-        |> List.fold (fun acc ct -> [ for prefix in acc do for v in smallValues ct -> prefix @ [ v ] ]) [ [] ]
+        |> List.fold (fun acc ct -> [ for prefix in acc do for v in smallValues ct -> prefix @ [ v ] ] |> List.truncate 30) [ [] ]
         |> List.truncate 30
         |> List.map Eval.VTuple
     | TySeq e ->
@@ -1927,6 +1999,7 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
             for line in mapAxioms k x do z3.Send line
         for el in sorteds do
             for line in sortedAxioms el do z3.Send line
+        for line in invariantDefs (ordered |> Seq.choose (function Choice2Of2 d -> Some d | _ -> None) |> List.ofSeq) do z3.Send line
         for line in sizeAxioms (List.ofSeq sized) do z3.Send line
         // Every function is an SMT function symbol. A pure function returns the same result for
         // the same arguments, so this is sound even for statement functions, which callers know
@@ -2231,6 +2304,9 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
                 | TySeq _ -> "(" + seqOp "eq" f.Ret + " " + r1 + " " + r2 + ")"
                 | TyMap _ | TySet _ -> "(" + colOp "eq" f.Ret + " " + r1 + " " + r2 + ")"
                 | _ -> "(= " + r1 + " " + r2 + ")"
+            // only an example in the summary: a search that fails spends all it is given (4 s of 5 to
+            // check net.get), so it is given little
+            let looseSearchMs = 300
             // small inputs first: the solver spends its whole time limit on most sequences (a
             // binary_search took 3 s more to check, mutant bench of 0.1.5)
             let found =
@@ -2240,7 +2316,7 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
                     z3.Push()
                     z3.Send("(assert (not " + same + "))")
                     z3.Send "(set-option :smt.mbqi true)"
-                    z3.SetTimeout(min 3000 z3.DefaultTimeout)
+                    z3.SetTimeout(min looseSearchMs z3.DefaultTimeout)
                     let w = match z3.Check() with Unsat -> None | _ -> candidate () |> Option.bind accepted
                     z3.Send "(set-option :smt.mbqi false)"
                     z3.SetTimeout z3.DefaultTimeout

@@ -1,0 +1,704 @@
+// The proofs of a program: the commands that smt.quod writes are sent to z3 (solver.quod), each check is answered,
+// and what the verifier says of the answer is kept. A host goes function by function: head, runs, termination or
+// function, completeness, pinned; it calls drain for what smt.quod wrote since.
+import clock
+import concrete
+import eval
+import option
+import process
+import smt
+import solver
+import strings
+import typed
+
+struct Run {
+  z3: solver.Session,
+  // a second z3, for the obligations asked without the axioms (started when there is one)
+  arith: solver.Session,
+  data: map<string, typed.Data>,
+  fns: map<string, typed.TFn>,
+  timeout: nat,
+  // the commands and the checks already handled
+  li: nat,
+  qi: nat,
+  proved: nat,
+  diags: seq<smt.Diag>,
+  // the function being checked, whose counterexamples are run
+  f: option.Option<typed.TFn>,
+  // the time budget of the whole check, in milliseconds (0: none), and the reading of the clock at its start
+  budget: nat,
+  since: int,
+  // the obligations past the budget: of the current function, and of all
+  skipped_here: nat,
+  not_attempted: nat,
+}
+
+fn start(c: clock.Clock, data: map<string, typed.Data>, fns: map<string, typed.TFn>, timeout: nat, budget: nat) -> (clock.Clock, Run)
+  ensures result.1.proved == 0 && result.1.li == 0 && result.1.timeout == timeout && result.1.budget == budget
+  loose (a, b) => true
+{
+  let t = clock.ticks(c);
+  return (t.0, Run(solver.new(timeout), solver.new(timeout), data, fns, timeout, 0, 0, 0, [], option.None, budget, t.1, 0, 0));
+}
+
+// The answer to an obligation: the solver's word, the values of the inputs, and, when they are already known, those
+// of the variables.
+struct Answer {
+  word: string,
+  cex: seq<smt.Pair>,
+  state: option.Option<seq<smt.Pair>>,
+}
+
+// Milliseconds left in the budget (None: no budget).
+fn remaining(c: clock.Clock, r: Run) -> (clock.Clock, option.Option<int>)
+  ensures r.budget == 0 ==> result.1 == option.None
+  loose (a, b) => true
+{
+  if r.budget == 0 {
+    return (c, option.None);
+  }
+  let t = clock.ticks(c);
+  return (t.0, option.Some(r.budget - (t.1 - r.since)));
+}
+
+fn none_left(left: option.Option<int>) -> bool {
+  match left {
+    Some(ms) => ms <= 0,
+    None => false,
+  }
+}
+
+fn over_budget(c: clock.Clock, r: Run) -> (clock.Clock, bool)
+  ensures r.budget == 0 ==> !result.1
+  loose (a, b) => true
+{
+  let left = remaining(c, r);
+  return (left.0, none_left(left.1));
+}
+
+fn skipped(r: Run) -> Run {
+  r with { skipped_here: r.skipped_here + 1, not_attempted: r.not_attempted + 1 }
+}
+
+fn said(r: Run, d: option.Option<smt.Diag>) -> Run
+  ensures result == (r with { diags: r.diags + (match d { Some(x) => [x], None => [] }) })
+{
+  match d {
+    Some(x) => { return r with { diags: r.diags + [x] }; }
+    None => { return r; }
+  }
+}
+
+// One diagnostic for the obligations of f past the budget.
+fn report_skipped(r: Run, f: typed.TFn) -> Run {
+  if r.skipped_here == 0 { r }
+  else {
+    r with { skipped_here: 0, diags: r.diags + [smt.Diag(f.start, f.stop, f.name, "time budget", "not-attempted",
+      strings.int_to_string(r.skipped_here) + " proof obligation(s) not attempted: the time budget of the check (" + strings.int_to_string(r.budget / 1000)
+      + " s) was used up before them. Check this function in a file of its own, or raise the budget (the budget argument of quod_check through MCP, --budget on the command line)",
+      [], "budget", "")] }
+  }
+}
+
+fn completeness_skipped(r: Run, f: typed.TFn) -> Run {
+  r with { diags: r.diags + [smt.Diag(f.start, f.stop, f.name, "the contract determines a unique result", "not-attempted",
+    "completeness not checked: the time budget of the check was used up (raise it with the budget argument of quod_check through MCP, --budget on the command line)",
+    [], "budget", "")] }
+}
+
+fn ends_batch(line: string) -> bool {
+  line == "(push 1)" || line == "(pop 1)" || line == "(check-sat)" || line == "; run"
+}
+
+// The first line from k on that is not a plain command.
+fn batch_end(lines: seq<string>, k: nat) -> nat
+  requires k <= len(lines)
+  ensures result >= k && result <= len(lines)
+  ensures result < len(lines) ==> ends_batch(lines[result])
+  ensures forall i in k..result: !ends_batch(lines[i])
+{
+  let mut j = k;
+  while j < len(lines) && !ends_batch(lines[j])
+    invariant k <= j && j <= len(lines)
+    invariant forall i in k..j: !ends_batch(lines[i])
+    decreases len(lines) - j
+  {
+    j = j + 1;
+  }
+  return j;
+}
+
+// The commands as they are, the frames opened and closed, no check among them.
+fn say(s: solver.Session, lines: seq<string>) -> solver.Session
+  ensures result == said_from(s, lines, 0)
+{
+  let mut t = s;
+  let mut k: nat = 0;
+  while k < len(lines)
+    invariant k <= len(lines)
+    invariant said_from(t, lines, k) == said_from(s, lines, 0)
+    decreases len(lines) - k
+  {
+    t = say_one(t, lines[k]);
+    k = k + 1;
+  }
+  return t;
+}
+
+fn say_one(s: solver.Session, line: string) -> solver.Session {
+  if line == "(push 1)" { solver.push(s) } else if line == "(pop 1)" { solver.pop(s) } else { solver.send(s, line + "\n") }
+}
+
+fn said_from(s: solver.Session, lines: seq<string>, k: nat) -> solver.Session
+  decreases len(lines) - k
+{
+  if k >= len(lines) { s } else { said_from(say_one(s, lines[k]), lines, k + 1) }
+}
+
+// The values that a model gives to the parameters, asked round by round; None unless all are read.
+fn values(p: process.Process, s: solver.Session, data: map<string, typed.Data>, ps: seq<smt.Sym>) -> (process.Process, solver.Session, option.Option<seq<smt.Pair>>)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  let mut q = p;
+  let mut t = s;
+  let mut known: map<string, string> = map_of([]);
+  let mut left: nat = 100;
+  while left > 0
+    invariant process.ran(q) == process.ran(p)
+    decreases left
+  {
+    let round = smt.counterexample(data, ps, known);
+    if round.done {
+      return (q, t, option.Some(round.pairs));
+    }
+    let a = solver.get_value(q, t, round.asks);
+    q = a.0;
+    t = a.1;
+    match smt.learned(known, round.asks, a.2) {
+      Some(m) => { known = m; }
+      None => { return (q, t, option.None); }
+    }
+    left = left - 1;
+  }
+  return (q, t, option.None);
+}
+
+fn or_none(ps: option.Option<seq<smt.Pair>>) -> seq<smt.Pair> {
+  match ps {
+    Some(x) => x,
+    None => [],
+  }
+}
+
+// The obligation on the second z3, without the axioms: an answer only when it decides something.
+fn isolated(p: process.Process, c: clock.Clock, r: Run, q: smt.Query, only_complete: bool) -> (process.Process, clock.Clock, Run, option.Option<Answer>)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li == r.li && result.2.qi == r.qi && result.2.proved == r.proved
+  loose (a, b) => true
+{
+  if len(q.iso.lines) == 0 || (only_complete && !q.iso.complete) {
+    return (p, c, r, option.None);
+  }
+  let text = strings.join(q.iso.lines, "\n") + "\n";
+  let open = solver.push(r.arith);
+  let told = solver.send(open, text);
+  let a = solver.check(p, c, told);
+  let after = solver.pop(a.2);
+  if a.3 == "unsat" || (solver.undecided(a.3) && q.iso.complete) {
+    return (a.0, a.1, r with { arith: after }, option.Some(Answer(a.3, [], option.Some([]))));
+  }
+  if a.3 == "sat" && q.iso.complete {
+    let m = iso_model(a.0, a.2, q);
+    return (m.0, a.1, r with { arith: m.1 }, option.Some(m.2));
+  }
+  return (a.0, a.1, r with { arith: after }, option.None);
+}
+
+fn iso_model(p: process.Process, s: solver.Session, q: smt.Query) -> (process.Process, solver.Session, Answer)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  let inputs = smt.sym_terms(q.iso.params, 0);
+  let v = asked(p, s, inputs, "()");
+  let locals = smt.local_terms(q.iso.state, 0);
+  let w = asked(v.0, v.1, locals, "");
+  let closed = solver.pop(w.1);
+  let found = iso_answer(q, v.2, w.2);
+  return (w.0, closed, found);
+}
+
+fn iso_answer(q: smt.Query, inputs: string, locals: string) -> Answer {
+  Answer("sat", smt.iso_cex(q.iso.params, inputs), option.Some(if len(q.iso.state) == 0 { [] } else { smt.local_values(q.iso.state, locals) }))
+}
+
+// get_value, or `otherwise` when there is nothing to ask.
+fn asked(p: process.Process, s: solver.Session, terms: seq<string>, otherwise: string) -> (process.Process, solver.Session, string)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  if len(terms) == 0 {
+    return (p, s, otherwise);
+  }
+  return solver.get_value(p, s, terms);
+}
+
+// A goal on the main z3, its limit cut to what is left of the budget; then without the axioms when z3 gives up; with the
+// counterexample of an answer that is not a proof. The last of the result: was the limit cut?
+fn goal(p: process.Process, c: clock.Clock, r: Run, q: smt.Query) -> (process.Process, clock.Clock, Run, Answer, bool)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li == r.li && result.2.qi == r.qi && result.2.proved == r.proved
+  loose (a, b) => true
+{
+  let left = remaining(c, r);
+  let ms = cut_to(left.1, r.timeout);
+  let cut = ms < r.timeout;
+  let limited = if cut { solver.set_limit(r.z3, ms) } else { r.z3 };
+  let a = solver.check_both(p, left.0, limited);
+  let restored = if cut { solver.set_limit(a.2, r.timeout) } else { a.2 };
+  let r1 = r with { z3: restored };
+  if solver.undecided(a.3) && a.3 != "unknown timeout" {
+    let i = isolated(a.0, a.1, r1, q, false);
+    match i.3 {
+      Some(x) => { return (i.0, i.1, i.2, x, cut); }
+      None => {
+        let m = modelled(i.0, i.2, q, a.3);
+        return (m.0, i.1, m.1, m.2, cut);
+      }
+    }
+  }
+  let m = modelled(a.0, r1, q, a.3);
+  return (m.0, a.1, m.1, m.2, cut);
+}
+
+// The answer of the main z3, with the values of the inputs when it is not a proof.
+fn modelled(p: process.Process, r: Run, q: smt.Query, word: string) -> (process.Process, Run, Answer)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.1.li == r.li && result.1.qi == r.qi && result.1.proved == r.proved
+  loose (a, b) => true
+{
+  if word == "unsat" || r.z3.timed_out {
+    return (p, r, Answer(word, [], option.None));
+  }
+  let v = values(p, r.z3, r.data, q.params);
+  let cex = or_none(v.2);
+  return (v.0, r with { z3: v.1 }, Answer(word, cex, option.None));
+}
+
+// The limit of a check, from what is left of the budget.
+fn cut_to(left: option.Option<int>, timeout: nat) -> nat
+  ensures result <= timeout || (result == 1 && timeout == 0)
+  loose (a, b) => true
+{
+  match left {
+    Some(ms) => if ms >= timeout { timeout } else if ms < 1 { if timeout == 0 { 0 } else { 1 } } else { ms },
+    None => timeout,
+  }
+}
+
+fn names_of(ps: seq<smt.Pair>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k].name] + names_of(ps, k + 1) }
+}
+
+fn values_of(ps: seq<smt.Pair>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k].value] + values_of(ps, k + 1) }
+}
+
+// Does the counterexample break the obligation when the function runs on it? "yes", "no", or "" when that is not known.
+fn replay(r: Run, q: smt.Query, a: Answer) -> string {
+  match r.f {
+    Some(f) => if a.word == "sat" { concrete.replay(r.data, r.fns, f, q.label, q.start, q.stop, names_of(a.cex, 0), values_of(a.cex, 0)) } else { "" },
+    None => "",
+  }
+}
+
+// An obligation: asked, counted when it is proved, told when it is not.
+fn obligation(p: process.Process, c: clock.Clock, r: Run, q: smt.Query) -> (process.Process, clock.Clock, Run)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li == r.li && result.2.qi == r.qi
+  ensures result.2.proved >= r.proved && result.2.proved <= r.proved + 1
+  loose (a, b) => true
+{
+  let o = over_budget(c, r);
+  if o.1 {
+    return (p, o.0, skipped(r));
+  }
+  let i = isolated(p, o.0, r, q, true);
+  match i.3 {
+    Some(x) => { return concluded(i.0, i.1, i.2, q, x); }
+    None => {
+      let g = goal(i.0, i.1, i.2, q);
+      if g.4 && solver.undecided(g.3.word) {
+        return (g.0, g.1, skipped(g.2));
+      }
+      return concluded(g.0, g.1, g.2, q, g.3);
+    }
+  }
+}
+
+// Only "unsat" counts as a proof.
+fn concluded(p: process.Process, c: clock.Clock, r: Run, q: smt.Query, a: Answer) -> (process.Process, clock.Clock, Run)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li == r.li && result.2.qi == r.qi
+  ensures result.2.proved == r.proved + (if a.word == "unsat" { 1 } else { 0 })
+  loose (x, y) => true
+{
+  if a.word == "unsat" {
+    return (p, c, r with { proved: r.proved + 1 });
+  }
+  let rep = replay(r, q, a);
+  match a.state {
+    Some(st) => {
+      let d = smt.verdict(q, a.word, a.cex, rep, st, r.timeout);
+      let r2 = said(r, d);
+      return (p, c, r2);
+    }
+    None => {
+      if rep == "no" && len(q.state) > 0 {
+        let terms = smt.local_terms(q.state, 0);
+        let v = solver.get_value(p, r.z3, terms);
+        let d = smt.verdict(q, a.word, a.cex, rep, smt.local_values(q.state, v.2), r.timeout);
+        let r1 = r with { z3: v.1 };
+        let r2 = said(r1, d);
+        return (v.0, c, r2);
+      }
+      let d = smt.verdict(q, a.word, a.cex, rep, [], r.timeout);
+      let r2 = said(r, d);
+      return (p, c, r2);
+    }
+  }
+}
+
+// One check of the commands.
+fn checked(p: process.Process, c: clock.Clock, r: Run, q: smt.Query) -> (process.Process, clock.Clock, Run)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li == r.li && result.2.qi == r.qi
+  ensures result.2.proved >= r.proved && result.2.proved <= r.proved + 1
+  loose (a, b) => true
+{
+  if q.kind == "goal" {
+    return obligation(p, c, r, q);
+  }
+  if q.kind == "loose" {
+    let a = solver.check(p, c, r.z3);
+    let r1 = r with { z3: a.2 };
+    match r.f {
+      Some(f) => {
+        let d = smt.loose_verdict(r.data, f, a.3 == "unsat");
+        let r2 = said(r1, d);
+        return (a.0, a.1, r2);
+      }
+      None => { return (a.0, a.1, r1); }
+    }
+  }
+  let a = solver.check(p, c, r.z3);
+  let d = smt.verdict(q, a.3, [], "", [], r.timeout);
+  let r1 = r with { z3: a.2 };
+  let r2 = said(r1, d);
+  return (a.0, a.1, r2);
+}
+
+// What smt.quod wrote since the last time: sent, and its checks answered. Nothing of it is left unsaid.
+fn drain(p: process.Process, c: clock.Clock, r: Run, v: smt.V) -> (process.Process, clock.Clock, Run)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li >= len(v.lines)
+  ensures result.2.proved >= r.proved
+  loose (a, b) => true
+{
+  let mut q = p;
+  let mut d = c;
+  let mut s = r;
+  while s.li < len(v.lines)
+    invariant process.ran(q) == process.ran(p)
+    invariant s.proved >= r.proved
+    decreases len(v.lines) - s.li
+  {
+    let line = v.lines[s.li];
+    if line == "(push 1)" {
+      s = s with { z3: solver.push(s.z3), li: s.li + 1 };
+    } else if line == "(pop 1)" {
+      s = s with { z3: solver.pop(s.z3), li: s.li + 1 };
+    } else if line == "(check-sat)" || line == "; run" {
+      if s.qi < len(v.queries) {
+        let ask = v.queries[s.qi];
+        let next = s with { li: s.li + 1, qi: s.qi + 1 };
+        if line == "; run" {
+          let d1 = smt.verdict(ask, "", [], "", [], s.timeout);
+          s = said(next, d1);
+        } else {
+          let a = checked(q, d, next, ask);
+          q = a.0;
+          d = a.1;
+          s = a.2;
+        }
+      } else {
+        s = s with { li: s.li + 1 };
+      }
+    } else {
+      let e = batch_end(v.lines, s.li + 1);
+      let text = strings.join(v.lines[s.li..e], "\n") + "\n";
+      let z = solver.send(s.z3, text);
+      s = s with { z3: z, li: e };
+    }
+  }
+  return (q, d, s);
+}
+
+// Run f (concrete.quod), with inputs that the solver finds when few satisfy its requires.
+fn runs(p: process.Process, c: clock.Clock, r: Run, ps: smt.Ps, f: typed.TFn, consts: seq<int>, source: string) -> (process.Process, clock.Clock, Run, smt.Ps)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li == r.li && result.2.qi == r.qi && result.2.proved == r.proved
+  loose (a, b) => true
+{
+  let st = concrete.first_runs(r.data, r.fns, consts, f);
+  if st.runs >= 20 {
+    return (p, c, r with { f: option.Some(f) }, with_runs(ps, f, st, source, ps.v.n));
+  }
+  let found = searched(p, c, r.z3, concrete.search_start(concrete.ctx_of(r.data, r.fns, consts, f), st, ps.v.n, r.timeout));
+  let more = concrete.run_all(r.data, r.fns, consts, f, st, found.3.found, 0);
+  return (found.0, found.1, r with { f: option.Some(f), z3: found.2 }, with_runs(ps, f, more, source, found.3.n));
+}
+
+fn with_runs(ps: smt.Ps, f: typed.TFn, st: concrete.Runs, source: string, n: nat) -> smt.Ps {
+  smt.with_runs(ps, st.hits, concrete.no_counterexample(st, concrete.untaken(f, st, source)), n)
+}
+
+fn searched(p: process.Process, c: clock.Clock, z3: solver.Session, first: concrete.Step) -> (process.Process, clock.Clock, solver.Session, concrete.Search)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  let mut q = p;
+  let mut d = c;
+  let mut s = say(z3, first.lines);
+  let mut step = first;
+  let mut left: nat = 1000000;
+  while left > 0 && !step.done
+    invariant process.ran(q) == process.ran(p)
+    decreases left
+  {
+    let mut word = "unsat";
+    let mut vals = "";
+    if step.check {
+      let a = solver.check(q, d, s);
+      q = a.0;
+      d = a.1;
+      s = a.2;
+      word = a.3;
+    }
+    if word != "unsat" {
+      let v = asked(q, s, step.asks, "");
+      q = v.0;
+      s = v.1;
+      vals = v.2;
+    }
+    step = concrete.search_answer(step.search, word, vals);
+    s = say(s, step.lines);
+    left = left - 1;
+  }
+  return (q, d, s, step.search);
+}
+
+// The inputs of the model that show, when they are run, that the contract allows two results.
+fn confirmed(p: process.Process, r: Run, f: typed.TFn, ps: seq<smt.Sym>, accepted_only: bool) -> (process.Process, Run, seq<string>)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.1.li == r.li && result.1.qi == r.qi && result.1.proved == r.proved
+  loose (a, b) => true
+{
+  let v = values(p, r.z3, r.data, ps);
+  let shown = or_none(v.2);
+  if len(shown) != len(ps) || v.2 == option.None {
+    return (v.0, r with { z3: v.1 }, []);
+  }
+  return (v.0, r with { z3: v.1 }, concrete.confirm(r.data, r.fns, f, values_of(shown, 0), accepted_only));
+}
+
+fn param_names(ps: seq<typed.TParam>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { ["result_a", "result_b"] } else { [ps[k].name] + param_names(ps, k + 1) }
+}
+
+fn paired(names: seq<string>, texts: seq<string>, k: nat) -> seq<smt.Pair>
+  decreases len(names) - k
+{
+  if k >= len(names) || k >= len(texts) { [] } else { [smt.Pair(names[k], texts[k])] + paired(names, texts, k + 1) }
+}
+
+fn witness(f: typed.TFn, texts: seq<string>) -> seq<smt.Pair> {
+  paired(param_names(f.params, 0), texts, 0)
+}
+
+// The check asked once more with model-based instantiation, for a model to confirm. Briefly when it only looks for
+// an example of what a `loose` leaves free: a search that fails spends all it is given.
+fn by_models(p: process.Process, c: clock.Clock, r: Run, f: typed.TFn, ps: seq<smt.Sym>, accepted_only: bool) -> (process.Process, clock.Clock, Run, seq<string>)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li == r.li && result.2.qi == r.qi && result.2.proved == r.proved
+  loose (a, b) => true
+{
+  let a = solver.check(p, c, say(r.z3, smt.mbqi(true, if accepted_only { 300 } else { 3000 }, r.timeout)));
+  let r1 = r with { z3: a.2 };
+  if a.3 == "unsat" {
+    return (a.0, a.1, r1 with { z3: say(r1.z3, smt.mbqi(false, 0, r.timeout)) }, []);
+  }
+  let w = confirmed(a.0, r1, f, ps, accepted_only);
+  return (w.0, a.1, w.1 with { z3: say(w.1.z3, smt.mbqi(false, 0, r.timeout)) }, w.2);
+}
+
+// Two results that the contract allows: from the model, then with model-based instantiation, then by search.
+fn two_results(p: process.Process, c: clock.Clock, r: Run, f: typed.TFn, ps: seq<smt.Sym>) -> (process.Process, clock.Clock, Run, seq<string>)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li == r.li && result.2.qi == r.qi && result.2.proved == r.proved
+  loose (a, b) => true
+{
+  let w = confirmed(p, r, f, ps, false);
+  if len(w.2) > 0 {
+    return (w.0, c, w.1, w.2);
+  }
+  let m = by_models(w.0, c, w.1, f, ps, false);
+  if len(m.3) > 0 {
+    return m;
+  }
+  return (m.0, m.1, m.2, concrete.comp_search(r.data, r.fns, f, false));
+}
+
+// Does the contract determine the result? The commands so far, and whether it does: only when z3 proved it.
+fn completeness(p: process.Process, c: clock.Clock, r: Run, cx: smt.Ctx, v: smt.V, f: typed.TFn) -> (process.Process, clock.Clock, Run, smt.V, bool)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.proved >= r.proved
+  loose (a, b) => true
+{
+  let t = smt.completeness(cx, v, f, r.timeout);
+  let r0 = r with { f: option.Some(f) };
+  let d = drain(p, c, r0, t.v);
+  let a = solver.check(d.0, d.1, d.2.z3);
+  let r1 = d.2 with { z3: a.2 };
+  let w = witnessed(a.0, a.1, r1, f, t.ps, a.3);
+  let free = loosened(w.0, w.1, w.2, f, t);
+  let closed = solver.pop(free.2.z3);
+  return (free.0, free.1, free.2 with { z3: closed, li: len(t.v.lines), qi: len(t.v.queries) }, t.v, a.3 == "unsat");
+}
+
+// What is said of the answer `word` to the completeness check, with two results when there are some.
+fn witnessed(p: process.Process, c: clock.Clock, r: Run, f: typed.TFn, ps: seq<smt.Sym>, word: string) -> (process.Process, clock.Clock, Run)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.proved == r.proved
+  loose (a, b) => true
+{
+  if word == "unsat" {
+    let none: seq<string> = [];
+    let said_of = smt.comp_verdict(f, word, witness(f, none), r.timeout);
+    let r1 = said(r, said_of);
+    let closed = solver.pop(r1.z3);
+    return (p, c, r1 with { z3: closed });
+  }
+  let x = two_results(p, c, r, f, ps);
+  let pairs = witness(f, x.3);
+  let said_of = smt.comp_verdict(f, word, pairs, r.timeout);
+  let r1 = said(x.2, said_of);
+  let closed = solver.pop(r1.z3);
+  return (x.0, x.1, r1 with { z3: closed });
+}
+
+// For a contract with a `loose`: two results that it accepts, to show what is left free.
+fn loosened(p: process.Process, c: clock.Clock, r: Run, f: typed.TFn, t: smt.Comp) -> (process.Process, clock.Clock, Run)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.proved == r.proved
+  loose (a, b) => true
+{
+  if f.relax == option.None {
+    return (p, c, r);
+  }
+  let w = concrete.comp_search(r.data, r.fns, f, true);
+  if len(w) > 0 {
+    let pairs = witness(f, w);
+    let d = smt.loose_witness(f, pairs);
+    let r1 = said(r, d);
+    return (p, c, r1);
+  }
+  let text = "(assert (not " + t.same + "))\n";
+  let open = solver.push(r.z3);
+  let told = solver.send(open, text);
+  let r1 = r with { z3: told };
+  let x = by_models(p, c, r1, f, t.ps, true);
+  let closed = solver.pop(x.2.z3);
+  let r2 = x.2 with { z3: closed };
+  let pairs = witness(f, x.3);
+  let d = smt.loose_witness(f, pairs);
+  let r3 = said(r2, d);
+  return (x.0, x.1, r3);
+}
+
+// Is `term`, with the context as it is, impossible?
+fn never(p: process.Process, c: clock.Clock, r: Run, term: string) -> (process.Process, clock.Clock, Run, bool)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li == r.li && result.2.qi == r.qi && result.2.proved == r.proved
+  loose (a, b) => true
+{
+  let text = "(assert " + term + ")\n";
+  let open = solver.push(r.z3);
+  let told = solver.send(open, text);
+  let a = solver.check(p, c, told);
+  let after = solver.pop(a.2);
+  return (a.0, a.1, r with { z3: after }, a.3 == "unsat");
+}
+
+// --require-contracts: an input that the requires fix to one value, or a result that they already give.
+fn pinned(p: process.Process, c: clock.Clock, r: Run, cx: smt.Ctx, v: smt.V, f: typed.TFn) -> (process.Process, clock.Clock, Run, smt.V)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.proved >= r.proved
+  loose (a, b) => true
+{
+  let t = smt.pinned(cx, v, f, r.timeout);
+  let d = drain(p, c, r, t.v);
+  if len(t.rest) == 0 {
+    return (d.0, d.1, d.2, t.v);
+  }
+  let a = solver.check(d.0, d.1, d.2.z3);
+  let mut q = a.0;
+  let mut k = a.1;
+  let mut s = d.2 with { z3: a.2 };
+  if a.3 != "unsat" {
+    let mut i: nat = 0;
+    while i < len(t.pins)
+      invariant process.ran(q) == process.ran(p) && s.proved >= r.proved
+      decreases len(t.pins) - i
+    {
+      let pin = t.pins[i];
+      let x = never(q, k, s, pin.differ);
+      q = x.0;
+      k = x.1;
+      s = x.2;
+      let mut fixed = x.3;
+      if fixed && pin.is_seq {
+        let y = never(q, k, s, pin.small);
+        q = y.0;
+        k = y.1;
+        s = y.2;
+        fixed = !y.3;
+      }
+      if fixed {
+        s = s with { diags: s.diags + [smt.pin_diag(f, pin)] };
+      }
+      i = i + 1;
+    }
+    let mut j: nat = 0;
+    while j < len(t.args)
+      invariant process.ran(q) == process.ran(p) && s.proved >= r.proved
+      decreases len(t.args) - j
+    {
+      let x = solver.check(q, k, say(s.z3, t.args[j].lines));
+      q = x.0;
+      k = x.1;
+      s = s with { z3: solver.pop(x.2) };
+      if x.3 == "unsat" {
+        s = s with { diags: s.diags + [smt.arg_diag(f, t.args[j])] };
+      }
+      j = j + 1;
+    }
+  }
+  return (q, k, s with { z3: say(s.z3, t.rest) }, t.v);
+}

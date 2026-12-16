@@ -86,6 +86,8 @@ impl Native {
 }
 
 impl Z3 for Native {
+    /// Its input closed, the z3 of before ends; the next command starts another.
+    fn fresh(&mut self, id: usize) { self.sessions.remove(&id); }
     fn eval(&mut self, id: usize, commands: &str) -> String {
         if self.cancelled() { return "unknown\n".to_string(); }
         let exe = self.exe.clone();

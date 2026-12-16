@@ -331,7 +331,117 @@ fn fresh_q(n: nat) -> string {
   "q@" + strings.int_to_string(n + 1)
 }
 
-// Facts that a value of type t carries: a nat is >= 0, and so are the elements of a seq<nat>.
+// The data types that a type holds, itself included, at any depth, after those of `seen`.
+fn data_in(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, seen: set<string>) -> set<string>
+  decreases fuel, t, 1
+{
+  match t {
+    TSeq(e) => data_in(data, fuel, e, seen),
+    TSet(e) => data_in(data, fuel, e, seen),
+    TMap(k, v) => data_in(data, fuel, v, data_in(data, fuel, k, seen)),
+    TTuple(_) => data_in_tuple(data, fuel, t, 0, seen),
+    TData(name) =>
+      if name in seen || !(name in data) || fuel == 0 { seen }
+      else { data_in(data, fuel - 1, typed.TTuple(case_types(data[name].cases, 0)), add(seen, name)) },
+    _ => seen,
+  }
+}
+
+fn data_in_tuple(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, k: nat, seen: set<string>) -> set<string>
+  decreases fuel, t, 0, tuple_len(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { seen } else { data_in_tuple(data, fuel, t, k + 1, data_in(data, fuel, ts[k], seen)) },
+    _ => seen,
+  }
+}
+
+// Does a value of type t carry facts of its own, without those of the data types it holds?
+fn bears_facts(t: typed.Ty) -> bool
+  decreases t, 1
+{
+  match t {
+    TNat => true,
+    TChar => true,
+    TI32 => true,
+    TI64 => true,
+    TSeq(e) => bears_facts(e),
+    TSet(e) => bears_facts(e),
+    TMap(k, v) => bears_facts(k) || bears_facts(v),
+    TTuple(_) => tuple_bears(t, 0),
+    _ => false,
+  }
+}
+
+fn tuple_bears(t: typed.Ty, k: nat) -> bool
+  decreases t, 0, tuple_len(t) - k
+{
+  match t {
+    TTuple(ts) => k < len(ts) && (bears_facts(ts[k]) || tuple_bears(t, k + 1)),
+    _ => false,
+  }
+}
+
+fn data_bears(data: map<string, typed.Data>, name: string) -> bool {
+  any_bears(data, sorted(data_in(data, 10000, typed.TData(name), set_of([]))), 0)
+}
+
+fn any_bears(data: map<string, typed.Data>, names: seq<string>, k: nat) -> bool
+  decreases len(names) - k
+{
+  k < len(names) && ((names[k] in data && bears_facts(typed.TTuple(case_types(data[names[k]].cases, 0)))) || any_bears(data, names, k + 1))
+}
+
+// Is a data type large, written out with the types it holds (more than 100 fields)? Its facts are then a predicate
+// that the solver opens when it needs it. Those of a small type are a macro: the same formulas as written out.
+fn is_large(data: map<string, typed.Data>, name: string) -> bool {
+  room(data, 10000, typed.TData(name), set_of([]), 100) == 0
+}
+
+fn rest(left: int, n: nat) -> int {
+  if n >= left { 0 } else { left - n }
+}
+
+// What is left of `left` fields, after those of t.
+fn room(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, seen: set<string>, left: int) -> int
+  decreases fuel, t, 1
+{
+  if left <= 0 { 0 }
+  else {
+    match t {
+      TSeq(e) => room(data, fuel, e, seen, left),
+      TSet(e) => room(data, fuel, e, seen, left),
+      TMap(k, v) => room(data, fuel, v, seen, room(data, fuel, k, seen, left)),
+      TTuple(_) => room_tuple(data, fuel, t, 0, seen, left),
+      TData(name) =>
+        if name in seen || !(name in data) || fuel == 0 { left }
+        else {
+          room(data, fuel - 1, typed.TTuple(case_types(data[name].cases, 0)), add(seen, name),
+               rest(left, len(case_types(data[name].cases, 0))))
+        },
+      _ => left,
+    }
+  }
+}
+
+fn room_tuple(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, k: nat, seen: set<string>, left: int) -> int
+  decreases fuel, t, 0, tuple_len(t) - k
+{
+  match t {
+    TTuple(ts) => if k >= len(ts) { left } else { room_tuple(data, fuel, t, k + 1, seen, room(data, fuel, ts[k], seen, left)) },
+    _ => left,
+  }
+}
+
+// Does none of `names` hold the data type?
+fn apart(held: set<string>, names: seq<string>, k: nat) -> bool
+  decreases len(names) - k
+{
+  k >= len(names) || (!(names[k] in held) && apart(held, names, k + 1))
+}
+
+// Facts that a value of type t carries: a nat is >= 0, and so are the elements of a seq<nat>. Those of a data
+// type are named, not written out (see invariant_defs).
 fn type_facts(data: map<string, typed.Data>, t: typed.Ty, term: string, n: nat) -> Facts {
   facts_within(data, set_of([]), 10000, t, term, n)
 }
@@ -368,7 +478,11 @@ fn facts_within(data: map<string, typed.Data>, seen: set<string>, fuel: nat, t: 
       },
     TTuple(_) => tuple_facts(data, seen, fuel, t, term, 0, n, []),
     TData(name) =>
-      if name in seen || !(name in data) || fuel == 0 { Facts([], n) }
+      if !(name in data) || fuel == 0 { Facts([], n) }
+      else if name in seen && !is_large(data, name) { Facts([], n) }
+      else if is_large(data, name) || apart(data_in(data, 10000, t, set_of([])), sorted(seen), 0) {
+        Facts(if data_bears(data, name) { ["(inv.D_" + name + " " + term + ")"] } else { [] }, n)
+      }
       else { case_facts(data, seen, fuel, t, data[name], term, 0, n, []) },
     _ => Facts([], n),
   }
@@ -413,6 +527,77 @@ fn field_facts(data: map<string, typed.Data>, seen: set<string>, fuel: nat, t: t
       Facts(fs, m) => field_facts(data, seen, fuel, t, d, term, k, i + 1, m, acc + fs),
     }
   }
+}
+
+// The facts of each data type, under its name: the predicates of the large types, the macros of the small ones, each
+// after those of the types it holds (two that hold each other are written out in each other's), then what the
+// predicates mean. A predicate is true of every value of its type, so that a type that holds itself needs no end.
+struct Named {
+  made: set<string>,
+  lines: seq<string>,
+}
+
+fn invariant_defs(data: map<string, typed.Data>, items: seq<Item>) -> seq<string> {
+  large_lines(data, items, 0, false) + items_named(data, items, 0, Named(set_of([]), [])).lines + large_lines(data, items, 0, true)
+}
+
+// The predicates of the large types: declared, or what they mean.
+fn large_lines(data: map<string, typed.Data>, items: seq<Item>, k: nat, meant: bool) -> seq<string>
+  decreases len(items) - k
+{
+  if k >= len(items) { [] }
+  else {
+    (match items[k] {
+      IData(name) =>
+        if !(name in data) || !is_large(data, name) || !data_bears(data, name) { [] }
+        else if meant {
+          ["(assert (forall ((x D_" + name + ")) (! (= (inv.D_" + name + " x) " + written_out(data, name) + ") :pattern ((inv.D_" + name + " x)))))"]
+        }
+        else { ["(declare-fun inv.D_" + name + " (D_" + name + ") Bool)"] },
+      ITuple(_) => [],
+    }) + large_lines(data, items, k + 1, meant)
+  }
+}
+
+fn written_out(data: map<string, typed.Data>, name: string) -> string
+  requires name in data
+{
+  conj(case_facts(data, set_of([]), 10000, typed.TData(name), data[name], "x", 0, 0, []).fs)
+}
+
+fn items_named(data: map<string, typed.Data>, items: seq<Item>, k: nat, acc: Named) -> Named
+  decreases len(items) - k
+{
+  if k >= len(items) { acc }
+  else {
+    match items[k] {
+      IData(name) => items_named(data, items, k + 1, named(data, 10000, name, acc)),
+      ITuple(_) => items_named(data, items, k + 1, acc),
+    }
+  }
+}
+
+fn named(data: map<string, typed.Data>, fuel: nat, name: string, acc: Named) -> Named
+  decreases fuel, 0
+{
+  if name in acc.made || !(name in data) || fuel == 0 { acc }
+  else {
+    defined_as(data, name, held_named(data, fuel - 1, name, sorted(data_in(data, 10000, typed.TData(name), set_of([]))), 0, acc with { made: add(acc.made, name) }))
+  }
+}
+
+// The types that `name` holds and that do not hold it.
+fn held_named(data: map<string, typed.Data>, fuel: nat, name: string, held: seq<string>, k: nat, acc: Named) -> Named
+  decreases fuel, 1, len(held) - k
+{
+  if k >= len(held) { acc }
+  else if name in data_in(data, 10000, typed.TData(held[k]), set_of([])) { held_named(data, fuel, name, held, k + 1, acc) }
+  else { held_named(data, fuel, name, held, k + 1, named(data, fuel, held[k], acc)) }
+}
+
+fn defined_as(data: map<string, typed.Data>, name: string, acc: Named) -> Named {
+  if !(name in data) || is_large(data, name) || !data_bears(data, name) { acc }
+  else { acc with { lines: acc.lines + ["(define-fun inv.D_" + name + " ((x D_" + name + ")) Bool " + written_out(data, name) + ")"] } }
 }
 
 // --- recursive types -------------------------------------------------------------------------
@@ -1760,7 +1945,7 @@ fn prelude_of(data: map<string, typed.Data>, fns: seq<typed.TFn>, sn: Seen) -> P
             + group_decls(data, datatype_groups(data, sn.ordered), 0)
             + each_seq_axioms(sn.elems, 0) + literal_decls(sn.lit_chars, 0)
             + each_set_axioms(sn.sets, 0) + each_map_axioms(sn.maps, 0) + each_sorted_axioms(sn.sorteds, 0)
-            + size_axioms(data, sn.sized) + fn_decls(fns, 0),
+            + invariant_defs(data, sn.ordered) + size_axioms(data, sn.sized) + fn_decls(fns, 0),
           literal_names(sn.lit_keys, 0, map_of([])))
 }
 
@@ -3590,8 +3775,8 @@ fn loose_witness(f: typed.TFn, witness: seq<Pair>) -> option.Option<Diag> {
   }
 }
 
-fn mbqi(on: bool, timeout: nat) -> seq<string> {
-  ["(set-option :smt.mbqi " + (if on { "true" } else { "false" }) + ")"] + limits(if on { if timeout < 3000 { timeout } else { 3000 } } else { timeout })
+fn mbqi(on: bool, most: nat, timeout: nat) -> seq<string> {
+  ["(set-option :smt.mbqi " + (if on { "true" } else { "false" }) + ")"] + limits(if on && most < timeout { most } else { timeout })
 }
 
 // --- pinned inputs (--require-contracts) -----------------------------------------------------------
