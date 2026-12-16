@@ -1,0 +1,135 @@
+// The paths of files, as the system writes them: `\` and drives on Windows, `/` elsewhere.
+import strings
+
+// Where the program runs: its current directory, an absolute path, and the system.
+struct Where {
+  cwd: string,
+  windows: bool,
+}
+
+fn separator(w: Where) -> string {
+  if w.windows { "\\" } else { "/" }
+}
+
+fn is_separator(w: Where, c: char) -> bool {
+  c == '/' || (w.windows && c == '\\')
+}
+
+// p with the separators of the system
+fn native(w: Where, p: string) -> string {
+  if w.windows { strings.join(strings.split(p, '/'), "\\") } else { p }
+}
+
+// The place after the last separator of p[..k], or 0
+fn name_start(w: Where, p: string, k: nat) -> nat
+  requires k <= len(p)
+  property result <= k
+  decreases k
+{
+  if k == 0 || is_separator(w, p[k - 1]) { k } else { name_start(w, p, k - 1) }
+}
+
+fn file_name(w: Where, p: string) -> string {
+  p[name_start(w, p, len(p))..]
+}
+
+// The folder that p names, as p writes it, without its separator; "" for the current directory
+fn folder_as_written(w: Where, p: string) -> string {
+  if name_start(w, p, len(p)) == 0 { "" } else { p[..name_start(w, p, len(p)) - 1] }
+}
+
+fn join(w: Where, folder: string, name: string) -> string {
+  if len(folder) == 0 || is_separator(w, folder[len(folder) - 1]) { folder + name } else { folder + separator(w) + name }
+}
+
+// --- absolute paths ----------------------------------------------------------------------------
+
+// The parts of a path from k on, after those of acc: `.` and empty parts are nothing, and on Windows `..` goes back
+// (elsewhere the folder before it may be a link, so it stays)
+fn simplified(w: Where, parts: seq<string>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(parts) - k
+{
+  if k >= len(parts) { acc }
+  else if parts[k] == "" || parts[k] == "." { simplified(w, parts, k + 1, acc) }
+  else if parts[k] == ".." && w.windows { simplified(w, parts, k + 1, if len(acc) == 0 { acc } else { acc[..len(acc) - 1] }) }
+  else { simplified(w, parts, k + 1, acc + [parts[k]]) }
+}
+
+fn under(w: Where, root: string, rest: string) -> string {
+  root + separator(w) + strings.join(simplified(w, strings.split(rest, if w.windows { '\\' } else { '/' }), 0, []), separator(w))
+}
+
+fn has_drive(p: string) -> bool {
+  len(p) >= 2 && p[1] == ':'
+}
+
+fn absolute(w: Where, p: string) -> string {
+  if w.windows { on_windows(w, native(w, p)) } else { under(w, "", if strings.starts_with(p, "/") { p } else { w.cwd + "/" + p }) }
+}
+
+fn on_windows(w: Where, p: string) -> string {
+  if strings.starts_with(p, "\\\\") { under(w, "\\", p) }
+  else if has_drive(p) { if len(p) > 2 && p[2] == '\\' { under(w, p[..2], p[2..]) } else { from_drive(w, p[..2], p[2..]) } }
+  else if !has_drive(w.cwd) { under(w, "\\", w.cwd + "\\" + p) }
+  else if strings.starts_with(p, "\\") { under(w, w.cwd[..2], p) }
+  else { under(w, w.cwd[..2], w.cwd[2..] + "\\" + p) }
+}
+
+// `C:a\b`: from the current directory, when it is on that drive
+fn from_drive(w: Where, drive: string, rest: string) -> string {
+  if has_drive(w.cwd) && lower(w.cwd[..2]) == lower(drive) { under(w, drive, w.cwd[2..] + "\\" + rest) } else { under(w, drive, rest) }
+}
+
+// The folder of an absolute path; a root keeps its separator
+fn folder(w: Where, p: string) -> string {
+  let f = folder_as_written(w, p);
+  if f == "" || (w.windows && has_drive(f) && len(f) == 2) { f + separator(w) } else { f }
+}
+
+fn lower(s: string) -> string {
+  lower_from(s, 0, "")
+}
+
+fn lower_from(s: string, k: nat, acc: string) -> string
+  decreases len(s) - k
+{
+  if k >= len(s) { acc }
+  else { lower_from(s, k + 1, acc + [if 'A' <= s[k] && s[k] <= 'Z' { char_of(code(s[k]) + 32) } else { s[k] }]) }
+}
+
+// Do two names name the same file? On Windows, whatever their capitals.
+fn same(w: Where, a: string, b: string) -> bool {
+  a == b || (w.windows && lower(a) == lower(b))
+}
+
+// --- from one folder to a file -----------------------------------------------------------------
+
+// How many parts a and b share at their start, from k on
+fn shared(w: Where, a: seq<string>, b: seq<string>, k: nat) -> nat
+  requires k <= len(a) && k <= len(b)
+  property k <= result && result <= len(a) && result <= len(b)
+  decreases len(a) - k
+{
+  if k < len(a) && k < len(b) && same(w, a[k], b[k]) { shared(w, a, b, k + 1) } else { k }
+}
+
+fn ups(n: nat) -> seq<string>
+  decreases n
+{
+  if n == 0 { [] } else { [".."] + ups(n - 1) }
+}
+
+fn parts_of(w: Where, p: string) -> seq<string> {
+  let xs = strings.split(p, if w.windows { '\\' } else { '/' });
+  if len(xs) > 0 && xs[len(xs) - 1] == "" { xs[..len(xs) - 1] } else { xs }
+}
+
+// The file p from the folder `from`, both absolute, written with `/`; p itself when it is on another drive
+fn relative(w: Where, from: string, p: string) -> string {
+  let a = parts_of(w, from);
+  let b = parts_of(w, p);
+  let n = shared(w, a, b, 0);
+  if n == 0 || (w.windows && strings.starts_with(p, "\\\\") && n < 4) { strings.join(strings.split(p, '\\'), "/") }
+  else if n == len(a) && n == len(b) { "." }
+  else { strings.join(ups(len(a) - n) + b[n..], "/") }
+}

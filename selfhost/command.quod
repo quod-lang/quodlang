@@ -1,0 +1,804 @@
+// The commands of quod, from the command line to the exit code. The host gives what a program cannot know by itself (the
+// current directory, the environment, the standard library, the z3 found) and the capabilities; `quod mcp` is the host's.
+import cache
+import check
+import cli
+import clock
+import codegen
+import console
+import csharp
+import files
+import generate
+import json
+import mcp
+import option
+import parser
+import paths
+import printer
+import process
+import rand
+import report
+import running
+import seal
+import store
+import strings
+import typed
+import values
+
+struct World {
+  run: running.World,
+  // the folder of quod itself
+  beside: string,
+  version: string,
+  library: map<string, string>,
+  // the text of the language reference
+  reference: string,
+  z3_missing: bool,
+}
+
+// What a command says, on the output and on the error output, and its exit code
+struct Out {
+  lines: seq<string>,
+  errors: seq<string>,
+  exit: int,
+}
+
+fn failed(why: string, exit: int) -> Out {
+  Out([], [why], exit)
+}
+
+// --- z3 ----------------------------------------------------------------------------------------
+
+fn beside_each(w: paths.Where, folders: seq<string>, name: string, k: nat) -> seq<string>
+  decreases len(folders) - k
+{
+  if k >= len(folders) { [] }
+  else { (if folders[k] == "" { [] } else { [paths.join(w, folders[k], name)] }) + beside_each(w, folders, name, k + 1) }
+}
+
+// Where z3 may be, in order: --z3, beside quod, $QUOD_Z3, then the PATH. The host takes the first that is a file.
+fn z3_places(w: World, given: option.Option<string>) -> seq<string> {
+  let at = w.run.place;
+  let name = if at.windows { "z3.exe" } else { "z3" };
+  let folders = strings.split(option.value_or(running.variable(w.run, "PATH", 0), ""), if at.windows { ';' } else { ':' });
+  (if option.is_some(given) { [option.value_or(given, "")] } else { [] }) + [paths.join(at, w.beside, name)]
+    + (if option.is_some(running.variable(w.run, "QUOD_Z3", 0)) { [option.value_or(running.variable(w.run, "QUOD_Z3", 0), "")] } else { [] })
+    + beside_each(at, folders, name, 0)
+}
+
+// --- the program and what is around it ---------------------------------------------------------
+
+// The text of a file: without its byte order mark, its lines ended by \n
+fn read_text(t: string) -> string {
+  unix_lines(cache.as_written(t), 0, "")
+}
+
+fn unix_lines(t: string, k: nat, acc: string) -> string
+  decreases len(t) - k
+{
+  if k >= len(t) { acc }
+  else if t[k] == '\r' && k + 1 < len(t) && t[k + 1] == '\n' { unix_lines(t, k + 2, acc + "\n") }
+  else { unix_lines(t, k + 1, acc + [t[k]]) }
+}
+
+// The folder to list for the files beside `path`, in a form that never ends with a separator
+fn listed_folder(w: World, path: string) -> string
+  property len(result) == 0 || result[len(result) - 1] != '/'
+{
+  if paths.name_start(w.run.place, path, len(path)) == 0 { "" } else { path[..paths.name_start(w.run.place, path, len(path))] + "." }
+}
+
+// The folder of `path` as the modules beside it are named
+fn module_folder(w: World, path: string) -> string {
+  let at = w.run.place;
+  if paths.folder_as_written(at, path) == "" { path[..paths.name_start(at, path, len(path))] } else { paths.folder_as_written(at, path) }
+}
+
+fn is_listed(w: World, names: seq<string>, name: string, k: nat) -> bool
+  decreases len(names) - k
+{
+  k < len(names) && (paths.same(w.run.place, names[k], name) || is_listed(w, names, name, k + 1))
+}
+
+// The text of the program, or why there is none
+fn read_program(f: files.Files, w: World, path: string) -> (files.Files, option.Result<string, string>)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+{
+  if path == "" {
+    return (f, option.Err("error:  not found"));
+  }
+  let r = files.try_read(f, path);
+  match r.1 {
+    Some(t) => { return (r.0, option.Ok(read_text(t))); }
+    None => {
+      let l = files.list_files(r.0, listed_folder(w, path));
+      if is_listed(w, l.1, paths.file_name(w.run.place, path), 0) {
+        return (l.0, option.Err("error: " + path + " is not UTF-8 text"));
+      }
+      return (l.0, option.Err("error: " + path + " not found"));
+    }
+  }
+}
+
+// The modules beside the program, named as its path names its folder
+fn read_modules(f: files.Files, w: World, folder: string, names: seq<string>, k: nat, acc: map<string, (string, string)>) -> (files.Files, map<string, (string, string)>)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+  decreases len(names) - k
+{
+  if k >= len(names) {
+    return (f, acc);
+  }
+  let n = names[k];
+  if !strings.ends_with(n, ".quod") {
+    return read_modules(f, w, folder, names, k + 1, acc);
+  }
+  let p = paths.join(w.run.place, paths.native(w.run.place, folder), n);
+  let r = files.try_read(f, p);
+  match r.1 {
+    None => { return read_modules(r.0, w, folder, names, k + 1, acc); }
+    Some(t) => { return read_modules(r.0, w, folder, names, k + 1, put(acc, check.stem(n), (p, read_text(t)))); }
+  }
+}
+
+// The program `path`, of which the text is given, with the modules that it can import
+fn sources(f: files.Files, w: World, path: string, text: string) -> (files.Files, check.Sources)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+{
+  let l = files.list_files(f, listed_folder(w, path));
+  let m = read_modules(l.0, w, module_folder(w, path), l.1, 0, map_of([]));
+  return (m.0, check.Sources(path, read_text(text), m.1, w.library));
+}
+
+// --- the lock ----------------------------------------------------------------------------------
+
+fn beside_program(w: World, path: string, name: string) -> string {
+  paths.join(w.run.place, paths.folder(w.run.place, paths.absolute(w.run.place, path)), name)
+}
+
+// The files of the modules beside the program, as the lock names them
+fn lock_files(w: World, folder: string, local: map<string, (string, string)>, ms: seq<string>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(ms) - k
+{
+  if k >= len(ms) { acc }
+  else if !(ms[k] in local) || strings.starts_with(local[ms[k]].0, "stdlib/") { lock_files(w, folder, local, ms, k + 1, acc) }
+  else { lock_files(w, folder, local, ms, k + 1, put(acc, ms[k], paths.relative(w.run.place, folder, paths.absolute(w.run.place, local[ms[k]].0)))) }
+}
+
+fn lock_at(w: World, path: string, text: string, src: check.Sources) -> check.Lock {
+  let at = w.run.place;
+  let folder = paths.folder(at, path);
+  check.Lock(path, cache.as_written(text), paths.join(at, folder, ""),
+             lock_files(w, folder, src.local, sorted_keys(src.local), 0, map_of([])), paths.relative(at, folder, paths.absolute(at, src.path)))
+}
+
+// The lock that applies to a program: the one that is named (it may not exist yet), or contracts.lock beside it if
+// there is one
+fn lock_of(f: files.Files, w: World, named: option.Option<string>, src: check.Sources) -> (files.Files, option.Option<check.Lock>)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+{
+  let path = match named { Some(l) => paths.absolute(w.run.place, l), None => beside_program(w, src.path, "contracts.lock") };
+  if path == "" {
+    return (f, option.None);
+  }
+  let r = files.try_read(f, path);
+  match r.1 {
+    Some(t) => { return (r.0, option.Some(lock_at(w, path, t, src))); }
+    None => {
+      if option.is_some(named) {
+        return (r.0, option.Some(lock_at(w, path, "", src)));
+      }
+      return (r.0, option.None);
+    }
+  }
+}
+
+// --- a check -----------------------------------------------------------------------------------
+
+// What is asked of a check: the program, its text, the one function to prove, the limits (milliseconds for each
+// obligation, seconds for the whole), whether the proofs are made and the cache used, the lock
+struct Asked {
+  path: string,
+  text: string,
+  only: option.Option<string>,
+  timeout: nat,
+  budget: nat,
+  require_contracts: bool,
+  skip_proofs: bool,
+  cached: bool,
+  lock: option.Option<string>,
+}
+
+fn cache_folder(w: World, path: string) -> string {
+  beside_program(w, path, ".quod-cache")
+}
+
+// The sources and the settings of a check. The folder of the cache keeps itself out of version control.
+fn prepared(f: files.Files, w: World, a: Asked) -> (files.Files, check.Sources, check.Settings) {
+  let s = sources(f, w, a.path, a.text);
+  let l = lock_of(s.0, w, a.lock, s.1);
+  let dir = cache_folder(w, a.path);
+  let proofs: option.Option<string> = if a.cached { option.Some(paths.join(w.run.place, dir, "proofs")) } else { option.None };
+  let settings = check.Settings(a.timeout, a.budget, a.require_contracts, a.only, proofs, w.version, w.run.place.windows, a.skip_proofs,
+                                !a.skip_proofs && w.z3_missing, l.1);
+  if a.cached {
+    let g = store.hidden(l.0, dir);
+    return (g, s.1, settings);
+  }
+  return (l.0, s.1, settings);
+}
+
+fn verify(p: process.Process, c: clock.Clock, f: files.Files, w: World, a: Asked) -> (process.Process, clock.Clock, files.Files, check.Checked) {
+  let x = prepared(f, w, a);
+  let r = check.whole(p, c, x.0, x.1, x.2);
+  return (r.0, r.1, r.2, r.3);
+}
+
+fn seconds(given: option.Option<string>, other: nat) -> int {
+  match given {
+    None => other,
+    Some(t) => match cache.parse_i64(t) { Some(n) => n, None => -1 },
+  }
+}
+
+// Why the limits of the command line are not numbers of seconds, or ""
+fn bad_limits(o: cli.Opts) -> string {
+  if seconds(o.timeout, 10) < 0 { "error: --timeout takes a number of seconds" }
+  else if seconds(o.budget, 300) < 0 { "error: --budget takes a number of seconds" }
+  else { "" }
+}
+
+fn natural(n: int) -> nat {
+  if n < 0 { 0 } else { n }
+}
+
+fn asked(o: cli.Opts, path: string, text: string) -> Asked {
+  Asked(path, text, option.None, natural(seconds(o.timeout, 10)) * 1000, natural(seconds(o.budget, 300)), o.require_contracts, false, !o.reverify, o.lock)
+}
+
+// --- what is said of a check -------------------------------------------------------------------
+
+fn not_notes(ds: seq<report.Diagnostic>, k: nat, acc: seq<report.Diagnostic>) -> seq<report.Diagnostic>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc } else { not_notes(ds, k + 1, if ds[k].severity == "info" { acc } else { acc + [ds[k]] }) }
+}
+
+fn diagnostic_lines(o: cli.Opts, ds: seq<report.Diagnostic>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc } else { diagnostic_lines(o, ds, k + 1, acc + [if o.msbuild { report.build_text(ds[k]) } else { report.text(ds[k]) }]) }
+}
+
+// The end of a line that goes on the output as the JSON writes the others
+fn line_end(w: World) -> string {
+  if w.run.place.windows { "\r" } else { "" }
+}
+
+// The diagnostics that are shown: as JSON on the output, or as text on the error output (the notes are in the summary)
+fn shown(w: World, o: cli.Opts, ds: seq<report.Diagnostic>, exit: int) -> Out {
+  if o.json { Out([json.pretty(report.shown_json(ds), line_end(w) + "\n") + line_end(w)], [], exit) }
+  else { Out([], diagnostic_lines(o, not_notes(report.shown(ds, 0), 0, []), 0, []), exit) }
+}
+
+fn errors_text(o: cli.Opts, ds: seq<report.Diagnostic>) -> seq<string> {
+  diagnostic_lines(o, not_notes(report.shown(ds, 0), 0, []), 0, [])
+}
+
+fn with_error(out: Out, why: string, exit: int) -> Out {
+  Out(out.lines, out.errors + [why], exit)
+}
+
+fn with_line(out: Out, line: string) -> Out {
+  out with { lines: out.lines + [line] }
+}
+
+// A check that proved everything, with nothing left out
+fn is_verified(r: check.Checked) -> bool {
+  r.loaded && report.verified(r.report.diags)
+}
+
+// --- the verdict of quod run -------------------------------------------------------------------
+
+// The program is remembered as verified: quod run then starts at once, as long as its text is the same
+fn remembered(f: files.Files, w: World, a: Asked, r: check.Checked) -> files.Files {
+  match r.program {
+    None => { return f; }
+    Some(p) => {
+      if !is_verified(r) || a.skip_proofs || option.is_some(a.only) || r.report.not_attempted > 0 {
+        return f;
+      }
+      let folder = paths.folder(w.run.place, paths.absolute(w.run.place, a.path));
+      let k = store.verdict_of(f, a.path, folder, codegen.imported_modules(p), w.version, a.require_contracts);
+      match k.1 {
+        None => { return k.0; }
+        Some(key) => {
+          let g = store.remember(k.0, cache_folder(w, a.path), paths.file_name(w.run.place, a.path), key);
+          return g;
+        }
+      }
+    }
+  }
+}
+
+fn is_remembered(f: files.Files, w: World, a: Asked, p: typed.TProgram) -> (files.Files, bool)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (x, y) => true
+{
+  let folder = paths.folder(w.run.place, paths.absolute(w.run.place, a.path));
+  let k = store.verdict_of(f, a.path, folder, codegen.imported_modules(p), w.version, a.require_contracts);
+  match k.1 {
+    None => { return (k.0, false); }
+    Some(key) => {
+      let v = store.is_verified(k.0, cache_folder(w, a.path), paths.file_name(w.run.place, a.path), key);
+      return (v.0, v.1);
+    }
+  }
+}
+
+// --- check and build ---------------------------------------------------------------------------
+
+fn lang(o: cli.Opts) -> option.Result<nat, string> {
+  match o.csharp_version {
+    None => option.Ok(csharp.latest_lang_version()),
+    Some(v) => if option.value_or(o.target, "python") == "csharp" { csharp.parse_lang_version(v) } else { option.Ok(csharp.latest_lang_version()) },
+  }
+}
+
+// Why the options make no check, or ""
+fn bad_options(o: cli.Opts) -> string {
+  let target = option.value_or(o.target, "python");
+  if !csharp.listed(["python", "csharp", "rust"], target, 0) { "error: unknown target '" + target + "' (python, csharp or rust)" }
+  else { match lang(o) { Err(why) => "error: " + why, Ok(_) => bad_limits(o) } }
+}
+
+fn check_command(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, path: string, building: bool) -> (files.Files, Out) {
+  if bad_options(o) != "" {
+    return (f, failed(bad_options(o), 2));
+  }
+  let t = read_program(f, w, path);
+  match t.1 {
+    Err(why) => { return (t.0, failed(why, 2)); }
+    Ok(text) => {
+      let a = asked(o, path, text) with { only: if building { option.None } else { o.function }, skip_proofs: o.skip_proofs };
+      let r = verify(p, c, t.0, w, a);
+      let g = remembered(r.2, w, a with { only: o.function }, r.3);
+      if building {
+        let b = build(g, w, o, path, r.3);
+        return (b.0, b.1);
+      }
+      return (g, checked(w, o, r.3));
+    }
+  }
+}
+
+// What `quod check` says
+fn checked(w: World, o: cli.Opts, r: check.Checked) -> Out {
+  let ok = is_verified(r);
+  let out = shown(w, o, r.report.diags, if ok { 0 } else { 1 });
+  let line = report.noted((if ok { "verified: " } else { "rejected: " }) + report.summary(r.report), r.seal_note);
+  if option.is_some(r.failure) { failed("error: " + option.value_or(r.failure, ""), 2) }
+  else if !r.loaded || o.json { out }
+  else if ok { with_line(out, line) }
+  else { with_error(out, line, 1) }
+}
+
+// --- build -------------------------------------------------------------------------------------
+
+fn generation(w: World, o: cli.Opts, path: string, checks: seq<string>) -> generate.Asked {
+  let version = match lang(o) { Ok(v) => v, Err(_) => csharp.latest_lang_version() };
+  generate.Asked(option.value_or(o.target, "python"), csharp.Options(option.value_or(o.namespace, "Quod.Generated"), o.all_requires, version, o.big), w.version, path, checks)
+}
+
+// The code of a checked program, with the functions whose contracts are checked as it runs; or why there is none
+fn code_of(w: World, o: cli.Opts, path: string, r: check.Checked) -> option.Result<(seq<generate.Code>, seq<string>), string> {
+  match r.program {
+    None => option.Err("not built"),
+    Some(p) =>
+      match generate.unproved(r.report, p, o.runtime_checks) {
+        Err(why) => option.Err(why),
+        Ok(checks) =>
+          match generate.code_files(generation(w, o, path, checks), p) {
+            Err(why) => option.Err(why),
+            Ok(cs) => option.Ok((cs, checks)),
+          },
+      },
+  }
+}
+
+fn build(f: files.Files, w: World, o: cli.Opts, path: string, r: check.Checked) -> (files.Files, Out) {
+  if option.is_some(r.failure) {
+    return (f, failed("error: " + option.value_or(r.failure, ""), 2));
+  }
+  let out = shown(w, o, r.report.diags, 0);
+  if !r.loaded {
+    return (f, out with { exit: 1 });
+  }
+  match code_of(w, o, path, r) {
+    Err(why) => { return (f, with_error(out, why, 1)); }
+    Ok(x) => {
+      let x0 = x.0;
+      if len(x0) == 0 {
+        return (f, with_error(out, "not built", 1));
+      }
+      let at = w.run.place;
+      let folder = option.value_or(o.out_dir, paths.folder(at, paths.absolute(at, path)));
+      let first = option.value_or(o.output_file, paths.join(at, folder, x0[0].file));
+      let g = write_code(f, w, o, first, x0, 0);
+      match g.1 {
+        Some(bad) => { return (g.0, with_error(out, "error: " + bad + " cannot be written", 2)); }
+        None => { return (g.0, built(o, out, first, r, x0, x.1)); }
+      }
+    }
+  }
+}
+
+// --output-file names the program's file itself; the imported modules go beside it, with the names of the caller's
+// convention (Quod.Build: `name.g.cs`)
+fn place_of(w: World, o: cli.Opts, first: string, cs: seq<generate.Code>, k: nat) -> string
+  requires k < len(cs)
+{
+  if k == 0 { first }
+  else {
+    paths.join(w.run.place, paths.folder(w.run.place, paths.absolute(w.run.place, first)),
+               if option.is_some(o.output_file) { cs[k].module_name + ".g.cs" } else { cs[k].file })
+  }
+}
+
+// The first file that cannot be written, if any
+fn write_code(f: files.Files, w: World, o: cli.Opts, first: string, cs: seq<generate.Code>, k: nat) -> (files.Files, option.Option<string>)
+  decreases len(cs) - k
+{
+  if k >= len(cs) {
+    return (f, option.None);
+  }
+  let p = place_of(w, o, first, cs, k);
+  if p == "" {
+    return (f, option.Some("''"));
+  }
+  let r = files.try_write(f, p, cs[k].text);
+  if !r.1 {
+    return (r.0, option.Some(p));
+  }
+  return write_code(r.0, w, o, first, cs, k + 1);
+}
+
+fn has_module(cs: seq<generate.Code>, m: string, k: nat) -> bool
+  decreases len(cs) - k
+{
+  k < len(cs) && (cs[k].module_name == m || has_module(cs, m, k + 1))
+}
+
+// What `quod build` says once the files are written (with --json, the diagnostics only)
+fn built(o: cli.Opts, out: Out, first: string, r: check.Checked, cs: seq<generate.Code>, checks: seq<string>) -> Out {
+  let line = if o.skip_proofs { "built " + first + " WITHOUT PROOFS (--skip-proofs): nothing was proved this time" }
+             else { "built " + first + " (" + report.summary(r.report) + ")" };
+  // the one runtime that is not std: an HTTP client over TLS
+  let net = option.value_or(o.target, "python") == "rust" && has_module(cs, "net", 0);
+  let said = if net { [line, "note: net.rs needs, in the Cargo.toml of the crate: ureq = \"2\" (https through rustls)"] } else { [line] };
+  let warned: seq<string> = if len(checks) == 0 { [] } else { ["warning: not fully proved, contracts checked at run time in: " + strings.join(checks, ", ")] };
+  if o.json { out } else { Out(out.lines + said, out.errors + warned, 0) }
+}
+
+// --- seal --------------------------------------------------------------------------------------
+
+fn proposals(ds: seq<report.Diagnostic>, names: seq<string>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc }
+  else {
+    let n = ds[k].fn_name;
+    let taken = ds[k].status == "sealed-proposal" && n != "" && !cache.listed(acc, n, 0) && (len(names) == 0 || cache.listed(names, n, 0));
+    proposals(ds, names, k + 1, if taken { acc + [n] } else { acc })
+  }
+}
+
+// `quod seal FILE`: the contracts of the program recorded in its lock. With --accept, the check proves the proposals
+// (and the rest of the program), and only those are sealed.
+fn seal_command(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, path: string) -> (files.Files, Out) {
+  let t = read_program(f, w, path);
+  match t.1 {
+    Err(why) => { return (t.0, failed(why, 2)); }
+    Ok(text) => {
+      let lock = match o.lock { Some(l) => l, None => beside_program(w, path, "contracts.lock") };
+      let s = sources(t.0, w, path, text);
+      match check.load(s.1) {
+        Fails(ds) => { return (s.0, shown(w, o, ds, 1)); }
+        Loads(_) => {}
+      }
+      if !o.seal_accept {
+        let r = write_lock(s.0, w, o, s.1, lock, o.seal_fns);
+        return (r.0, r.1);
+      }
+      if bad_limits(o) != "" {
+        return (s.0, failed(bad_limits(o), 2));
+      }
+      let r = verify(p, c, s.0, w, asked(o, path, text) with { cached: false, lock: option.Some(lock) });
+      let names = proposals(r.3.report.diags, o.seal_fns, 0, []);
+      if not_accepted(w, o, path, r.3, names).exit >= 0 {
+        return (r.2, not_accepted(w, o, path, r.3, names));
+      }
+      let z = write_lock(r.2, w, o, s.1, lock, names);
+      return (z.0, z.1);
+    }
+  }
+}
+
+// Why nothing is accepted; an exit code below 0 when the proposals are
+fn not_accepted(w: World, o: cli.Opts, path: string, r: check.Checked, names: seq<string>) -> Out {
+  let out = shown(w, o, r.report.diags, 1);
+  if option.is_some(r.failure) { failed("error: " + option.value_or(r.failure, ""), 2) }
+  else if !r.loaded { with_error(out, "not accepted: the program is rejected; nothing was sealed", 1) }
+  else if !is_verified(r) { with_error(out, "not accepted: the program is not verified (" + report.summary(r.report) + "); nothing was sealed", 1) }
+  else if len(names) == 0 { Out(["nothing to accept: no proposal in " + path + " (the program is verified, and its sealed contracts are unchanged)"], [], 0) }
+  else { Out([], [], -1) }
+}
+
+fn write_lock(f: files.Files, w: World, o: cli.Opts, src: check.Sources, lock: string, names: seq<string>) -> (files.Files, Out) {
+  let l = lock_of(f, w, option.Some(lock), src);
+  match l.1 {
+    None => { return (l.0, failed("error: --lock names no file", 2)); }
+    Some(k) => {
+      match check.seal_program(src, k, names, o.seal_remove) {
+        NotLoaded(ds) => { return (l.0, shown(w, o, ds, 1)); }
+        Wrote(now, before, missing, text) => {
+          if len(missing) > 0 {
+            return (l.0, failed("error: no function named " + strings.join(quoted(missing, 0), ", ") + " in " + src.path, 2));
+          }
+          if k.path == "" {
+            return (l.0, failed("error: --lock names no file", 2));
+          }
+          let r = files.try_write(l.0, k.path, text);
+          if !r.1 {
+            return (r.0, failed("error: " + k.path + " cannot be written", 2));
+          }
+          return (r.0, Out([sealed_line(o, k.path, now, before)], [], 0));
+        }
+      }
+    }
+  }
+}
+
+fn quoted(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { ["'" + xs[k] + "'"] + quoted(xs, k + 1) }
+}
+
+fn has_entry(es: seq<seal.Entry>, e: seal.Entry, whole: bool, k: nat) -> bool
+  decreases len(es) - k
+{
+  k < len(es) && ((if whole { es[k] == e } else { es[k].file == e.file && es[k].fn_name == e.fn_name }) || has_entry(es, e, whole, k + 1))
+}
+
+// The functions of the entries xs that ys has not: as they are, or, when not `whole`, by their name
+fn entries_not_in(xs: seq<seal.Entry>, ys: seq<seal.Entry>, whole: bool, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { (if has_entry(ys, xs[k], whole, 0) { [] } else { [xs[k].fn_name] }) + entries_not_in(xs, ys, whole, k + 1) }
+}
+
+fn sealed_line(o: cli.Opts, lock: string, now: seq<seal.Entry>, before: seq<seal.Entry>) -> string {
+  let fresh = entries_not_in(now, before, true, 0);
+  let gone = entries_not_in(before, now, false, 0);
+  (if o.seal_accept { "accepted the proposal(s): " } else { "" }) + "sealed " + strings.int_to_string(len(fresh)) + " function(s) in " + lock
+    + (if len(fresh) == 0 { "" } else { ": " + strings.join(fresh, ", ") })
+    + (if len(gone) == 0 { "" } else { "; removed " + strings.join(gone, ", ") }) + " (" + strings.int_to_string(len(now)) + " in all)"
+}
+
+// --- parse, contract, reference ----------------------------------------------------------------
+
+fn without_end(s: string) -> string {
+  if len(s) > 0 && s[len(s) - 1] == '\n' { s[..len(s) - 1] } else { s }
+}
+
+// A text that ends its last line by itself, or nothing
+fn whole_text(s: string) -> seq<string> {
+  if s == "" { [] } else { [without_end(s)] }
+}
+
+// `quod parse FILE`: the program printed back from its tree, or its syntax errors
+fn parsed(w: World, o: cli.Opts, path: string, text: string) -> Out {
+  match parser.parse(text) {
+    Done(p) => if o.json { Out(["[]" + line_end(w)], [], 0) } else { Out(whole_text(printer.program_text(p)), [], 0) },
+    Rejected(why, at) => shown_all(w, o, check.refused_file(path, text, why, at)),
+  }
+}
+
+fn shown_all(w: World, o: cli.Opts, ds: seq<report.Diagnostic>) -> Out {
+  if o.json { shown(w, o, ds, 1) } else { Out([], diagnostic_lines(o, ds, 0, []), 1) }
+}
+
+fn parse_command(f: files.Files, w: World, o: cli.Opts, path: string) -> (files.Files, Out)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+{
+  let t = read_program(f, w, path);
+  match t.1 {
+    Err(why) => { return (t.0, failed(why, 2)); }
+    Ok(text) => { return (t.0, parsed(w, o, path, text)); }
+  }
+}
+
+// The program loaded and type-checked, not proved
+fn loaded(f: files.Files, w: World, path: string, text: string, lock: option.Option<string>) -> (files.Files, check.Opened) {
+  let x = prepared(f, w, Asked(path, text, option.None, 10000, 0, false, true, false, lock));
+  return (x.0, check.opened(x.1, x.2));
+}
+
+fn program_of(o: check.Opened) -> option.Option<typed.TProgram> {
+  match o {
+    Over(r) => r.program,
+    Open(b) => option.Some(b.whole),
+  }
+}
+
+fn told(r: option.Result<string, string>, before_error: string, exit: int) -> Out {
+  match r {
+    Ok(t) => Out([t], [], 0),
+    Err(why) => failed(before_error + why, exit),
+  }
+}
+
+// `quod contract FILE CASES --function NAME`
+fn contract_command(f: files.Files, w: World, path: string, cases: string, name: string) -> (files.Files, Out) {
+  let t = read_program(f, w, path);
+  match t.1 {
+    Err(why) => { return (t.0, failed(why, 2)); }
+    Ok(text) => {
+      let l = loaded(t.0, w, path, text, option.None);
+      match program_of(l.1) {
+        None => { return (l.0, failed("error: the program has type errors", 1)); }
+        Some(p) => {
+          let c = read_program(l.0, w, cases);
+          match c.1 {
+            Err(why) => { return (c.0, failed(why, 2)); }
+            Ok(js) => { return (c.0, told(values.cases(p, name, js), "error: ", 1)); }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn reference_command(w: World, title: string) -> Out {
+  match mcp.reference(w.reference, title) {
+    Ok(t) => Out(whole_text(t), [], 0),
+    Err(why) => failed(why, 2),
+  }
+}
+
+// --- run ---------------------------------------------------------------------------------------
+
+fn all_said(c: console.Console, xs: seq<string>) -> console.Console
+  ensures console.written(result) == console.written(c) + xs
+  ensures console.pending(result) == console.pending(c)
+{
+  let mut d = c;
+  let mut k = 0;
+  while k < len(xs)
+    invariant 0 <= k && k <= len(xs)
+    invariant console.written(d) == console.written(c) + xs[..k]
+    invariant console.pending(d) == console.pending(c)
+    decreases len(xs) - k
+  {
+    d = console.say(d, xs[k]);
+    k = k + 1;
+  }
+  return d;
+}
+
+fn all_errors(c: console.Console, xs: seq<string>, k: nat) -> console.Console
+  ensures console.written(result) == console.written(c)
+  loose (a, b) => true
+  decreases len(xs) - k
+{
+  if k >= len(xs) {
+    return c;
+  }
+  let d = console.say_error(c, xs[k]);
+  return all_errors(d, xs, k + 1);
+}
+
+// Why a checked program is not run, or nothing
+fn not_run(o: cli.Opts, path: string, r: check.Checked) -> seq<string> {
+  let budget = option.value_or(o.budget, "300");
+  let unfinished = "the proof did not finish within the budget (" + (if budget == "0" { "none" } else { budget + " s" }) + "). Prove the program once with: quod check "
+    + path + " --budget 0\nthen `quod run " + path + "` starts at once, as long as the file does not change. Or: quod run " + path + " --budget 0";
+  if option.is_some(r.failure) { ["error: " + option.value_or(r.failure, "")] }
+  else if !r.loaded || is_verified(r) { [] }
+  else { ["rejected: " + report.summary(r.report) + "; the program is not run"] + (if r.report.not_attempted > 0 { [unfinished] } else { [] }) }
+}
+
+// The program checked, or only loaded when it was proved earlier on this very text
+fn proved_program(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, path: string, text: string) -> (process.Process, clock.Clock, files.Files, check.Checked, bool) {
+  let a = asked(o, path, text);
+  let l = loaded(f, w, path, text, o.lock);
+  let mut g = l.0;
+  match l.1 {
+    Over(r) => {
+      match r.program {
+        None => { return (p, c, g, r, false); }
+        Some(x) => {
+          if !o.reverify {
+            let v = is_remembered(g, w, a, x);
+            g = v.0;
+            if v.1 {
+              return (p, c, g, r, true);
+            }
+          }
+        }
+      }
+    }
+    Open(_) => {}
+  }
+  let r = verify(p, c, g, w, a);
+  let h = remembered(r.2, w, a, r.3);
+  return (r.0, r.1, h, r.3, false);
+}
+
+fn run_command(n: console.Console, f: files.Files, tools: process.Process, guest: process.Process, c: clock.Clock, r: rand.Rand, w: World, o: cli.Opts, path: string) -> (console.Console, files.Files, int) {
+  let t = read_program(f, w, path);
+  match t.1 {
+    Err(why) => {
+      let m = console.say_error(n, why);
+      return (m, t.0, 2);
+    }
+    Ok(text) => {
+      if bad_limits(o) != "" {
+        let m = console.say_error(n, bad_limits(o));
+        return (m, t.0, 2);
+      }
+      let x = proved_program(tools, c, t.0, w, o, path, text);
+      let earlier: seq<string> = if x.4 { ["quod: " + path + " was verified earlier and has not changed: run without a new proof (--reverify to prove it again)"] } else { [] };
+      let m = all_errors(n, earlier + errors_text(o with { msbuild: false }, x.3.report.diags) + not_run(o, path, x.3), 0);
+      match x.3.program {
+        Some(p) => {
+          if is_verified(x.3) && !option.is_some(x.3.failure) {
+            let e = running.run(m, x.2, x.0, guest, x.1, r, w.run, o, path, p, option.value_or(o.function, "main"));
+            return (e.0, e.1, e.2);
+          }
+          return (m, x.2, 1);
+        }
+        None => { return (m, x.2, if option.is_some(x.3.failure) { 2 } else { 1 }); }
+      }
+    }
+  }
+}
+
+// --- the command line --------------------------------------------------------------------------
+
+fn out_of(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, what: cli.Command) -> (files.Files, Out) {
+  match what {
+    Parse(path) => { return parse_command(f, w, o, path); }
+    Check(path) => { return check_command(p, c, f, w, o, path, false); }
+    Build(path) => { return check_command(p, c, f, w, o, path, true); }
+    Contract(path, cases) => { return contract_command(f, w, path, cases, option.value_or(o.function, "")); }
+    Reference(title) => { return (f, reference_command(w, title)); }
+    Seal(path) => { return seal_command(p, c, f, w, o, path); }
+    Version => { return (f, Out(["quod " + w.version], [], 0)); }
+    Refused(why, exit) => { return (f, failed(why, exit)); }
+    _ => { return (f, failed(cli.usage(), 2)); }
+  }
+}
+
+// `tools` runs z3 and curl; `guest` runs the programs that the command line allows to the program of `quod run`.
+fn main(n: console.Console, f: files.Files, tools: process.Process, guest: process.Process, c: clock.Clock, r: rand.Rand, w: World, args: seq<string>) -> (console.Console, files.Files, int) {
+  let parsed_args = cli.parse_options(args);
+  let o = parsed_args.0;
+  match cli.command(o, parsed_args.1) {
+    Run(path) => {
+      let x = run_command(n, f, tools, guest, c, r, w, o, path);
+      return (x.0, x.1, x.2);
+    }
+    _ => {
+      let x = out_of(tools, c, f, w, o, cli.command(o, parsed_args.1));
+      let m = all_errors(n, x.1.errors, 0);
+      let e = all_said(m, x.1.lines);
+      return (e, x.0, x.1.exit);
+    }
+  }
+}

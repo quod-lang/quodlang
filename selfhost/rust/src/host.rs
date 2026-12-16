@@ -106,17 +106,21 @@ pub extern "C" fn check(timeout_ms: i64) -> i32 {
     std::panic::set_hook(Box::new(|info| unsafe { OUTPUT = format!("PANIC {}", info).into_bytes(); }));
     let bundle = unsafe { String::from_utf8_lossy(&BUF).into_owned() };
     let fields: Seq<&str> = bundle.split('\u{1}').collect();
-    let mut local = std::collections::BTreeMap::new();
-    let mut library = std::collections::BTreeMap::new();
+    let mut local = Map::new();
+    let mut library = Map::new();
     for c in fields[1..].chunks(2) {
         if c.len() < 2 { continue; }
-        if let Some(n) = c[0].strip_prefix("local/") { local.insert(n.to_string(), (format!("{}.quod", n), c[1].to_string())); }
-        if let Some(n) = c[0].strip_prefix("lib/") { library.insert(n.to_string(), c[1].to_string()); }
+        if let Some(n) = c[0].strip_prefix("local/") { local.insert(chars(n), (chars(&format!("{}.quod", n)), chars(c[1]))); }
+        if let Some(n) = c[0].strip_prefix("lib/") { library.insert(chars(n), chars(c[1])); }
     }
-    let src = super::driver::Sources { root_path: "main.quod".to_string(), root_text: fields[0].to_string(), local, library };
+    use super::{check, option};
+    let int = super::quod::quod_rt::Int::from;
+    let src = check::Sources { path: chars("main.quod"), text: chars(fields[0]), local, library };
+    let settings = check::Settings { timeout: int(timeout_ms), budget: int(0), require_contracts: false, only: option::Option__string::None,
+        cache: option::Option__string::None, version: Seq::new(), windows: false, skip_proofs: false, z3_missing: false, lock: option::Option__check__Lock::None };
     let z3: super::driver::Shared = std::rc::Rc::new(std::cell::RefCell::new(Page));
-    let r = super::driver::verify(&src, z3, timeout_ms, false);
-    let ok = r.loaded && !super::driver::has_error(&r);
+    let r = super::driver::verify(&src, &settings, z3, &super::driver::Call::default());
+    let ok = r.loaded && super::report::verified(super::driver::diags(&r));
     unsafe { OUTPUT = super::driver::check_text(&r).into_bytes(); }
     if ok { 0 } else { 1 }
 }

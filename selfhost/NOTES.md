@@ -764,7 +764,7 @@ Then `quod reference`, `--version`, the usage and the reading of options of the 
 
 What is left before the native `quod` can replace the F# one, as found on 11 December:
 
-- `quod run`: done (src/bin/quod/run.rs). eval.quod has a running mode (Ev.io): statement
+- `quod run`: done (selfhost/running.quod). eval.quod has a running mode (Ev.io): statement
   functions run, run_by is used, obligations are not computed again (the program is proved), a
   loop is run_loop, one call in tail position (a loop in the Rust code), and calls nest up to
   10000, as in the F#. The evaluator stays pure: the host answers the clock, rand and the network

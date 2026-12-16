@@ -1,0 +1,935 @@
+// `quod run`: a proved program runs with the evaluator (eval.quod, in its running mode). What it says is printed as it is
+// said; the files are those of --files, written back at the end. The evaluator is pure: at a call to a capability that has
+// not been answered yet it stops, the call is made here, and the program runs again from the start with one answer more.
+// What it does is the same up to there, for it is a function of its inputs and of the answers.
+import capabilities
+import cli
+import clock
+import codegen
+import console
+import csharp
+import eval
+import files
+import option
+import paths
+import process
+import rand
+import strings
+import typed
+import values
+
+// What a program runs with, besides the capabilities: where, the environment, whether the input is a terminal, and the
+// files of --files (path with `/`, size in bytes), or None when there is no such directory
+struct World {
+  place: paths.Where,
+  variables: seq<(string, string)>,
+  terminal: bool,
+  folder: option.Option<seq<(string, int)>>,
+}
+
+// --- what main takes and gives -----------------------------------------------------------------
+
+// The name of a capability, or ""
+fn capability(t: typed.Ty) -> string {
+  match t {
+    TData(n) => if csharp.listed(capabilities.capability_names(), n, 0) { n } else { "" },
+    _ => "",
+  }
+}
+
+fn is_text(t: typed.Ty) -> bool {
+  match t {
+    TSeq(e) => match e { TChar => true, _ => false },
+    _ => false,
+  }
+}
+
+fn is_arguments(t: typed.Ty) -> bool {
+  match t {
+    TSeq(e) => is_text(e),
+    _ => false,
+  }
+}
+
+fn is_code(t: typed.Ty) -> bool {
+  match t {
+    TInt => true,
+    TNat => true,
+    TI32 => true,
+    TI64 => true,
+    _ => false,
+  }
+}
+
+fn all_capabilities(ts: seq<typed.Ty>, k: nat) -> bool
+  decreases len(ts) - k
+{
+  k >= len(ts) || (capability(ts[k]) != "" && all_capabilities(ts, k + 1))
+}
+
+fn param_types(ps: seq<typed.TParam>, k: nat) -> seq<typed.Ty>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k].ty] + param_types(ps, k + 1) }
+}
+
+fn parts(t: typed.Ty) -> seq<typed.Ty> {
+  match t {
+    TTuple(ts) => ts,
+    _ => [t],
+  }
+}
+
+fn without_arguments(ts: seq<typed.Ty>) -> seq<typed.Ty> {
+  if len(ts) > 0 && is_arguments(ts[0]) { ts[1..] } else { ts }
+}
+
+fn without_code(ts: seq<typed.Ty>) -> seq<typed.Ty> {
+  if len(ts) > 0 && is_code(ts[len(ts) - 1]) { ts[..len(ts) - 1] } else { ts }
+}
+
+// Capabilities, after the arguments if it wants them; it gives capabilities, then an exit code if it wants
+fn is_runnable(f: typed.TFn) -> bool {
+  (len(f.params) > 0 || is_code(f.ret)) && all_capabilities(without_arguments(param_types(f.params, 0)), 0)
+    && all_capabilities(without_code(parts(f.ret)), 0) && (len(without_code(parts(f.ret))) > 0 || len(parts(f.ret)) == 1)
+}
+
+fn wants(f: typed.TFn, name: string) -> bool {
+  wanted(param_types(f.params, 0), name, 0)
+}
+
+fn wanted(ts: seq<typed.Ty>, name: string, k: nat) -> bool
+  decreases len(ts) - k
+{
+  k < len(ts) && (capability(ts[k]) == name || wanted(ts, name, k + 1))
+}
+
+fn not_runnable(name: string) -> string {
+  "error: '" + name + "' must take capabilities and return them: fn " + name
+    + "(c: console.Console, f: files.Files) -> (console.Console, files.Files); it may take the arguments first, args: seq<string> (quod run FILE -- ARGS), and return an exit code last, -> (console.Console, int)"
+}
+
+// --- the values it starts with -----------------------------------------------------------------
+
+fn texts(xs: seq<string>, k: nat, acc: seq<eval.Value>) -> seq<eval.Value>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { texts(xs, k + 1, acc + [values.of_text(xs[k])]) }
+}
+
+fn file_map(fs: seq<(string, string)>, k: nat, acc: eval.Value) -> eval.Value
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { file_map(fs, k + 1, eval.put_entry(acc, values.of_text(fs[k].0), values.of_text(fs[k].1))) }
+}
+
+// The clock, the random numbers, the requests and the programs are answered as it runs: nothing is asked yet.
+fn start_value(t: typed.Ty, args: seq<string>, fs: seq<(string, string)>, input: seq<string>) -> eval.Value {
+  let n = capability(t);
+  let none = eval.VSeq([]);
+  if n == "" { eval.VSeq(texts(args, 0, [])) }
+  else if n == "files.Files" { eval.VData(n, [file_map(fs, 0, eval.VMap([], []))]) }
+  else if n == "clock.Clock" || n == "rand.Rand" { eval.VData(n, [eval.VInt(0)]) }
+  else if n == "net.Net" { eval.VData(n, [none, none]) }
+  else if n == "process.Process" { eval.VData(n, [none, none, none, none, none]) }
+  else { eval.VData(n, [none, eval.VSeq(texts(input, 0, []))]) }
+}
+
+fn start_values(ts: seq<typed.Ty>, args: seq<string>, fs: seq<(string, string)>, input: seq<string>, k: nat) -> seq<eval.Value>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] } else { [start_value(ts[k], args, fs, input)] + start_values(ts, args, fs, input, k + 1) }
+}
+
+// The lines of the input, all of it up front
+fn all_input(c: console.Console) -> (console.Console, seq<string>)
+  ensures console.written(result.0) == console.written(c)
+  loose (a, b) => true
+{
+  let mut d = c;
+  let mut lines: seq<string> = [];
+  let mut left: nat = 1000000000000;
+  while left > 0
+    invariant console.written(d) == console.written(c)
+    decreases left
+  {
+    let r = console.read_line(d);
+    d = r.0;
+    left = left - 1;
+    match r.1 {
+      None => { left = 0; }
+      Some(l) => { lines = lines + [l]; }
+    }
+  }
+  return (d, lines);
+}
+
+fn unmarked(t: string) -> string {
+  if len(t) > 0 && code(t[0]) == 65279 { t[1..] } else { t }
+}
+
+// The files of the directory `dir`, read one by one; or why the program cannot start from it
+fn read_folder(f: files.Files, dir: string, root: string, names: seq<(string, int)>, k: nat, acc: seq<(string, string)>) -> (files.Files, option.Result<seq<(string, string)>, string>)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+  decreases len(names) - k
+{
+  if k >= len(names) {
+    return (f, option.Ok(acc));
+  }
+  if names[k].1 > 1000000 {
+    return (f, option.Err(bad_folder(dir, names[k].0 + " is larger than 1 MB")));
+  }
+  let r = files.try_read(f, root + "/" + names[k].0);
+  match r.1 {
+    None => { return (r.0, option.Err(bad_folder(dir, names[k].0 + " is not UTF-8 text"))); }
+    Some(t) => { return read_folder(r.0, dir, root, names, k + 1, acc + [(names[k].0, unmarked(t))]); }
+  }
+}
+
+fn bad_folder(dir: string, why: string) -> string {
+  "cannot start from " + dir + ": " + why + " (put the files the program needs in a directory of their own)"
+}
+
+// --- the answers to its calls ------------------------------------------------------------------
+
+fn all_texts(vs: seq<eval.Value>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(vs) - k
+{
+  if k >= len(vs) { acc } else { all_texts(vs, k + 1, acc + [values.text_of(vs[k])]) }
+}
+
+fn texts_of(v: eval.Value) -> seq<string> {
+  all_texts(eval.items_of(v), 0, [])
+}
+
+fn int_of(v: eval.Value, other: int) -> int {
+  match v {
+    VInt(n) => n,
+    _ => other,
+  }
+}
+
+// A number that names a session, or -1
+fn session_of(v: eval.Value) -> int {
+  let n = int_of(v, -1);
+  if n >= 0 && n <= 9223372036854775807 { n } else { -1 }
+}
+
+fn data_of(v: eval.Value, name: string, size: nat) -> bool {
+  match v {
+    VData(n, xs) => n == name && len(xs) == size,
+    _ => false,
+  }
+}
+
+// The capability v with `entry` added to its field i
+fn with_entry(v: eval.Value, i: nat, entry: eval.Value) -> eval.Value {
+  match v {
+    VData(n, xs) => if i < len(xs) { eval.VData(n, xs[..i] + [eval.VSeq(eval.items_of(xs[i]) + [entry])] + xs[i + 1..]) } else { v },
+    _ => v,
+  }
+}
+
+fn allowed_program(ps: seq<(string, string)>, name: string, k: nat) -> bool
+  decreases len(ps) - k
+{
+  k < len(ps) && (ps[k].0 == name || allowed_program(ps, name, k + 1))
+}
+
+// A number drawn evenly in 0..n. Past what one draw gives, more digits than n has are drawn, and taken modulo n.
+fn drawn(r: rand.Rand, n: int) -> (rand.Rand, int)
+  requires n > 0
+  ensures 0 <= result.1 < n
+  loose (a, b) => true
+{
+  if n <= 4611686018427387904 {
+    let d = rand.below(r, n);
+    return (d.0, d.1);
+  }
+  let mut s = r;
+  let mut x = 0;
+  let mut left = len(strings.int_to_string(n)) + 20;
+  while left > 0
+    invariant x >= 0
+    decreases left
+  {
+    let d = rand.below(s, 10);
+    s = d.0;
+    x = x * 10 + d.1;
+    left = left - 1;
+  }
+  return (s, x % n);
+}
+
+// --- the requests ------------------------------------------------------------------------------
+
+struct Address {
+  scheme: string,
+  host: string,
+}
+
+// s up to the first character that is one of `stops`
+fn cut_at(s: string, stops: string, k: nat) -> string
+  decreases len(s) - k
+{
+  if k >= len(s) { s } else if strings.find(stops, [s[k]]) >= 0 { s[..k] } else { cut_at(s, stops, k + 1) }
+}
+
+// What follows the last '@' of s, or s
+fn after_at(s: string) -> string
+  decreases len(s)
+{
+  if strings.find(s, "@") < 0 || strings.find(s, "@") >= len(s) { s } else { after_at(s[strings.find(s, "@") + 1..]) }
+}
+
+fn host_of(authority: string) -> string {
+  if !strings.starts_with(authority, "[") { cut_at(authority, ":", 0) }
+  else if strings.find(authority, "]") < 0 || strings.find(authority, "]") >= len(authority) { authority }
+  else { authority[..strings.find(authority, "]") + 1] }
+}
+
+// The scheme and the host of an http or https address
+fn address(url: string) -> option.Option<Address> {
+  let k = strings.find(url, "://");
+  if k < 0 || k + 3 > len(url) { option.None }
+  else {
+    let scheme = paths.lower(url[..k]);
+    let host = paths.lower(host_of(after_at(cut_at(url[k + 3..], "/?#", 0))));
+    if host == "" || (scheme != "http" && scheme != "https") { option.None } else { option.Some(Address(scheme, host)) }
+  }
+}
+
+fn is_loopback(host: string) -> bool {
+  host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+}
+
+fn is_variable(s: string, k: nat) -> bool
+  decreases len(s) - k
+{
+  if k >= len(s) { len(s) > 0 } else { (strings.is_letter(s[k]) || s[k] == '_' || (k > 0 && strings.is_digit(s[k]))) && is_variable(s, k + 1) }
+}
+
+fn variable(w: World, name: string, k: nat) -> option.Option<string>
+  decreases len(w.variables) - k
+{
+  if k >= len(w.variables) { option.None }
+  else if paths.same(w.place, w.variables[k].0, name) { option.Some(w.variables[k].1) }
+  else { variable(w, name, k + 1) }
+}
+
+// A header line with its `${VARIABLE}` read from the environment
+fn filled(w: World, host: string, line: string, acc: string) -> option.Result<string, string>
+  decreases len(line)
+{
+  let k = strings.find(line, "${");
+  if k < 0 || k + 2 > len(line) { option.Ok(acc + line) }
+  else {
+    let rest = line[k + 2..];
+    let e = strings.find(rest, "}");
+    if e < 0 || e + 1 > len(rest) { filled(w, host, rest, acc + line[..k + 2]) }
+    else if !is_variable(rest[..e], 0) { filled(w, host, rest, acc + line[..k + 2]) }
+    else {
+      match variable(w, rest[..e], 0) {
+        None => option.Err("net: the variable '" + rest[..e] + "', which a header for '" + host + "' needs, is not set"),
+        Some(v) => filled(w, host, rest[e + 1..], acc + line[..k] + v),
+      }
+    }
+  }
+}
+
+fn header_name(line: string) -> string {
+  paths.lower(strings.trim(cut_at(line, ":", 0)))
+}
+
+fn header_names(ls: seq<string>, k: nat) -> seq<string>
+  decreases len(ls) - k
+{
+  if k >= len(ls) { [] } else { [header_name(ls[k])] + header_names(ls, k + 1) }
+}
+
+// The lines set on the command line for a host
+fn own_headers(w: World, headers: seq<(string, string)>, host: string, k: nat, acc: seq<string>) -> option.Result<seq<string>, string>
+  decreases len(headers) - k
+{
+  if k >= len(headers) { option.Ok(acc) }
+  else if headers[k].0 != host { own_headers(w, headers, host, k + 1, acc) }
+  else {
+    match filled(w, host, headers[k].1, "") {
+      Err(why) => option.Err(why),
+      Ok(l) => own_headers(w, headers, host, k + 1, acc + [l]),
+    }
+  }
+}
+
+fn without_names(ls: seq<string>, names: seq<string>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(ls) - k
+{
+  if k >= len(ls) { acc } else { without_names(ls, names, k + 1, if csharp.listed(names, header_name(ls[k]), 0) { acc } else { acc + [ls[k]] }) }
+}
+
+fn has_headers(headers: seq<(string, string)>, host: string, k: nat) -> bool
+  decreases len(headers) - k
+{
+  k < len(headers) && (headers[k].0 == host || has_headers(headers, host, k + 1))
+}
+
+// The header lines of a request: those of the program, without those that the command line sets for this host, then the
+// command line's. They may hold a secret: they go over https only, or to this machine.
+fn header_lines(w: World, headers: seq<(string, string)>, a: Address, program: seq<string>) -> option.Result<seq<string>, string> {
+  if !has_headers(headers, a.host, 0) { option.Ok(program) }
+  else if a.scheme != "https" && !is_loopback(a.host) {
+    option.Err("net: the headers set for '" + a.host + "' hold a secret: they go over https only (or to a server of this machine), not over " + a.scheme)
+  }
+  else {
+    match own_headers(w, headers, a.host, 0, []) {
+      Err(why) => option.Err(why),
+      Ok(ls) => option.Ok(without_names(program, header_names(ls, 0), 0, []) + ls),
+    }
+  }
+}
+
+fn header_args(ls: seq<string>, k: nat) -> seq<string>
+  decreases len(ls) - k
+{
+  if k >= len(ls) { [] } else { (if strings.find(ls[k], ":") > 0 { ["-H", ls[k]] } else { [] }) + header_args(ls, k + 1) }
+}
+
+fn post_args(lines: seq<string>) -> seq<string> {
+  (if csharp.listed(header_names(lines, 0), "content-type", 0) { [] } else { ["-H", "Content-Type: text/plain; charset=utf-8"] }) + ["--data-binary", "@-"]
+}
+
+// The arguments of curl for a request: no redirect followed, 30 s, the status after the text
+fn curl_args(post: bool, url: string, lines: seq<string>) -> seq<string> {
+  ["-s", "-S", "--max-time", "30", "-o", "-", "-w", "\n%{http_code}", "-X", if post { "POST" } else { "GET" }, "-H", "Connection: close"]
+    + header_args(lines, 0) + (if post { post_args(lines) } else { [] }) + [url]
+}
+
+// The start of the last line of s[..k]
+fn last_line(s: string, k: nat) -> nat
+  requires k <= len(s)
+  property result <= k
+  decreases k
+{
+  if k == 0 || s[k - 1] == '\n' { k } else { last_line(s, k - 1) }
+}
+
+fn without_prefix(s: string, p: string) -> string {
+  if strings.starts_with(s, p) { s[len(p)..] } else { s }
+}
+
+fn curl_failure(error: string) -> string {
+  let start = "the program cannot start: ";
+  if strings.starts_with(error, start) { "curl, which sends the requests of quod run, cannot be started: " + without_prefix(error, start) }
+  else { without_prefix(strings.trim(error), "curl: ") }
+}
+
+fn status_of(said: string) -> int {
+  let n = if strings.is_int(said) { strings.parse_int(said) } else { 0 };
+  if n >= 100 && n <= 599 { n } else { 0 }
+}
+
+// The status and the text that curl gives; 0 and the reason if the request failed
+fn curl_reply(exit: int, output: string, error: string) -> (int, string) {
+  let k = last_line(output, len(output));
+  if exit != 0 { (0, curl_failure(error)) }
+  else { (status_of(strings.trim(output[k..])), if k == 0 { "" } else { output[..k - 1] }) }
+}
+
+// A request, if the program may make it: its header lines
+fn request(w: World, o: cli.Opts, url: string, lines: seq<string>) -> option.Result<seq<string>, string> {
+  match address(url) {
+    None => option.Err("net: '" + url + "' is not an http or https address"),
+    Some(a) =>
+      if !csharp.listed(o.allow_hosts, a.host, 0) { option.Err("net: the host '" + a.host + "' is not allowed: quod run <file> --allow-host " + a.host) }
+      else { header_lines(w, o.headers, a, lines) },
+  }
+}
+
+// One request to a host that the command line allows
+fn net_answer(tools: process.Process, w: World, o: cli.Opts, post: bool, args: seq<eval.Value>) -> (process.Process, option.Result<eval.Value, string>) {
+  if len(args) < 3 || (post && len(args) < 4) || !data_of(args[0], "net.Net", 2) {
+    return (tools, option.Err("net: not a Net"));
+  }
+  let body = if post { args[3] } else { values.of_text("") };
+  match request(w, o, values.text_of(args[1]), texts_of(args[2])) {
+    Err(why) => { return (tools, option.Err(why)); }
+    Ok(lines) => {
+      let r = process.run(tools, "curl", curl_args(post, values.text_of(args[1]), lines), values.text_of(body));
+      let reply = curl_reply(r.1, r.2, r.3);
+      let entry = eval.VTuple([values.of_text(if post { "POST" } else { "GET" }), args[1], body]);
+      return (r.0, option.Ok(eval.VTuple([with_entry(args[0], 0, entry), eval.VInt(reply.0), values.of_text(reply.1)])));
+    }
+  }
+}
+
+// --- the programs ------------------------------------------------------------------------------
+
+fn run_answer(guest: process.Process, o: cli.Opts, args: seq<eval.Value>) -> (process.Process, eval.Value)
+  requires len(args) == 4
+{
+  let p = with_entry(args[0], 0, eval.VTuple([args[1], args[2], args[3]]));
+  let called = values.text_of(args[1]);
+  if !allowed_program(o.allow_programs, called, 0) {
+    let why = "the program '" + called + "' is not allowed: quod run <file> --allow-program " + called + "=PATH";
+    return (guest, eval.VTuple([p, eval.VInt(-1), values.of_text(""), values.of_text(why)]));
+  }
+  let r = process.run(guest, called, texts_of(args[2]), values.text_of(args[3]));
+  return (r.0, eval.VTuple([p, eval.VInt(r.1), values.of_text(r.2), values.of_text(r.3)]));
+}
+
+fn line_value(l: option.Option<string>) -> eval.Value {
+  match l {
+    Some(t) => eval.VData("option.Some", [values.of_text(t)]),
+    None => eval.VData("option.None", []),
+  }
+}
+
+fn process_answer(guest: process.Process, o: cli.Opts, name: string, args: seq<eval.Value>) -> (process.Process, option.Result<eval.Value, string>) {
+  if len(args) < 2 || !data_of(args[0], "process.Process", 5) {
+    return (guest, option.Err(name + ": not a Process"));
+  }
+  if name == "process.run" && len(args) == 4 {
+    let r = run_answer(guest, o, args);
+    return (r.0, option.Ok(r.1));
+  }
+  if name == "process.start" && len(args) == 3 {
+    let r = process.start(guest, values.text_of(args[1]), texts_of(args[2]));
+    return (r.0, option.Ok(eval.VTuple([with_entry(args[0], 1, eval.VTuple([args[1], args[2]])), eval.VInt(r.1)])));
+  }
+  if name == "process.write" && len(args) == 3 {
+    let g = process.write(guest, session_of(args[1]), values.text_of(args[2]));
+    return (g, option.Ok(with_entry(args[0], 2, eval.VTuple([args[1], args[2]]))));
+  }
+  if name == "process.read_line" && len(args) == 3 {
+    let wait: nat = if session_of(args[2]) < 0 { 0 } else { session_of(args[2]) };
+    let r = process.read_line(guest, session_of(args[1]), wait);
+    return (r.0, option.Ok(eval.VTuple([args[0], line_value(r.1)])));
+  }
+  if name == "process.stop" {
+    let r = process.stop(guest, session_of(args[1]));
+    return (r.0, option.Ok(eval.VTuple([args[0], eval.VInt(r.1)])));
+  }
+  return (guest, option.Err(name + ": not a Process"));
+}
+
+// --- the clock and the random numbers ----------------------------------------------------------
+
+fn reading(v: eval.Value) -> int {
+  if len(eval.items_of(v)) == 0 { 0 } else { int_of(eval.items_of(v)[0], 0) }
+}
+
+// The whole result of `clock.ticks` or `clock.unix`: the reading never goes back
+fn clock_answer(c: clock.Clock, name: string, args: seq<eval.Value>) -> (clock.Clock, option.Result<eval.Value, string>) {
+  if len(args) != 1 || !data_of(args[0], "clock.Clock", 1) {
+    return (c, option.Err(name + ": not a Clock"));
+  }
+  if name == "clock.unix" {
+    let u = clock.unix(c);
+    return (u.0, option.Ok(eval.VTuple([args[0], eval.VInt(u.1)])));
+  }
+  let t = clock.ticks(c);
+  let last = reading(args[0]);
+  let now = if t.1 + 1 < last { last } else { t.1 + 1 };
+  return (t.0, option.Ok(eval.VTuple([eval.VData("clock.Clock", [eval.VInt(now)]), eval.VInt(now)])));
+}
+
+fn rand_answer(r: rand.Rand, args: seq<eval.Value>) -> (rand.Rand, option.Result<eval.Value, string>) {
+  if len(args) != 2 {
+    return (r, option.Err("rand.below: n must be positive"));
+  }
+  let n = int_of(args[1], 0);
+  if n <= 0 {
+    return (r, option.Err("rand.below: n must be positive"));
+  }
+  let d = drawn(r, n);
+  return (d.0, option.Ok(eval.VTuple([args[0], eval.VInt(d.1)])));
+}
+
+// --- the run -----------------------------------------------------------------------------------
+
+// Prints the lines of vs from k on
+fn printed(c: console.Console, vs: seq<eval.Value>, k: nat) -> console.Console
+  decreases len(vs) - k
+{
+  if k >= len(vs) {
+    return c;
+  }
+  let d = console.say(c, values.text_of(vs[k]));
+  return printed(d, vs, k + 1);
+}
+
+// The same on the error output
+fn printed_errors(c: console.Console, vs: seq<eval.Value>, k: nat) -> console.Console
+  ensures console.written(result) == console.written(c)
+  loose (a, b) => true
+  decreases len(vs) - k
+{
+  if k >= len(vs) {
+    return c;
+  }
+  let d = console.say_error(c, values.text_of(vs[k]));
+  return printed_errors(d, vs, k + 1);
+}
+
+fn io_of(r: eval.R) -> eval.Io {
+  match eval.ev_of(r).io {
+    Some(io) => io,
+    None => eval.Io([], 0, [], [], []),
+  }
+}
+
+// What a turn gives: the value of the program, the call to answer (its function and its arguments), or why it stops
+enum Turn {
+  Gave(eval.Value),
+  Asks(string, seq<eval.Value>),
+  Stops(string),
+}
+
+fn turn(name: string, r: eval.R) -> Turn {
+  match r {
+    Ok(v, _) => Gave(v),
+    Returned(v, _, _, _) => Gave(v),
+    Broken(what, _, _, _) => Stops("error: " + what + " fails while running '" + name + "'"),
+    Cannot(why, _) => if len(io_of(r).pending) > 0 { asked(name, io_of(r).pending[0]) } else { Stops(cannot(name, why)) },
+  }
+}
+
+fn cannot(name: string, why: string) -> string {
+  "error: cannot run '" + name + "': " + why
+}
+
+fn asked(name: string, call: eval.Value) -> Turn {
+  match call {
+    VData(n, args) => Asks(n, args),
+    _ => Stops(cannot(name, "not a call")),
+  }
+}
+
+// A program that runs: the evaluator's state, the function, its arguments
+struct Program {
+  cx: eval.Cx,
+  f: typed.TFn,
+  start: seq<eval.Value>,
+}
+
+fn no_end() -> nat {
+  9223372036854775807
+}
+
+// The value that the program gives, or why it stops, once what it says is printed
+fn run_to_end(c: console.Console, tools: process.Process, guest: process.Process, t: clock.Clock, r: rand.Rand, w: World, o: cli.Opts, p: Program) -> (console.Console, option.Result<eval.Value, string>)
+{
+  let name = p.f.name;
+  let mut out = c;
+  let mut tl = tools;
+  let mut gu = guest;
+  let mut ti = t;
+  let mut ra = r;
+  let mut answers: seq<eval.Value> = [];
+  let mut said: nat = 0;
+  let mut said_errors: nat = 0;
+  let mut end: option.Result<eval.Value, string> = option.Err(cannot(name, "it never ends"));
+  let mut left = no_end();
+  while left > 0
+    decreases left
+  {
+    left = left - 1;
+    let e = eval.run(p.cx, no_end(), p.f, p.start, eval.running_with(answers));
+    let io = io_of(e);
+    let shown = printed(out, io.said, said);
+    out = printed_errors(shown, io.said_errors, said_errors);
+    said = len(io.said);
+    said_errors = len(io.said_errors);
+    let mut reply: option.Result<eval.Value, string> = option.Err("not a call");
+    let mut call = "";
+    let mut args: seq<eval.Value> = [];
+    match turn(name, e) {
+      Gave(v) => {
+        end = option.Ok(v);
+        left = 0;
+      }
+      Stops(why) => {
+        end = option.Err(why);
+        left = 0;
+      }
+      Asks(n, xs) => {
+        call = n;
+        args = xs;
+      }
+    }
+    if strings.starts_with(call, "net.") {
+      let x = net_answer(tl, w, o, call == "net.post", args);
+      tl = x.0;
+      reply = x.1;
+    }
+    if strings.starts_with(call, "process.") {
+      let x = process_answer(gu, o, call, args);
+      gu = x.0;
+      reply = x.1;
+    }
+    if strings.starts_with(call, "clock.") {
+      let x = clock_answer(ti, call, args);
+      ti = x.0;
+      reply = x.1;
+    }
+    if call == "rand.below" {
+      let x = rand_answer(ra, args);
+      ra = x.0;
+      reply = x.1;
+    }
+    if left > 0 {
+      match reply {
+        Ok(v) => { answers = answers + [v]; }
+        Err(why) => {
+          end = option.Err(cannot(name, why));
+          left = 0;
+        }
+      }
+    }
+  }
+  return (out, end);
+}
+
+// --- what it leaves ----------------------------------------------------------------------------
+
+fn is_dots(part: string) -> bool {
+  part == "." || part == ".."
+}
+
+// Does a part of path, the one that starts at `from` or one after, climb out of its directory?
+fn climbs(path: string, from: nat, k: nat) -> bool
+  requires from <= k && k <= len(path)
+  decreases len(path) - k
+{
+  if k == len(path) { is_dots(path[from..k]) }
+  else if path[k] == '/' || path[k] == '\\' { is_dots(path[from..k]) || climbs(path, k + 1, k + 1) }
+  else { climbs(path, from, k + 1) }
+}
+
+// A path of the model is a relative path with no `..`: the files that a program names stay under the directory
+fn is_safe(path: string) -> bool {
+  len(path) > 0 && path[0] != '/' && path[0] != '\\' && !(len(path) >= 2 && path[1] == ':') && !climbs(path, 0, 0)
+}
+
+fn entries(ks: seq<eval.Value>, vs: seq<eval.Value>, k: nat, acc: seq<(string, string)>) -> seq<(string, string)>
+  decreases len(ks) - k
+{
+  if k >= len(ks) || k >= len(vs) { acc } else { entries(ks, vs, k + 1, acc + [(values.text_of(ks[k]), values.text_of(vs[k]))]) }
+}
+
+fn map_entries(v: eval.Value) -> seq<(string, string)> {
+  match v {
+    VMap(ks, vs) => entries(ks, vs, 0, []),
+    _ => [],
+  }
+}
+
+fn unsafe_path(fs: seq<(string, string)>, k: nat) -> option.Option<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { option.None } else if !is_safe(fs[k].0) { option.Some(fs[k].0) } else { unsafe_path(fs, k + 1) }
+}
+
+fn file_text(fs: seq<(string, string)>, path: string, k: nat) -> option.Option<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { option.None } else if fs[k].0 == path { option.Some(fs[k].1) } else { file_text(fs, path, k + 1) }
+}
+
+fn is_unchanged(before: seq<(string, string)>, path: string, text: string) -> bool {
+  match file_text(before, path, 0) {
+    Some(t) => t == text,
+    None => false,
+  }
+}
+
+fn inside(path: string, dir: string) -> bool {
+  strings.starts_with(path, dir + "/")
+}
+
+// Writes under dir the files that changed, from k on; the first that cannot be, if any
+fn written(f: files.Files, dir: string, before: seq<(string, string)>, after: seq<(string, string)>, k: nat) -> (files.Files, option.Option<string>)
+  ensures forall p in keys(files.contents(f)): !inside(p, dir) ==> p in files.contents(result.0) && files.contents(result.0)[p] == files.contents(f)[p]
+  loose (a, b) => true
+  decreases len(after) - k
+{
+  if k >= len(after) {
+    return (f, option.None);
+  }
+  if is_unchanged(before, after[k].0, after[k].1) {
+    return written(f, dir, before, after, k + 1);
+  }
+  let w = files.try_write(f, dir + "/" + after[k].0, after[k].1);
+  if !w.1 {
+    return (w.0, option.Some(after[k].0));
+  }
+  return written(w.0, dir, before, after, k + 1);
+}
+
+// Deletes those that the program deleted
+fn deleted(f: files.Files, dir: string, before: seq<(string, string)>, after: seq<(string, string)>, k: nat) -> files.Files
+  ensures forall p in keys(files.contents(f)): !inside(p, dir) ==> p in files.contents(result) && files.contents(result)[p] == files.contents(f)[p]
+  loose (a, b) => true
+  decreases len(before) - k
+{
+  if k >= len(before) {
+    return f;
+  }
+  if option.is_some(file_text(after, before[k].0, 0)) {
+    return deleted(f, dir, before, after, k + 1);
+  }
+  let d = files.try_delete(f, dir + "/" + before[k].0);
+  return deleted(d.0, dir, before, after, k + 1);
+}
+
+// The files of the directory as the program leaves them; or why they are not written
+fn saved(f: files.Files, dir: string, before: seq<(string, string)>, after: seq<(string, string)>) -> (files.Files, option.Option<string>)
+  ensures forall p in keys(files.contents(f)): !inside(p, dir) ==> p in files.contents(result.0) && files.contents(result.0)[p] == files.contents(f)[p]
+  loose (a, b) => true
+{
+  match unsafe_path(after, 0) {
+    Some(bad) => { return (f, option.Some("error: the program names a path that leaves the directory: " + bad)); }
+    None => {
+      let w = written(f, dir, before, after, 0);
+      match w.1 {
+        Some(bad) => { return (w.0, option.Some("error: the file cannot be written: " + bad)); }
+        None => {
+          let d = deleted(w.0, dir, before, after, 0);
+          return (d, option.None);
+        }
+      }
+    }
+  }
+}
+
+fn final_parts(v: eval.Value) -> seq<eval.Value> {
+  match v {
+    VTuple(xs) => xs,
+    _ => [v],
+  }
+}
+
+// The files of the Files that the program gives back, if it does
+fn final_files(vs: seq<eval.Value>, k: nat) -> option.Option<seq<(string, string)>>
+  decreases len(vs) - k
+{
+  if k >= len(vs) { option.None }
+  else if data_of(vs[k], "files.Files", 1) && len(eval.items_of(vs[k])) > 0 { option.Some(map_entries(eval.items_of(vs[k])[0])) }
+  else { final_files(vs, k + 1) }
+}
+
+// The exit code that it gives, within what a system takes
+fn exit_code(vs: seq<eval.Value>) -> int {
+  let n = if len(vs) == 0 { 0 } else { int_of(vs[len(vs) - 1], 0) };
+  if n > 2147483647 { 2147483647 } else if n < -2147483648 { -2147483648 } else { n }
+}
+
+// --- the command -------------------------------------------------------------------------------
+
+fn find(fs: seq<typed.TFn>, name: string, k: nat) -> option.Option<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { option.None } else if fs[k].name == name { option.Some(fs[k]) } else { find(fs, name, k + 1) }
+}
+
+fn fn_map(fs: seq<typed.TFn>, k: nat, acc: map<string, typed.TFn>) -> map<string, typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { fn_map(fs, k + 1, put(acc, fs[k].name, fs[k])) }
+}
+
+// The files that the program g starts with: none if it takes no Files
+fn initial(f: files.Files, w: World, o: cli.Opts, g: typed.TFn) -> (files.Files, option.Result<seq<(string, string)>, string>)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+{
+  if !wants(g, "files.Files") {
+    return (f, option.Ok([]));
+  }
+  match o.files_dir {
+    None => { return (f, option.Err("'" + g.name + "' takes a Files: say where they are with --files DIR (what it writes is written there)")); }
+    Some(dir) => {
+      match w.folder {
+        None => { return (f, option.Err("no directory " + dir)); }
+        Some(names) => {
+          if len(names) > 1000 {
+            return (f, option.Err("more than 1000 files under " + dir + ": give a smaller directory to --files"));
+          }
+          let r = read_folder(f, dir, paths.absolute(w.place, dir), names, 0, []);
+          return (r.0, r.1);
+        }
+      }
+    }
+  }
+}
+
+// Runs the function `name` of a proved program; the exit code
+fn run(c: console.Console, f: files.Files, tools: process.Process, guest: process.Process, t: clock.Clock, r: rand.Rand, w: World, o: cli.Opts, path: string, p: typed.TProgram, name: string) -> (console.Console, files.Files, int)
+{
+  match find(p.fns, name, 0) {
+    None => {
+      let d = console.say_error(c, "error: " + path + " has no function '" + name + "' to run (quod run FILE [--function NAME] [--files DIR])");
+      return (d, f, 2);
+    }
+    Some(g) => {
+      if !is_runnable(g) {
+        let d = console.say_error(c, not_runnable(name));
+        return (d, f, 2);
+      }
+      let i = initial(f, w, o, g);
+      match i.1 {
+        Err(why) => {
+          let d = console.say_error(c, "error: " + why);
+          return (d, i.0, 2);
+        }
+        Ok(before) => {
+          let d = with_input(c, w, g);
+          let start = start_values(param_types(g.params, 0), o.program_args, before, d.1, 0);
+          // a program runs as long as it needs
+          let cx = eval.Cx(codegen.data_map(p.types, 0, map_of([])), fn_map(p.fns, 0, map_of([])), false, 0, [], no_end());
+          let e = run_to_end(d.0, tools, guest, t, r, w, o, Program(cx, g, start));
+          let l = left_by(e.0, i.0, w, o, before, e.1);
+          return (l.0, l.1, l.2);
+        }
+      }
+    }
+  }
+}
+
+// What the program may read: the input, all of it up front (nothing when it is a terminal)
+fn with_input(c: console.Console, w: World, g: typed.TFn) -> (console.Console, seq<string>) {
+  if w.terminal || !wants(g, "console.Console") {
+    return (c, []);
+  }
+  let x = all_input(c);
+  return (x.0, x.1);
+}
+
+// The files written back and the exit code, from the value that the program gave
+fn left_by(c: console.Console, f: files.Files, w: World, o: cli.Opts, before: seq<(string, string)>, given: option.Result<eval.Value, string>) -> (console.Console, files.Files, int)
+  ensures forall p in keys(files.contents(f)): !inside(p, paths.absolute(w.place, option.value_or(o.files_dir, ""))) ==> p in files.contents(result.1) && files.contents(result.1)[p] == files.contents(f)[p]
+  loose (a, b) => true
+{
+  match given {
+    Err(why) => {
+      let x = console.say_error(c, why);
+      return (x, f, 1);
+    }
+    Ok(v) => {
+      match final_files(final_parts(v), 0) {
+        None => { return (c, f, exit_code(final_parts(v))); }
+        Some(after) => {
+          let s = saved(f, paths.absolute(w.place, option.value_or(o.files_dir, "")), before, after);
+          match s.1 {
+            None => { return (c, s.0, exit_code(final_parts(v))); }
+            Some(why) => {
+              let x = console.say_error(c, why);
+              return (x, s.0, 1);
+            }
+          }
+        }
+      }
+    }
+  }
+}

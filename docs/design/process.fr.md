@@ -26,7 +26,16 @@ habitudes d'écriture de Dafny après une erreur de syntaxe). L'hôte fait avanc
 dit la progression et arrête un appel annulé. `driver.rs` passe de 895 à 223 lignes : z3, l'horloge, les chemins, les
 options. Mêmes sorties que l'ancien pilote sur 271 sources fautives, sur sept programmes à modules (13 commandes
 chacun, fichiers du cache et du code compris) et sur 26 scénarios de scellés (11 commandes chacun).
-Reste : le programme principal (trouver z3, les commandes), `run.rs`.
+
+Le programme principal et `quod run` (2026-12-16) : `selfhost/command.quod` (les commandes, de la ligne de commande au
+code de sortie, et les places où chercher z3), `selfhost/running.quod` (`quod run` : le programme tourne dans
+l'évaluateur, ses appels passent par les capacités du compilateur ; un contrat dit que seuls des fichiers du dossier de
+`--files` changent), `selfhost/generate.quod` (le code d'un programme vérifié) et `selfhost/paths.quod` (les chemins).
+`main.rs` passe de 548 à 132 lignes, `driver.rs` de 223 à 100, et `run.rs` (521 lignes) disparaît : l'hôte donne les
+arguments, l'environnement, la bibliothèque standard, la liste des fichiers de `--files` et les capacités. Mêmes
+sorties, codes de retour et fichiers que l'ancien `quod` sur 125 commandes (console, fichiers, horloge, hasard, réseau,
+programmes, scellés, code généré), à trois messages d'erreur près.
+Reste : le fil de travail et l'annulation de `quod mcp` (`mcp.rs`, 187 lignes).
 
 **Étape 3 faite** (2026-12-12) : `start`, `write`, `read_line`, `stop` dans `stdlib/process.quod`, les
 runtimes Python, C#, Rust, `quod run` et le rejeu MCP (`{"replies": [...], "answers": [...]}`), F# et natif

@@ -1,0 +1,123 @@
+// The code of a checked program: whether it may be built, and the files that it gives, in Python, C# or Rust.
+import check
+import codegen
+import csharp
+import option
+import report
+import runtimes
+import rust
+import strings
+import style
+import typed
+
+// The functions of the errors about proofs
+fn failing(ds: seq<report.Diagnostic>, k: nat, acc: set<string>) -> set<string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc }
+  else { failing(ds, k + 1, if ds[k].severity == "error" && ds[k].kind == "proof" && ds[k].fn_name != "" { add(acc, ds[k].fn_name) } else { acc }) }
+}
+
+fn has_error(ds: seq<report.Diagnostic>, kind: string, k: nat) -> bool
+  decreases len(ds) - k
+{
+  k < len(ds) && ((ds[k].severity == "error" && ds[k].kind == kind) || has_error(ds, kind, k + 1))
+}
+
+fn relying(p: typed.TProgram, failed: set<string>) -> seq<string> {
+  if len(sorted(failed)) == 0 { [] } else { sorted(style.dependents(p.fns, failed)) }
+}
+
+// The functions whose contracts are checked as the code runs (--runtime-checks): those not proved, and those that rely
+// on them; or why the program is not built.
+fn unproved(r: report.Report, p: typed.TProgram, runtime_checks: bool) -> option.Result<seq<string>, string> {
+  let names = relying(p, failing(r.diags, 0, set_of([])));
+  if has_error(r.diags, "contract", 0) { option.Err("not built: --require-contracts refuses a contract, as said above") }
+  else if has_error(r.diags, "completeness", 0) {
+    option.Err("not built: an underspecified contract cannot be compiled (fix it, or declare the freedom with 'loose')")
+  }
+  else if len(names) > 0 && !runtime_checks {
+    option.Err("not built: " + report.summary(r) + ". Fix the proofs, or build with --runtime-checks")
+  }
+  else { option.Ok(names) }
+}
+
+// A file to write: its name, the module it is ("" for the program itself), its text
+struct Code {
+  file: string,
+  module_name: string,
+  text: string,
+}
+
+struct Asked {
+  target: string,
+  options: csharp.Options,
+  version: string,
+  // the path of the program
+  path: string,
+  // the functions whose contracts are checked as the code runs
+  checks: seq<string>,
+}
+
+// The functions of the module m among names, as its file writes them
+fn own(names: seq<string>, m: string, k: nat, acc: set<string>) -> set<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { acc }
+  else if check.module_of(names[k]) != m { own(names, m, k + 1, acc) }
+  else if m == "" { own(names, m, k + 1, add(acc, names[k])) }
+  else if len(m) + 1 <= len(names[k]) { own(names, m, k + 1, add(acc, names[k][len(m) + 1..])) }
+  else { own(names, m, k + 1, acc) }
+}
+
+// A capability is not generated from its Quod text: in the code it is the host's. So is a hash.
+fn is_given(m: string) -> bool {
+  csharp.listed(["console", "files", "clock", "rand", "net", "process", "hash"], m, 0)
+}
+
+fn given(a: Asked, m: string) -> string {
+  if a.target == "python" { runtimes.python(m) }
+  else if a.target == "csharp" { csharp.modernize(a.options.lang, runtimes.csharp(m, a.options.namespace)) }
+  else { runtimes.rust(m, rust.rs_name(check.stem(a.path)), a.version, a.options.big) }
+}
+
+// The code of the module m, whose file is `source`. A private helper that only contracts call is not in it, unless
+// contracts are checked as it runs.
+fn module_code(a: Asked, p: typed.TProgram, m: string, source: string) -> option.Result<string, string> {
+  let full = codegen.module_view(p, m);
+  let view = if len(a.checks) == 0 { codegen.without_contract_only_helpers(full) } else { full };
+  let checks = own(a.checks, m, 0, set_of([]));
+  if is_given(m) { option.Ok(given(a, m)) }
+  else if a.target == "python" { option.Ok(codegen.generate(codegen.data_map(p.types, 0, map_of([])), a.version, source, view, checks, a.options.all_requires)) }
+  else if a.target == "csharp" { csharp.generate_in(source, view, p, checks, a.options, csharp.root_names(a.path, p), a.version) }
+  else { rust.generate_in(source, view, p, checks, m, rust.stem(a.path), a.options.big, a.version) }
+}
+
+// The file that the module m is read from, as the code says it
+fn source_name(a: Asked, m: string) -> string {
+  if m != "" { m + ".quod" } else if a.target == "python" { check.base_from(a.path, len(a.path)) } else { a.path }
+}
+
+fn code_file(a: Asked, m: string) -> string {
+  if a.target == "python" { (if m == "" { check.stem(a.path) } else { m }) + ".py" }
+  else if a.target == "csharp" { csharp.output_file(source_name(a, m)) }
+  else { rust.output_file(source_name(a, m)) }
+}
+
+fn module_files(a: Asked, p: typed.TProgram, ms: seq<string>, k: nat, acc: seq<Code>) -> option.Result<seq<Code>, string>
+  decreases len(ms) - k
+{
+  if k >= len(ms) { option.Ok(acc) }
+  else {
+    match module_code(a, p, ms[k], source_name(a, ms[k])) {
+      Err(why) => option.Err(why),
+      Ok(t) => module_files(a, p, ms, k + 1, acc + [Code(code_file(a, ms[k]), ms[k], t)]),
+    }
+  }
+}
+
+// The files of a program that may be built, its own first; or why they cannot be written.
+fn code_files(a: Asked, p: typed.TProgram) -> option.Result<seq<Code>, string> {
+  let why = if a.target == "csharp" { csharp.collision(a.path, p) } else { rust.collision(a.path, p) };
+  if why != "" { option.Err(why) } else { module_files(a, p, [""] + codegen.imported_modules(p), 0, []) }
+}

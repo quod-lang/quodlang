@@ -25,6 +25,10 @@ import rust
 import runtimes
 import printer
 import seal
+import paths
+import generate
+import running
+import command
 
 fn version() -> string
   ensures result == "1.2.0"

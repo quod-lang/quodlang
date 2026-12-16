@@ -1020,3 +1020,40 @@ fn finish(f: files.Files, j: Job) -> (files.Files, Checked)
   let g = store.keep(f, dir, to_keep(j, spoken(j.r.diags, 0, set_of([])), 0), j.entry_of, 0);
   return (g, checked(j));
 }
+
+// The whole of a check, when nothing has to be told nor stopped on the way.
+fn whole(p: process.Process, c: clock.Clock, f: files.Files, src: Sources, s: Settings) -> (process.Process, clock.Clock, files.Files, Checked)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  match opened(src, s) {
+    Over(r) => { return (p, c, f, r); }
+    Open(b) => {
+      let t = begin(c, f, b);
+      let d = all_steps(p, t.0, t.2);
+      let e = finish(t.1, d.2);
+      return (d.0, d.1, e.0, e.1);
+    }
+  }
+}
+
+fn all_steps(p: process.Process, c: clock.Clock, j: Job) -> (process.Process, clock.Clock, Job)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  let mut q = p;
+  let mut d = c;
+  let mut i = j;
+  let mut left = len(j.tasks);
+  while left > 0
+    invariant process.ran(q) == process.ran(p)
+    decreases left
+  {
+    let r = step(q, d, i, false);
+    q = r.0;
+    d = r.1;
+    i = r.2;
+    left = left - 1;
+  }
+  return (q, d, i);
+}

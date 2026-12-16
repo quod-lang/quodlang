@@ -10,19 +10,19 @@ use std::process::Child;
 use std::rc::Rc;
 use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
 
-use super::{chars, codegen, driver, find_z3, option, proof_cache, read, reference, sources_of, text};
-use super::{Native, Opts, Report, Z3, VERSION};
+use super::{chars, driver, find_z3, option, reference, text, world, Native, VERSION};
+use driver::Report;
+use quodself::{cli, codegen, command, files, generate, typed};
 use quodself::json::{self, Json};
 use quodself::mcp::{self, Given, Outcome, Step};
 use quodself::quod::quod_rt::{Int, Seq};
 use quodself::check::Progress;
-use quodself::typed;
 
 /// The time budget of a check through the server, unless `quod mcp --budget` says otherwise
 const DEFAULT_BUDGET: i64 = 60;
 
 /// What the server was started with
-struct Server { z3: Option<String>, timeout: i64, budget: i64, require_contracts: bool, lock: Option<String> }
+struct Server { opts: cli::Opts, timeout: i64, budget: i64, world: command::World, z3: String }
 
 /// What a tool call may be told from outside: its progress, and that it is cancelled
 struct Call { progress: Option<Rc<dyn Fn(&Progress)>>, cancel: Arc<AtomicBool>, children: Arc<Mutex<Vec<Child>>> }
@@ -40,20 +40,17 @@ fn modules_of(file: &str, prog: &typed::TProgram) -> Seq<(Seq<char>, Seq<char>)>
 }
 
 /// The check of the program of a call, or the failure that stopped it (no z3, no such function)
-fn verify(server: &Server, call: &Call, args: &Json, file: &str, src: &str, only: Option<String>, skip_proofs: bool) -> Result<Report, Outcome> {
-    let int_arg = |name: &str, other: i64| mcp::int_arg(args, &chars(name), &Int::from(other)).to_i64();
-    let (timeout, budget) = (int_arg("timeout", server.timeout), int_arg("budget", server.budget));
-    let exe = if skip_proofs { String::new() } else { find_z3(server.z3.clone()).unwrap_or_default() };
-    let mut native = Native::new(exe.clone(), None);
-    native.children = call.children.clone();
-    native.cancel = Some(call.cancel.clone());
-    let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(native));
+fn verify(server: &Server, call: &Call, args: &Json, file: &str, src: &str, only: option::Option__string, skip_proofs: bool) -> Result<Report, Outcome> {
+    let int_arg = |name: &str, other: i64, unit: i64| command::natural(&Int::from(mcp::int_arg(args, &chars(name), &Int::from(other)).to_i64() * unit));
+    let native = Native { exe: server.z3.clone(), children: call.children.clone(), cancel: Some(call.cancel.clone()), ..Default::default() };
     // a program given as a file: its imported modules proved earlier, and unchanged, are not proved again
-    let cache = match str_arg(args, "path") { Some(p) if is_file(&p) && !skip_proofs => proof_cache(&p), _ => None };
-    let settings = driver::Settings { budget, only, cache, version: VERSION.to_string(), skip_proofs,
-        progress: call.progress.clone(), cancel: Some(call.cancel.clone()), lock: server.lock.clone(), z3_missing: !skip_proofs && exe.is_empty() };
-    let r = driver::verify_with(&sources_of(file, src.to_string()), z3, timeout * 1000, server.require_contracts, &settings);
-    match driver::failure(&r) { Some(why) => Err(failed(why)), None => Ok(r) }
+    let cached = !skip_proofs && str_arg(args, "path").is_some_and(|p| is_file(&p));
+    let asked = command::Asked { path: chars(file), text: chars(src), only, timeout: int_arg("timeout", server.timeout, 1000), budget: int_arg("budget", server.budget, 1),
+        require_contracts: server.opts.require_contracts, skip_proofs, cached, lock: server.opts.lock.clone() };
+    let (_, sources, settings) = command::prepared(&files::Files::unrooted(), &server.world, &asked);
+    let told = driver::Call { progress: call.progress.clone(), cancel: Some(call.cancel.clone()) };
+    let r = driver::verify(&sources, &settings, Rc::new(RefCell::new(native)), &told);
+    match &r.failure { option::Option__string::Some { f0 } => Err(mcp::failed(f0)), _ => Ok(r) }
 }
 
 fn str_arg(args: &Json, name: &str) -> Option<String> {
@@ -64,7 +61,8 @@ fn str_arg(args: &Json, name: &str) -> Option<String> {
 fn program(args: &Json) -> Result<(String, String), Outcome> {
     match mcp::program(args) {
         Given::Text { f0, f1 } => Ok((text(&f0), text(&f1))),
-        Given::File { f0 } if is_file(&text(&f0)) => { let p = text(&f0); let t = read(&p); Ok((p, t)) }
+        Given::File { f0 } if is_file(&text(&f0)) => { let p = text(&f0);
+            std::fs::read_to_string(&p).map(|t| (p.clone(), text(&command::read_text(&chars(&t))))).map_err(|_| failed(format!("{} is not UTF-8 text", p))) }
         Given::File { f0 } => Err(mcp::not_found(&f0, &chars(&std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default()))),
         Given::Wrong { f0 } => Err(mcp::failed(&f0)),
     }
@@ -72,7 +70,7 @@ fn program(args: &Json) -> Result<(String, String), Outcome> {
 
 fn check(me: &mcp::Server, server: &Server, call: &Call, args: &Json) -> Result<Outcome, Outcome> {
     let (file, src) = program(args)?;
-    let r = verify(server, call, args, &file, &src, str_arg(args, "function"), false)?;
+    let r = verify(server, call, args, &file, &src, mcp::str_arg(args, &chars("function")), false)?;
     if !r.loaded { return Ok(mcp::unchecked(me, driver::diags(&r))); }
     Ok(mcp::checked(me, &r.report, &r.seal_note, &modules_of(&file, driver::program(&r).unwrap())))
 }
@@ -83,21 +81,27 @@ fn build(me: &mcp::Server, server: &Server, call: &Call, args: &Json) -> Result<
         option::Result__mcp__Build__string::Err { f0 } => return Err(mcp::failed(&f0)),
     };
     let (file, src) = program(args)?;
-    let r = verify(server, call, args, &file, &src, None, false)?;
+    let r = verify(server, call, args, &file, &src, option::Option__string::None, false)?;
     if !r.loaded { return Ok(mcp::not_loaded(me, driver::diags(&r))); }
-    let not_built = |why: String| Ok(mcp::not_built(me, &chars(&why), driver::diags(&r)));
-    let unproved = match super::unproved_of(&r, asked.runtime_checks) { Ok(u) => u, Err(why) => return not_built(why) };
+    let not_built = |why: &Seq<char>| Ok(mcp::not_built(me, why, driver::diags(&r)));
     let prog = driver::program(&r).unwrap();
-    let files = match super::generated(prog, &file, &text(&asked.target), asked.options.big, &asked.options, &unproved) { Ok(f) => f, Err(why) => return not_built(why) };
-    let imported = files.iter().skip(1).map(|(_, m, t)| (chars(m), chars(t))).collect();
-    Ok(mcp::built(me, &r.report, &r.seal_note, &asked.target, &unproved.iter().map(|f| chars(f)).collect(),
-        &chars(&files[0].2), &imported, &modules_of(&file, prog)))
+    let checks = match generate::unproved(&r.report, prog, asked.runtime_checks) {
+        option::Result__seq__string__string::Ok { f0 } => f0,
+        option::Result__seq__string__string::Err { f0 } => return not_built(&f0),
+    };
+    let code = generate::Asked { target: asked.target.clone(), options: asked.options.clone(), version: me.version.clone(), path: chars(&file), checks: checks.clone() };
+    let files = match generate::code_files(&code, prog) {
+        option::Result__seq__generate__Code__string::Ok { f0 } => f0,
+        option::Result__seq__generate__Code__string::Err { f0 } => return not_built(&f0),
+    };
+    let imported = files.iter().skip(1).map(|c| (c.module_name.clone(), c.text.clone())).collect();
+    Ok(mcp::built(me, &r.report, &r.seal_note, &asked.target, &checks, &files[0].text, &imported, &modules_of(&file, prog)))
 }
 
 fn run(server: &Server, call: &Call, args: &Json) -> Result<Outcome, Outcome> {
     let (file, src) = program(args)?;
     let name = str_arg(args, "function").ok_or_else(|| failed("give the 'function' to run".to_string()))?;
-    let r = verify(server, call, args, &file, &src, None, true)?;
+    let r = verify(server, call, args, &file, &src, option::Option__string::None, true)?;
     match driver::program(&r) {
         Some(p) if r.loaded => Ok(mcp::run(p, &chars(&file), &chars(&src), &chars(&name), args)),
         _ => Err(mcp::not_run(driver::diags(&r))),
@@ -118,14 +122,11 @@ fn answer(me: &mcp::Server, server: &Server, call: &Call, asked: &mcp::Call) -> 
 fn myself() -> mcp::Server { mcp::Server { version: chars(VERSION), reference: chars(&reference::whole()) } }
 
 /// Serve on stdin/stdout until stdin closes. Logs go to stderr only: stdout is the protocol.
-pub fn serve(o: &Opts) -> i32 {
-    let server = Server {
-        z3: o.z3.clone(),
-        timeout: o.timeout.as_deref().and_then(|t| t.parse().ok()).unwrap_or(10),
-        budget: o.budget.as_deref().and_then(|b| b.parse().ok()).unwrap_or(DEFAULT_BUDGET),
-        require_contracts: o.require_contracts,
-        lock: o.lock.clone(),
-    };
+pub fn serve(o: &cli::Opts) -> i32 {
+    let number = |x: &option::Option__string, other: i64| super::given(x).and_then(|t| t.parse().ok()).unwrap_or(other);
+    let (timeout, budget) = (number(&o.timeout, 10), number(&o.budget, DEFAULT_BUDGET));
+    // the values of Quod are not shared between threads: the worker reads the command line again
+    let args: Vec<String> = std::env::args().skip(1).collect();
     let out = Arc::new(Mutex::new(std::io::stdout()));
     let write = {
         let out = out.clone();
@@ -139,6 +140,10 @@ pub fn serve(o: &Opts) -> i32 {
         let (pending, children, write) = (pending.clone(), children.clone(), write.clone());
         std::thread::Builder::new().stack_size(1 << 30).spawn(move || {
             let me = myself();
+            let opts = cli::parse_options(&args.iter().map(|a| chars(a)).collect()).0;
+            let mut world = world(&opts);
+            let z3 = find_z3(&mut world, &opts);
+            let server = Server { opts, timeout, budget, world, z3 };
             for (line, id) in queue {
                 let flag = pending.lock().unwrap().get(&id).cloned();
                 let cancel = match flag { Some(c) if !c.load(Ordering::Relaxed) => c, _ => { pending.lock().unwrap().remove(&id); continue; } };

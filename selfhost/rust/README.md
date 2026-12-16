@@ -1,9 +1,10 @@
 # The compiler in Quod, built to Rust
 
-`src/` here holds what is not generated: `driver.rs` (what the check in `selfhost/check.quod`
-is given: z3 behind one function of text, the clock, the paths; `QUOD_PROFILE=1` gives the time of
-each task), `host.rs` (the exports of the WebAssembly module of the playground) and `bin/quod/` (the
-native `quod`, z3 as a process). `build.rs` puts the standard library into the binary. The rest of the crate is generated:
+The commands are written in Quod (`selfhost/command.quod`). `src/` here holds what is not generated:
+`driver.rs` (z3 behind one function of text, and a check whose progress is told), `host.rs` (the
+exports of the WebAssembly module of the playground) and `bin/quod/` (what the native `quod` gives
+the commands: the arguments, the environment, the capabilities, z3 as a process; and the threads of
+`quod mcp`). `build.rs` puts the standard library into the binary. The rest of the crate is generated:
 
     quod build selfhost/quod.quod --target rust --int big --skip-proofs -o selfhost/rust/src
 
