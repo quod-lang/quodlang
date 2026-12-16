@@ -174,6 +174,8 @@ jobs:
           unset QUOD_Z3
           ./$exe --version
           ./$exe reference "Hints and lemmas" | head -3
+          # a reader that stops early changes neither the run nor its exit code
+          ./$exe reference | true
           ./$exe check examples/binary_search.quod | tee out.txt
           grep -q "^verified" out.txt
           ./$exe build examples/prefix_sums.quod --target python -o out
