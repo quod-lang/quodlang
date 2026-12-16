@@ -19,7 +19,14 @@ recherche d'une section de la référence ; une notification ne reçoit jamais d
 `selfhost/values.quod` (les valeurs en JSON, et `quod contract`). Réponses identiques à l'ancien serveur sur
 1 031 messages. `json.rs` et `contract.rs` ont disparu ; `mcp.rs` ne garde que les lignes lues, le fil de
 travail et l'annulation, jusqu'au programme principal en Quod (`console.ready`).
-Reste : les étapes de `verify_with`, le programme principal (trouver z3, les commandes), `run.rs`.
+
+L'enchaînement d'une vérification (2026-12-16) : `selfhost/check.quod` (le programme et ses modules, les contrats
+scellés, les types, puis les preuves, une tâche à la fois, et le rapport) et `selfhost/habits.quod` (les places et les
+habitudes d'écriture de Dafny après une erreur de syntaxe). L'hôte fait avancer les tâches une par une : entre deux, il
+dit la progression et arrête un appel annulé. `driver.rs` passe de 895 à 223 lignes : z3, l'horloge, les chemins, les
+options. Mêmes sorties que l'ancien pilote sur 271 sources fautives, sur sept programmes à modules (13 commandes
+chacun, fichiers du cache et du code compris) et sur 26 scénarios de scellés (11 commandes chacun).
+Reste : le programme principal (trouver z3, les commandes), `run.rs`.
 
 **Étape 3 faite** (2026-12-12) : `start`, `write`, `read_line`, `stop` dans `stdlib/process.quod`, les
 runtimes Python, C#, Rust, `quod run` et le rejeu MCP (`{"replies": [...], "answers": [...]}`), F# et natif

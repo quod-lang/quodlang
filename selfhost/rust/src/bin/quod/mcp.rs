@@ -15,7 +15,8 @@ use super::{Native, Opts, Report, Z3, VERSION};
 use quodself::json::{self, Json};
 use quodself::mcp::{self, Given, Outcome, Step};
 use quodself::quod::quod_rt::{Int, Seq};
-use quodself::{report, typed};
+use quodself::check::Progress;
+use quodself::typed;
 
 /// The time budget of a check through the server, unless `quod mcp --budget` says otherwise
 const DEFAULT_BUDGET: i64 = 60;
@@ -24,9 +25,8 @@ const DEFAULT_BUDGET: i64 = 60;
 struct Server { z3: Option<String>, timeout: i64, budget: i64, require_contracts: bool, lock: Option<String> }
 
 /// What a tool call may be told from outside: its progress, and that it is cancelled
-struct Call { progress: Option<Rc<dyn Fn(f64, i64, &str)>>, cancel: Arc<AtomicBool>, children: Arc<Mutex<Vec<Child>>> }
+struct Call { progress: Option<Rc<dyn Fn(&Progress)>>, cancel: Arc<AtomicBool>, children: Arc<Mutex<Vec<Child>>> }
 
-fn said(ds: &[driver::Diagnostic]) -> Seq<report::Diagnostic> { ds.iter().map(driver::said).collect() }
 fn failed(why: String) -> Outcome { mcp::failed(&chars(&why)) }
 fn is_file(p: &str) -> bool { std::path::Path::new(p).is_file() }
 
@@ -53,7 +53,7 @@ fn verify(server: &Server, call: &Call, args: &Json, file: &str, src: &str, only
     let settings = driver::Settings { budget, only, cache, version: VERSION.to_string(), skip_proofs,
         progress: call.progress.clone(), cancel: Some(call.cancel.clone()), lock: server.lock.clone(), z3_missing: !skip_proofs && exe.is_empty() };
     let r = driver::verify_with(&sources_of(file, src.to_string()), z3, timeout * 1000, server.require_contracts, &settings);
-    match &r.failure { Some(why) => Err(failed(why.clone())), None => Ok(r) }
+    match driver::failure(&r) { Some(why) => Err(failed(why)), None => Ok(r) }
 }
 
 fn str_arg(args: &Json, name: &str) -> Option<String> {
@@ -73,8 +73,8 @@ fn program(args: &Json) -> Result<(String, String), Outcome> {
 fn check(me: &mcp::Server, server: &Server, call: &Call, args: &Json) -> Result<Outcome, Outcome> {
     let (file, src) = program(args)?;
     let r = verify(server, call, args, &file, &src, str_arg(args, "function"), false)?;
-    if !r.loaded { return Ok(mcp::unchecked(me, &said(&r.diags))); }
-    Ok(mcp::checked(me, &driver::reported(&r), &driver::seal_of(&r), &modules_of(&file, r.program.as_ref().unwrap())))
+    if !r.loaded { return Ok(mcp::unchecked(me, driver::diags(&r))); }
+    Ok(mcp::checked(me, &r.report, &r.seal_note, &modules_of(&file, driver::program(&r).unwrap())))
 }
 
 fn build(me: &mcp::Server, server: &Server, call: &Call, args: &Json) -> Result<Outcome, Outcome> {
@@ -84,13 +84,13 @@ fn build(me: &mcp::Server, server: &Server, call: &Call, args: &Json) -> Result<
     };
     let (file, src) = program(args)?;
     let r = verify(server, call, args, &file, &src, None, false)?;
-    if !r.loaded { return Ok(mcp::not_loaded(me, &said(&r.diags))); }
-    let not_built = |why: String| Ok(mcp::not_built(me, &chars(&why), &said(&r.diags)));
+    if !r.loaded { return Ok(mcp::not_loaded(me, driver::diags(&r))); }
+    let not_built = |why: String| Ok(mcp::not_built(me, &chars(&why), driver::diags(&r)));
     let unproved = match super::unproved_of(&r, asked.runtime_checks) { Ok(u) => u, Err(why) => return not_built(why) };
-    let prog = r.program.as_ref().unwrap();
+    let prog = driver::program(&r).unwrap();
     let files = match super::generated(prog, &file, &text(&asked.target), asked.options.big, &asked.options, &unproved) { Ok(f) => f, Err(why) => return not_built(why) };
     let imported = files.iter().skip(1).map(|(_, m, t)| (chars(m), chars(t))).collect();
-    Ok(mcp::built(me, &driver::reported(&r), &driver::seal_of(&r), &asked.target, &unproved.iter().map(|f| chars(f)).collect(),
+    Ok(mcp::built(me, &r.report, &r.seal_note, &asked.target, &unproved.iter().map(|f| chars(f)).collect(),
         &chars(&files[0].2), &imported, &modules_of(&file, prog)))
 }
 
@@ -98,9 +98,9 @@ fn run(server: &Server, call: &Call, args: &Json) -> Result<Outcome, Outcome> {
     let (file, src) = program(args)?;
     let name = str_arg(args, "function").ok_or_else(|| failed("give the 'function' to run".to_string()))?;
     let r = verify(server, call, args, &file, &src, None, true)?;
-    match &r.program {
+    match driver::program(&r) {
         Some(p) if r.loaded => Ok(mcp::run(p, &chars(&file), &chars(&src), &chars(&name), args)),
-        _ => Err(mcp::not_run(&said(&r.diags))),
+        _ => Err(mcp::not_run(driver::diags(&r))),
     }
 }
 
@@ -143,10 +143,10 @@ pub fn serve(o: &Opts) -> i32 {
                 let flag = pending.lock().unwrap().get(&id).cloned();
                 let cancel = match flag { Some(c) if !c.load(Ordering::Relaxed) => c, _ => { pending.lock().unwrap().remove(&id); continue; } };
                 let asked = match mcp::line_step(&me, &chars(&line)) { Step::Run { f0 } => f0, _ => continue };
-                let progress: Option<Rc<dyn Fn(f64, i64, &str)>> = match asked.token.clone() {
+                let progress: Option<Rc<dyn Fn(&Progress)>> = match asked.token.clone() {
                     option::Option__json__Json::Some { f0: token } => {
                         let write = write.clone();
-                        Some(Rc::new(move |d: f64, t: i64, what: &str| write(&text(&mcp::progress(&token, &chars(&format!("{}", d)), &Int::from(t), &chars(what))))))
+                        Some(Rc::new(move |p: &Progress| write(&text(&mcp::progress(&token, &p.done, &p.total, &p.what)))))
                     }
                     _ => None,
                 };

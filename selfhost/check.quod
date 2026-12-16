@@ -1,0 +1,1022 @@
+// The sequence of a check: the program and its modules loaded, its sealed contracts read, its types checked, its
+// functions proved one by one, and what is said of them. `opened` does all that comes before the proofs; the proofs
+// are tasks, done one at a time by `step`, so that the host can tell how far they are and stop between two of them;
+// `finish` makes the report.
+import cache
+import capabilities
+import clock
+import concrete
+import files
+import habits
+import modules
+import option
+import parser
+import process
+import prove
+import report
+import seal
+import smt
+import store
+import strings
+import style
+import tree
+import typecheck
+import typed
+
+// The program, the modules next to it (the path and the text of each) and those of the standard library.
+struct Sources {
+  path: string,
+  text: string,
+  local: map<string, (string, string)>,
+  library: map<string, string>,
+}
+
+// The lock of the sealed contracts: its path and its text, its folder (with the separator at its end), and the files
+// of the modules and of the program as it names them.
+struct Lock {
+  path: string,
+  text: string,
+  folder: string,
+  files: map<string, string>,
+  root: string,
+}
+
+struct Settings {
+  // for each obligation, in milliseconds
+  timeout: nat,
+  // for the whole check, in seconds (0: none)
+  budget: nat,
+  require_contracts: bool,
+  // the one function to prove, the others taken as proved
+  only: option.Option<string>,
+  // the folder of the proof cache
+  cache: option.Option<string>,
+  version: string,
+  windows: bool,
+  // load and type-check only
+  skip_proofs: bool,
+  z3_missing: bool,
+  lock: option.Option<Lock>,
+}
+
+// What a check gives: the report, the typed program when it loads, why the check could not be made, and what is said
+// of the seal.
+struct Checked {
+  loaded: bool,
+  report: report.Report,
+  program: option.Option<typed.TProgram>,
+  failure: option.Option<string>,
+  seal_note: option.Option<string>,
+}
+
+// --- places ------------------------------------------------------------------------------------
+
+// The path and the text of each file
+struct Texts {
+  by_mod: map<string, (string, string)>,
+  root: (string, string),
+}
+
+// The module of a name, or ""
+fn module_of(name: string) -> string {
+  if strings.find(name, ".") < 0 { "" } else { name[..strings.find(name, ".")] }
+}
+
+fn file_of(ts: Texts, name: string) -> (string, string) {
+  if module_of(name) in ts.by_mod { ts.by_mod[module_of(name)] } else { ts.root }
+}
+
+// The module of ms, from k on, whose file is `path`, or ""
+fn module_at(ts: Texts, ms: seq<string>, path: string, k: nat) -> string
+  decreases len(ms) - k
+{
+  if k >= len(ms) { "" }
+  else if ms[k] in ts.by_mod && ts.by_mod[ms[k]].0 == path { ms[k] }
+  else { module_at(ts, ms, path, k + 1) }
+}
+
+// The file of an error of loading or typing: named by its path, or by its module
+fn named_file(ts: Texts, x: string) -> (string, string) {
+  let m = module_at(ts, sorted_keys(ts.by_mod), x, 0);
+  if m in ts.by_mod { ts.by_mod[m] } else if x in ts.by_mod { ts.by_mod[x] } else { ts.root }
+}
+
+// --- the program and its modules ---------------------------------------------------------------
+
+struct Gathered {
+  mods: map<string, modules.Source>,
+  texts: map<string, (string, string)>,
+}
+
+fn read_source(path: string, text: string, local: bool) -> modules.Source {
+  match parser.parse(text) {
+    Done(p) => modules.Source(path, local, !local, true, p, "", 0),
+    Rejected(why, at) => modules.Source(path, local, !local, false, tree.Program([], [], []), why, at),
+  }
+}
+
+fn with_module(g: Gathered, name: string, path: string, text: string, local: bool) -> Gathered {
+  Gathered(put(g.mods, name, read_source(path, text, local)), put(g.texts, name, (path, text)))
+}
+
+// The modules that the imports need: next to the program, else in the standard library. One that is nowhere is left
+// out: modules.quod says so. `fuel` is more than the number of modules, so more than the length of a chain of imports.
+fn gather(src: Sources, imports: seq<tree.Import>, k: nat, fuel: nat, g: Gathered) -> Gathered
+  decreases fuel, 1, len(imports) - k
+{
+  if k >= len(imports) || fuel == 0 { g }
+  else if imports[k].name in g.mods { gather(src, imports, k + 1, fuel, g) }
+  else if imports[k].name in src.local {
+    gather(src, imports, k + 1, fuel,
+           gather_under(src, imports[k].name, fuel, with_module(g, imports[k].name, src.local[imports[k].name].0, src.local[imports[k].name].1, true)))
+  }
+  else if imports[k].name in src.library {
+    gather(src, imports, k + 1, fuel,
+           gather_under(src, imports[k].name, fuel, with_module(g, imports[k].name, "stdlib/" + imports[k].name + ".quod", src.library[imports[k].name], false)))
+  }
+  else { gather(src, imports, k + 1, fuel, g) }
+}
+
+fn gather_under(src: Sources, name: string, fuel: nat, g: Gathered) -> Gathered
+  decreases fuel, 0, 0
+{
+  if fuel == 0 || !(name in g.mods) { g } else { gather(src, g.mods[name].program.imports, 0, fuel - 1, g) }
+}
+
+// The name of a program: its file, without its folder nor .quod
+fn stem(path: string) -> string {
+  let base = base_from(path, len(path));
+  if strings.ends_with(base, ".quod") { base[..len(base) - 5] } else { base }
+}
+
+fn base_from(path: string, k: nat) -> string
+  requires k <= len(path)
+  decreases k
+{
+  if k == 0 { path } else if path[k - 1] == '/' || path[k - 1] == '\\' { path[k..] } else { base_from(path, k - 1) }
+}
+
+struct Loaded {
+  path: string,
+  stem: string,
+  root: tree.Program,
+  mods: map<string, modules.Source>,
+  // the program with its modules, each name qualified by its module
+  program: tree.Program,
+  texts: Texts,
+  library: set<string>,
+}
+
+enum Loading {
+  Loads(Loaded),
+  Fails(seq<report.Diagnostic>),
+}
+
+fn load_error(ts: Texts, e: modules.MDiag) -> seq<report.Diagnostic> {
+  let f = named_file(ts, e.file);
+  let d = habits.error_at(f.0, f.1, e.start, if e.syntax { "syntax" } else { "module" }, e.message, e.fn_name);
+  if e.syntax { habits.syntax(d, f.1) } else { [d] }
+}
+
+fn load_errors(ts: Texts, es: seq<modules.MDiag>, k: nat) -> seq<report.Diagnostic>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] } else { load_error(ts, es[k]) + load_errors(ts, es, k + 1) }
+}
+
+// What the parser says of a file that it refuses
+fn refused_file(path: string, text: string, why: string, at: nat) -> seq<report.Diagnostic> {
+  habits.syntax(habits.error_at(path, text, at, "parse", why, ""), text)
+}
+
+fn load(src: Sources) -> Loading {
+  match parser.parse(src.text) {
+    Rejected(why, at) => Fails(refused_file(src.path, src.text, why, at)),
+    Done(root) =>
+      linked(src, root, gather(src, root.imports, 0, len(keys(src.local)) + len(keys(src.library)) + 1, Gathered(map_of([]), map_of([])))),
+  }
+}
+
+fn linked(src: Sources, root: tree.Program, g: Gathered) -> Loading {
+  let ts = Texts(g.texts, (src.path, src.text));
+  let ld = modules.load(src.path, stem(src.path), root, g.mods);
+  if ld.ok { Loads(Loaded(src.path, stem(src.path), root, g.mods, ld.program, ts, keys(src.library))) } else { Fails(load_errors(ts, ld.errors, 0)) }
+}
+
+// --- the diagnostics ---------------------------------------------------------------------------
+
+// A diagnostic about the function `name`, from `start` to `stop` in its file
+fn about(ts: Texts, name: string, start: nat, stop: nat, kind: string, status: string, severity: string, message: string) -> report.Diagnostic {
+  let f = file_of(ts, name);
+  let a = habits.place_of(f.1, start);
+  let b = habits.place_of(f.1, stop);
+  report.Diagnostic(f.0, name, a.line, a.col, kind, status, severity, "", [], false, "", message, "", b.line, b.col, false)
+}
+
+fn of_note(ts: Texts, n: style.Note) -> report.Diagnostic {
+  about(ts, n.fn_name, n.start, n.stop, n.kind, n.status, n.severity, n.message) with { property_text: n.property }
+}
+
+fn of_notes(ts: Texts, ns: seq<style.Note>, k: nat, acc: seq<report.Diagnostic>) -> seq<report.Diagnostic>
+  decreases len(ns) - k
+{
+  if k >= len(ns) { acc } else { of_notes(ts, ns, k + 1, acc + [of_note(ts, ns[k])]) }
+}
+
+// The two questions of completeness, as smt.quod names them
+fn of_completeness(label: string) -> bool {
+  label == "the contract determines a unique result" || label == "the 'loose' relation restricts the results"
+}
+
+fn proof_kind(status: string, label: string) -> string {
+  if status == "pinned-input" || status == "returns-argument" { "contract" }
+  else if status == "witness" { "loose" }
+  else if of_completeness(label) { "completeness" }
+  else { "proof" }
+}
+
+fn proof_severity(status: string, label: string) -> string {
+  if status == "witness" { "info" }
+  else if status == "loose-accepts-all" { "warning" }
+  else if of_completeness(label) && (status == "inconclusive" || status == "not-attempted") { "warning" }
+  else { "error" }
+}
+
+fn named_values(ps: seq<smt.Pair>, k: nat) -> seq<(string, string)>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [(ps[k].name, ps[k].value)] + named_values(ps, k + 1) }
+}
+
+fn of_proof(ts: Texts, d: smt.Diag) -> report.Diagnostic {
+  about(ts, d.fn_name, d.start, d.stop, proof_kind(d.status, d.label), d.status, proof_severity(d.status, d.label), d.message)
+    with { property_text: d.label, pairs: named_values(d.cex, 0), witness: proof_kind(d.status, d.label) == "completeness", evidence: d.evidence, reason: d.reason }
+}
+
+fn of_proofs(ts: Texts, ds: seq<smt.Diag>, k: nat, acc: seq<report.Diagnostic>) -> seq<report.Diagnostic>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc } else { of_proofs(ts, ds, k + 1, acc + [of_proof(ts, ds[k])]) }
+}
+
+fn of_types(ts: Texts, es: seq<typed.Diag>, k: nat) -> seq<report.Diagnostic>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] }
+  else {
+    let f = named_file(ts, module_of(es[k].owner));
+    [habits.error_at(f.0, f.1, es[k].start, "type", es[k].message, es[k].fn_name)] + of_types(ts, es, k + 1)
+  }
+}
+
+// --- the sealed contracts ----------------------------------------------------------------------
+
+// What the lock says of the program: its entries, the proposals, the functions that it seals, and the lemmas that
+// prove the proposals, which are the compiler's
+struct Sealing {
+  lock: Lock,
+  entries: seq<seal.Entry>,
+  proposals: seq<seal.Proposal>,
+  names: set<string>,
+  lemmas: set<string>,
+}
+
+fn rooted(path: string) -> bool {
+  strings.starts_with(path, "/") || (len(path) > 1 && path[1] == ':')
+}
+
+// A sealed contract that the program does not keep
+fn of_broken(ts: Texts, lock: Lock, b: seal.Broken) -> report.Diagnostic {
+  let d = about(ts, b.fn_name, b.start, b.stop, "contract", b.status, "error", b.message) with { file: if rooted(b.file) { b.file } else { lock.folder + b.file } };
+  if b.status == "sealed-removed" { d with { line: 1, col: 1, end_line: 1, end_col: 1 } } else { d }
+}
+
+fn of_all_broken(ts: Texts, lock: Lock, bs: seq<seal.Broken>, k: nat) -> seq<report.Diagnostic>
+  decreases len(bs) - k
+{
+  if k >= len(bs) { [] } else { [of_broken(ts, lock, bs[k])] + of_all_broken(ts, lock, bs, k + 1) }
+}
+
+fn lemmas_of(ps: seq<seal.Proposal>, k: nat) -> seq<tree.FnDecl>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { ps[k].lemmas + lemmas_of(ps, k + 1) }
+}
+
+fn decl_names(fs: seq<tree.FnDecl>, k: nat, acc: set<string>) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { decl_names(fs, k + 1, add(acc, fs[k].name)) }
+}
+
+fn set_from(xs: seq<string>, k: nat, acc: set<string>) -> set<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { set_from(xs, k + 1, add(acc, xs[k])) }
+}
+
+fn sealing_of(lock: Lock, entries: seq<seal.Entry>, p: tree.Program, proposals: seq<seal.Proposal>) -> Sealing {
+  Sealing(lock, entries, proposals, set_from(seal.sealed_names(entries, p, lock.files, lock.root), 0, set_of([])), decl_names(lemmas_of(proposals, 0), 0, set_of([])))
+}
+
+fn starts_lemma(p: seal.Proposal, name: string) -> bool {
+  name != "" && (p.requires_lemma == name || p.ensures_lemma == name)
+}
+
+// The proposal whose lemma is named, from k on: its position, or -1
+fn proposal_of(ps: seq<seal.Proposal>, name: string, k: nat) -> int
+  decreases len(ps) - k
+{
+  if k >= len(ps) { -1 } else if starts_lemma(ps[k], name) { k } else { proposal_of(ps, name, k + 1) }
+}
+
+fn digits_end(s: string, k: nat) -> nat
+  property k <= result && (k <= len(s) ==> result <= len(s))
+  decreases len(s) - k
+{
+  if k < len(s) && strings.is_digit(s[k]) { digits_end(s, k + 1) } else { k }
+}
+
+// The clause of a lemma that a property names (`ensures #2`), or 0
+fn clause_number(property_text: string) -> int {
+  let k = strings.find(property_text, "ensures #");
+  if k < 0 || k + 9 > len(property_text) { 0 }
+  else if strings.is_int(property_text[k + 9..digits_end(property_text, k + 9)]) { strings.parse_int(property_text[k + 9..digits_end(property_text, k + 9)]) }
+  else { 0 }
+}
+
+// Why a proposal does not refine the sealed contract, from what is said of its lemma
+fn refinement_gap(p: seal.Proposal, d: report.Diagnostic) -> string {
+  let n = clause_number(d.property_text);
+  let shown = d.evidence == "run" || d.evidence == "solver";
+  if d.fn_name == p.ensures_lemma && n >= 1 && n <= len(p.sealed_ensures) {
+    "sealed ensures #" + strings.int_to_string(n) + " (`" + p.sealed_ensures[n - 1] + "`) does not follow from the proposed contract"
+      + (if shown { ": the proposed contract accepts the result below, which the sealed one refuses" } else { "" })
+  }
+  else if d.fn_name != p.ensures_lemma && strings.find(d.property_text, "ensures #") >= 0 {
+    "the proposed requires #" + strings.int_to_string(n) + " does not follow from the sealed requires: a proposal may not ask more of the callers"
+      + (if shown { " (the sealed requires accept the arguments below)" } else { "" })
+  }
+  else { d.message }
+}
+
+fn refinement() -> string {
+  "refinement of the sealed contract"
+}
+
+fn result_renamed(ps: seq<(string, string)>, k: nat) -> seq<(string, string)>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [(if ps[k].0 == "result__" { "result" } else { ps[k].0 }, ps[k].1)] + result_renamed(ps, k + 1) }
+}
+
+// What a lemma found becomes an error of the function that proposes, in words about the contracts
+fn refused_proposal(lock: string, p: seal.Proposal, d: report.Diagnostic) -> report.Diagnostic {
+  d with {
+    fn_name: p.fn_name, property_text: refinement(), pairs: result_renamed(d.pairs, 0),
+    message: "the proposed contract of '" + p.fn_name + "' " + (if d.status == "inconclusive" { "is not proved to refine" } else { "does not refine" })
+      + " the sealed one: " + refinement_gap(p, d) + ". A sealed contract is only made stronger: keep what it guarantees and add to it, or put it back as sealed (lock: " + lock + ")",
+  }
+}
+
+// The warnings of the lemmas are dropped
+fn lemmas_said(s: Sealing, ds: seq<report.Diagnostic>, k: nat, acc: seq<report.Diagnostic>) -> seq<report.Diagnostic>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc }
+  else {
+    let i = proposal_of(s.proposals, ds[k].fn_name, 0);
+    lemmas_said(s, ds, k + 1,
+      if i < 0 || i >= len(s.proposals) { acc + [ds[k]] }
+      else if ds[k].severity == "error" { acc + [refused_proposal(s.lock.path, s.proposals[i], ds[k])] }
+      else { acc })
+  }
+}
+
+fn is_refused(ds: seq<report.Diagnostic>, name: string, k: nat) -> bool
+  decreases len(ds) - k
+{
+  k < len(ds) && ((ds[k].property_text == refinement() && ds[k].fn_name == name) || is_refused(ds, name, k + 1))
+}
+
+fn waiting(ts: Texts, s: Sealing, p: seal.Proposal) -> report.Diagnostic {
+  about(ts, p.fn_name, if len(p.lemmas) > 0 { p.lemmas[0].start } else { 0 }, if len(p.lemmas) > 0 { p.lemmas[0].stop } else { 0 }, "contract", "sealed-proposal", "warning",
+    "proposal: the contract of '" + p.fn_name + "' differs from the sealed one (" + strings.join(p.changes, "; ")
+      + "), and it is proved to refine it: every caller keeps what the sealed contract guaranteed. It is not sealed yet: the person who holds the seal reads it, with its completeness verdict, and accepts it with `quod seal --accept` (lock: "
+      + s.lock.path + ")")
+}
+
+// The proposals whose lemmas are proved
+fn proposals_said(ts: Texts, s: Sealing, ds: seq<report.Diagnostic>, k: nat) -> seq<report.Diagnostic>
+  decreases len(s.proposals) - k
+{
+  if k >= len(s.proposals) { [] }
+  else { (if is_refused(ds, s.proposals[k].fn_name, 0) { [] } else { [waiting(ts, s, s.proposals[k])] }) + proposals_said(ts, s, ds, k + 1) }
+}
+
+// A sealed contract that does not determine its result is told that a stronger one is a proposal
+fn advised(s: Sealing, d: report.Diagnostic) -> report.Diagnostic {
+  if d.kind == "completeness" && d.severity == "error" && d.fn_name in s.names {
+    d with { message: d.message + ". This contract is sealed: a stronger one is written in its place, keeping the sealed clauses and adding to them, and it is checked as a proposal that a person accepts (a `loose` is a change of the contract too: the person reads it the same way)" }
+  }
+  else { d }
+}
+
+fn all_advised(s: Sealing, ds: seq<report.Diagnostic>, k: nat, acc: seq<report.Diagnostic>) -> seq<report.Diagnostic>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc } else { all_advised(s, ds, k + 1, acc + [advised(s, ds[k])]) }
+}
+
+// What is said of a program, in words about its seal when it has one
+fn settled(ts: Texts, sealing: option.Option<Sealing>, ds: seq<report.Diagnostic>) -> seq<report.Diagnostic> {
+  match sealing {
+    None => ds,
+    Some(s) => all_advised(s, settled_proposals(ts, s, lemmas_said(s, ds, 0, [])), 0, []),
+  }
+}
+
+fn settled_proposals(ts: Texts, s: Sealing, ds: seq<report.Diagnostic>) -> seq<report.Diagnostic> {
+  ds + proposals_said(ts, s, ds, 0)
+}
+
+// For a program that is refused before the proofs: nothing is said of a proposal, which was not proved
+fn without_proposals(ds: seq<report.Diagnostic>, k: nat, acc: seq<report.Diagnostic>) -> seq<report.Diagnostic>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc } else { without_proposals(ds, k + 1, if ds[k].status == "sealed-proposal" { acc } else { acc + [ds[k]] }) }
+}
+
+fn awaiting(ds: seq<report.Diagnostic>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc }
+  else { awaiting(ds, k + 1, if ds[k].status == "sealed-proposal" && ds[k].fn_name != "" && !cache.listed(acc, ds[k].fn_name, 0) { acc + [ds[k].fn_name] } else { acc }) }
+}
+
+// How many sealed contracts are unchanged, the proposals that wait for a seal, and where the lock is
+fn seal_note(l: Loaded, sealing: option.Option<Sealing>, ds: seq<report.Diagnostic>) -> option.Option<string> {
+  match sealing {
+    None => option.None,
+    Some(s) => option.Some(state_said(s, seal.sealed_state(s.entries, l.program, s.lock.files, s.lock.root), awaiting(ds, 0, []))),
+  }
+}
+
+fn state_said(s: Sealing, st: seal.State, proposals: seq<string>) -> string {
+  if st.total == 0 { "no sealed contract for this program in " + s.lock.path }
+  else {
+    strings.int_to_string(st.unchanged) + " sealed contract(s) unchanged"
+      + (if len(proposals) == 0 { "" } else { ", " + strings.int_to_string(len(proposals)) + " proposal(s) awaiting a seal (" + strings.join(proposals, ", ") + ")" })
+      + " (lock: " + s.lock.path + ")"
+  }
+}
+
+// What `quod seal` writes: the entries of the lock after it and those it had, the names that name no function, and
+// the text of the lock; or why the program does not load.
+enum Sealed {
+  Wrote(seq<seal.Entry>, seq<seal.Entry>, seq<string>, string),
+  NotLoaded(seq<report.Diagnostic>),
+}
+
+// The lock with the functions named sealed (all those with an ensures that are not private, if none is named), and
+// those removed taken out.
+fn seal_program(src: Sources, lock: Lock, named: seq<string>, removed: seq<string>) -> Sealed {
+  match load(src) {
+    Fails(ds) => NotLoaded(ds),
+    Loads(l) => written_lock(seal.parse_lock(lock.text), seal.seal(seal.parse_lock(lock.text), l.program, lock.files, lock.root, named, removed)),
+  }
+}
+
+fn written_lock(existing: seq<seal.Entry>, s: seal.Sealing) -> Sealed {
+  Wrote(s.entries, existing, s.missing, seal.render(s.entries))
+}
+
+// --- before the proofs -------------------------------------------------------------------------
+
+// A program that loads and type-checks, its seal read; `prog` has the lemmas of the proposals, `whole` has not
+struct Base {
+  settings: Settings,
+  loaded: Loaded,
+  sealing: option.Option<Sealing>,
+  prog: typed.TProgram,
+  whole: typed.TProgram,
+  // the names of the functions that are written, not the copies of a generic
+  written: set<string>,
+}
+
+enum Opened {
+  Over(Checked),
+  Open(Base),
+}
+
+fn refused(ds: seq<report.Diagnostic>) -> Checked {
+  Checked(false, report.Report(ds, 0, 0, 0, 0, 0, 0, set_of([])), option.None, option.None, option.None)
+}
+
+fn impossible(why: string) -> Checked {
+  refused([]) with { failure: option.Some(why) }
+}
+
+fn opened(src: Sources, s: Settings) -> Opened {
+  match load(src) {
+    Fails(ds) => Over(refused(ds)),
+    Loads(l) =>
+      match s.lock {
+        None => typed_program(s, l, l.program, option.None),
+        Some(lock) => examined(s, l, lock, seal.parse_lock(lock.text)),
+      },
+  }
+}
+
+// The sealed contracts first: one that was changed is refused before anything is typed or proved. A proposal is
+// checked with the program: its lemmas are proved with the rest, then taken out.
+fn examined(s: Settings, l: Loaded, lock: Lock, entries: seq<seal.Entry>) -> Opened {
+  let ex = seal.examine(lock.path, entries, l.program, lock.files, lock.root);
+  let p = l.program with { fns: l.program.fns + lemmas_of(ex.proposals, 0) };
+  if len(ex.errors) > 0 { Over(refused(of_all_broken(l.texts, lock, ex.errors, 0))) }
+  else { typed_program(s, l, p, option.Some(sealing_of(lock, entries, p, ex.proposals))) }
+}
+
+fn refused_early(l: Loaded, sealing: option.Option<Sealing>, ds: seq<report.Diagnostic>) -> Opened {
+  Over(refused(without_proposals(settled(l.texts, sealing, ds), 0, [])))
+}
+
+fn written_names(fs: seq<tree.FnDecl>, k: nat, acc: set<string>) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { written_names(fs, k + 1, if len(fs[k].generics) == 0 { add(acc, fs[k].name) } else { acc }) }
+}
+
+fn without_lemmas(fs: seq<typed.TFn>, lemmas: set<string>, k: nat, acc: seq<typed.TFn>) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { without_lemmas(fs, lemmas, k + 1, if fs[k].name in lemmas { acc } else { acc + [fs[k]] }) }
+}
+
+fn lemma_names(sealing: option.Option<Sealing>) -> set<string> {
+  match sealing {
+    None => set_of([]),
+    Some(s) => s.lemmas,
+  }
+}
+
+fn typed_program(s: Settings, l: Loaded, p: tree.Program, sealing: option.Option<Sealing>) -> Opened {
+  let c = typecheck.check_program(p);
+  let ns = style.before_proofs(c.program.fns) + capabilities.check(c.program.types, c.program.fns);
+  if len(c.errs) > 0 { refused_early(l, sealing, of_types(l.texts, c.errs, 0)) }
+  else if len(ns) > 0 { refused_early(l, sealing, of_notes(l.texts, ns, 0, [])) }
+  else {
+    ready(Base(s, l, sealing, c.program, c.program with { fns: without_lemmas(c.program.fns, lemma_names(sealing), 0, []) }, written_names(p.fns, 0, set_of([]))))
+  }
+}
+
+fn position(fs: seq<typed.TFn>, name: string, k: nat) -> int
+  decreases len(fs) - k
+{
+  if k >= len(fs) { -1 } else if fs[k].name == name { k } else { position(fs, name, k + 1) }
+}
+
+// The proofs are to be made, unless the settings say otherwise. z3 is needed from here only: a program that does not
+// load or type-check is told without it.
+fn ready(b: Base) -> Opened {
+  let unknown = match b.settings.only { None => false, Some(name) => position(b.prog.fns, name, 0) < 0 };
+  if b.settings.skip_proofs { Over(ended(b, report.Report(settled(b.loaded.texts, b.sealing, []), 0, 0, 0, 0, 0, 0, b.loaded.library))) }
+  else if unknown {
+    Over(impossible("--function: the program has no function '" + option.value_or(b.settings.only, "") + "' (a function of an imported module is named with its module: lib.f)"))
+  }
+  else if b.settings.z3_missing { Over(impossible("z3 not found; put it next to quod, set QUOD_Z3, or pass --z3 PATH")) }
+  else { Open(b) }
+}
+
+fn ended(b: Base, r: report.Report) -> Checked {
+  Checked(true, r, option.Some(b.whole), option.None, seal_note(b.loaded, b.sealing, r.diags))
+}
+
+// --- the proofs --------------------------------------------------------------------------------
+
+// The proof of a program is a list of tasks, in this order: what z3 must know, that the recursive functions end, their
+// definitions, the obligations of each function, whether each contract determines its result, and, under
+// --require-contracts, whether its requires leave it something to say.
+enum Task {
+  Prelude,
+  Ending(typed.TFn),
+  Definitions,
+  Obligations(typed.TFn),
+  Completeness(typed.TFn),
+  Pinned(typed.TFn),
+}
+
+struct Job {
+  base: Base,
+  // the functions of each imported module; the entry of each in the cache; those proved earlier, with their obligations
+  by_module: seq<(string, seq<string>)>,
+  entry_of: map<string, string>,
+  recalled: seq<(string, int)>,
+  consts: seq<int>,
+  cx: smt.Ctx,
+  v: smt.V,
+  r: prove.Run,
+  tasks: seq<Task>,
+  // the tasks done, and, of those that are told, how many are done and how many there are
+  k: nat,
+  told: nat,
+  total: nat,
+  // the obligations proved, by function
+  proved_by: map<string, nat>,
+  // the functions whose contract determines the result, of those that have one
+  determined: nat,
+  with_contract: nat,
+}
+
+fn is_omitted(s: Settings, name: string) -> bool {
+  match s.only {
+    None => false,
+    Some(only) => name != only,
+  }
+}
+
+fn is_recalled(found: seq<(string, int)>, m: string, k: nat) -> bool
+  decreases len(found) - k
+{
+  k < len(found) && (found[k].0 == m || is_recalled(found, m, k + 1))
+}
+
+// The functions of the modules proved earlier
+fn cached_names(by_module: seq<(string, seq<string>)>, found: seq<(string, int)>, k: nat, acc: set<string>) -> set<string>
+  decreases len(by_module) - k
+{
+  if k >= len(by_module) { acc }
+  else { cached_names(by_module, found, k + 1, if is_recalled(found, by_module[k].0, 0) { set_from(by_module[k].1, 0, acc) } else { acc }) }
+}
+
+fn is_skipped(s: Settings, cached: set<string>, f: typed.TFn) -> bool {
+  f.name in cached || is_omitted(s, f.name)
+}
+
+// Is it asked whether the contract of f determines its result?
+fn has_contract(f: typed.TFn) -> bool {
+  len(f.post) > 0 && !f.is_lemma
+}
+
+// Is f counted among the functions with a contract? Those of the capabilities and of these modules are not.
+fn is_counted(f: typed.TFn) -> bool {
+  !cache.listed(["console", "files", "clock", "rand", "net", "process", "strings", "option"], module_of(f.name), 0)
+}
+
+fn endings(s: Settings, cached: set<string>, fs: seq<typed.TFn>, k: nat, acc: seq<Task>) -> seq<Task>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else { endings(s, cached, fs, k + 1, if smt.terminating(fs[k]) && !is_skipped(s, cached, fs[k]) { acc + [Ending(fs[k])] } else { acc }) }
+}
+
+fn obligations(s: Settings, cached: set<string>, fs: seq<typed.TFn>, k: nat, acc: seq<Task>) -> seq<Task>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else { obligations(s, cached, fs, k + 1, if is_skipped(s, cached, fs[k]) { acc } else { acc + [Obligations(fs[k])] }) }
+}
+
+fn completenesses(s: Settings, cached: set<string>, fs: seq<typed.TFn>, k: nat, acc: seq<Task>) -> seq<Task>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else { completenesses(s, cached, fs, k + 1, if has_contract(fs[k]) && !is_skipped(s, cached, fs[k]) { acc + [Completeness(fs[k])] } else { acc }) }
+}
+
+fn pinnings(s: Settings, cached: set<string>, fs: seq<typed.TFn>, k: nat, acc: seq<Task>) -> seq<Task>
+  decreases len(fs) - k
+{
+  if k >= len(fs) || !s.require_contracts { acc }
+  else { pinnings(s, cached, fs, k + 1, if fs[k].is_lemma || is_skipped(s, cached, fs[k]) { acc } else { acc + [Pinned(fs[k])] }) }
+}
+
+// The functions with a contract that are counted; only those proved earlier, if `earlier`
+fn contracts(s: Settings, cached: set<string>, earlier: bool, fs: seq<typed.TFn>, k: nat) -> nat
+  decreases len(fs) - k
+{
+  if k >= len(fs) { 0 }
+  else {
+    (if has_contract(fs[k]) && is_counted(fs[k]) && !is_omitted(s, fs[k].name) && (fs[k].name in cached || !earlier) { 1 } else { 0 })
+      + contracts(s, cached, earlier, fs, k + 1)
+  }
+}
+
+fn data_by_name(ds: seq<typed.Data>, k: nat, acc: map<string, typed.Data>) -> map<string, typed.Data>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc } else { data_by_name(ds, k + 1, put(acc, ds[k].name, ds[k])) }
+}
+
+fn fns_by_name(fs: seq<typed.TFn>, k: nat, acc: map<string, typed.TFn>) -> map<string, typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { fns_by_name(fs, k + 1, put(acc, fs[k].name, fs[k])) }
+}
+
+// The names of the functions that are written, in the order of the program
+fn names_written(fs: seq<typed.TFn>, written: set<string>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { names_written(fs, written, k + 1, if fs[k].name in written { acc + [fs[k].name] } else { acc }) }
+}
+
+fn import_names(xs: seq<tree.Import>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [xs[k].name] + import_names(xs, k + 1) }
+}
+
+fn stored_sources(l: Loaded, ms: seq<string>, k: nat) -> seq<store.Source>
+  decreases len(ms) - k
+{
+  if k >= len(ms) { [] }
+  else if ms[k] in l.mods && ms[k] in l.texts.by_mod {
+    [store.Source(ms[k], l.mods[ms[k]].local, l.texts.by_mod[ms[k]].0, l.texts.by_mod[ms[k]].1, import_names(l.mods[ms[k]].program.imports, 0))] + stored_sources(l, ms, k + 1)
+  }
+  else { stored_sources(l, ms, k + 1) }
+}
+
+fn module_names(xs: seq<(string, seq<string>)>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [xs[k].0] + module_names(xs, k + 1) }
+}
+
+// The folder of the proof cache, or "" when it is not used: with --function, a module is not proved whole
+fn cache_folder(s: Settings) -> string {
+  if option.is_some(s.only) { "" } else { option.value_or(s.cache, "") }
+}
+
+// The entries of the cache, and the modules that have one: same text, same imports, same version
+fn recalled(f: files.Files, b: Base, ms: seq<string>) -> (files.Files, map<string, string>, seq<(string, int)>)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (x, y) => true
+{
+  if cache_folder(b.settings) == "" {
+    return (f, map_of([]), []);
+  }
+  let xs = stored_sources(b.loaded, sorted_keys(b.loaded.mods), 0);
+  let es = store.entries(f, xs, b.loaded.path, b.settings.windows, ms, b.settings.version, b.settings.require_contracts);
+  let found = store.recall(es.0, cache_folder(b.settings), ms, es.1, 0, []);
+  return (found.0, es.1, found.1);
+}
+
+// The proofs of a program, none made yet: the time budget starts here.
+fn begin(c: clock.Clock, f: files.Files, b: Base) -> (clock.Clock, files.Files, Job)
+  ensures files.contents(result.1) == files.contents(f)
+  loose (x, y) => true
+{
+  let fs = b.prog.fns;
+  let s = b.settings;
+  let by_module = cache.by_module(names_written(fs, b.written, 0, []), sorted_keys(b.loaded.texts.by_mod));
+  let found = recalled(f, b, module_names(by_module, 0));
+  let cached = cached_names(by_module, found.2, 0, set_of([]));
+  let data = data_by_name(b.prog.types, 0, map_of([]));
+  let start = prove.start(c, data, fns_by_name(fs, 0, map_of([])), s.timeout, s.budget * 1000);
+  let first = smt.begin(data, fs);
+  let obs = obligations(s, cached, fs, 0, []);
+  let comps = completenesses(s, cached, fs, 0, []);
+  let tasks = [Prelude] + endings(s, cached, fs, 0, []) + [Definitions] + obs + comps + pinnings(s, cached, fs, 0, []);
+  return (start.0, found.0, Job(b, by_module, found.1, found.2, concrete.program_constants(fs), first.cx, first.v, start.1, tasks, 0, 0, len(obs) + len(comps), map_of([]),
+    contracts(s, cached, true, fs, 0), contracts(s, cached, false, fs, 0)));
+}
+
+fn is_done(j: Job) -> bool {
+  j.k >= len(j.tasks)
+}
+
+// How far the proofs are: the tasks done, of how many, and what is done now
+struct Progress {
+  done: string,
+  total: nat,
+  what: string,
+}
+
+// What is told of a task before it is done (half of it is then counted), and after
+fn task_told(t: Task) -> string {
+  match t {
+    Obligations(f) => "the obligations of " + f.name,
+    Completeness(f) => "the completeness of " + f.name,
+    _ => "",
+  }
+}
+
+fn before(j: Job) -> option.Option<Progress> {
+  if j.k >= len(j.tasks) || task_told(j.tasks[j.k]) == "" { option.None }
+  else { option.Some(Progress(strings.int_to_string(j.told) + ".5", j.total, "checking " + task_told(j.tasks[j.k]))) }
+}
+
+fn after(j: Job) -> option.Option<Progress> {
+  if j.k == 0 || j.k > len(j.tasks) || task_told(j.tasks[j.k - 1]) == "" { option.None }
+  else { option.Some(Progress(strings.int_to_string(j.told), j.total, "checked " + task_told(j.tasks[j.k - 1]))) }
+}
+
+fn counted(j: Job, t: Task) -> Job {
+  j with { k: j.k + 1, told: if task_told(t) == "" { j.told } else { j.told + 1 } }
+}
+
+// The next task. `stopped` is told from outside (a call that is cancelled): what is left is then not attempted, as
+// past the time budget.
+fn step(p: process.Process, c: clock.Clock, j: Job, stopped: bool) -> (process.Process, clock.Clock, Job)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  if j.k >= len(j.tasks) {
+    return (p, c, j);
+  }
+  let t = j.tasks[j.k];
+  let next = counted(j, t);
+  let r = done(p, c, next, t, stopped);
+  return (r.0, r.1, r.2);
+}
+
+fn done(p: process.Process, c: clock.Clock, j: Job, t: Task, stopped: bool) -> (process.Process, clock.Clock, Job)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  match t {
+    Prelude => { return drained(p, c, j, j.v); }
+    Ending(f) => { return proved(p, c, j, f, true, stopped); }
+    Definitions => { return drained(p, c, j, smt.recursive_defs(j.cx, j.v, j.base.prog.fns, 0)); }
+    Obligations(f) => { return proved(p, c, j, f, false, stopped); }
+    Completeness(f) => { return completed(p, c, j, f, stopped); }
+    Pinned(f) => {
+      let o = prove.over_budget(c, j.r);
+      if o.1 || stopped {
+        return (p, o.0, j);
+      }
+      let d = prove.pinned(p, o.0, j.r, j.cx, j.v, f);
+      return (d.0, d.1, j with { r: d.2, v: d.3 });
+    }
+  }
+}
+
+// What smt.quod wrote, sent and answered
+fn drained(p: process.Process, c: clock.Clock, j: Job, v: smt.V) -> (process.Process, clock.Clock, Job)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  let d = prove.drain(p, c, j.r, v);
+  return (d.0, d.1, j with { r: d.2, v: v });
+}
+
+// The job with what was proved of f since it had `before` obligations
+fn credited(j: Job, f: typed.TFn, before: nat) -> Job {
+  j with { proved_by: put(j.proved_by, f.name, (if f.name in j.proved_by { j.proved_by[f.name] } else { 0 }) + (if j.r.proved >= before { j.r.proved - before } else { 0 })) }
+}
+
+// f run on examples, unless the time is up
+fn tried(p: process.Process, c: clock.Clock, r: prove.Run, j: Job, ps: smt.Ps, f: typed.TFn, stopped: bool) -> (process.Process, clock.Clock, prove.Run, smt.Ps)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  let o = prove.over_budget(c, r);
+  if o.1 || stopped {
+    return (p, o.0, r, ps);
+  }
+  let source = file_of(j.base.loaded.texts, f.name).1;
+  let x = prove.runs(p, o.0, r, ps, f, j.consts, source);
+  return (x.0, x.1, x.2, x.3);
+}
+
+fn part(j: Job, ran: smt.Ps, f: typed.TFn, ending: bool) -> smt.V {
+  if ending { smt.termination_from(j.cx, ran, f) } else { smt.function_from(j.cx, ran, f, j.base.settings.timeout) }
+}
+
+// f run on examples, then its obligations: that it ends, when `ending`, else all the others
+fn proved(p: process.Process, c: clock.Clock, j: Job, f: typed.TFn, ending: bool, stopped: bool) -> (process.Process, clock.Clock, Job)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  let ps = smt.head(j.cx, j.v, f);
+  let a = prove.drain(p, c, j.r, ps.v);
+  let x = tried(a.0, a.1, a.2, j, ps, f, stopped);
+  let v = part(j, x.3, f, ending);
+  let e = prove.drain(x.0, x.1, x.2, v);
+  let told = prove.report_skipped(e.2, f);
+  return (e.0, e.1, credited(j with { r: told, v: v }, f, j.r.proved));
+}
+
+// Does the contract of f determine its result?
+fn completed(p: process.Process, c: clock.Clock, j: Job, f: typed.TFn, stopped: bool) -> (process.Process, clock.Clock, Job)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  let o = prove.over_budget(c, j.r);
+  if o.1 || stopped {
+    return (p, o.0, j with { r: prove.completeness_skipped(j.r, f) });
+  }
+  let d = prove.completeness(p, o.0, j.r, j.cx, j.v, f);
+  let more: nat = if d.4 && is_counted(f) { 1 } else { 0 };
+  return (d.0, d.1, credited(j with { r: d.2, v: d.3, determined: j.determined + more }, f, j.r.proved));
+}
+
+// --- the report --------------------------------------------------------------------------------
+
+fn spoken(ds: seq<smt.Diag>, k: nat, acc: set<string>) -> set<string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc } else { spoken(ds, k + 1, add(acc, ds[k].fn_name)) }
+}
+
+fn any_in(xs: seq<string>, s: set<string>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] in s || any_in(xs, s, k + 1))
+}
+
+fn proved_in(xs: seq<string>, proved_by: map<string, nat>, k: nat) -> nat
+  decreases len(xs) - k
+{
+  if k >= len(xs) { 0 } else { (if xs[k] in proved_by { proved_by[xs[k]] } else { 0 }) + proved_in(xs, proved_by, k + 1) }
+}
+
+// The modules to remember: all their functions proved now, with nothing to say about any of them
+fn to_keep(j: Job, said: set<string>, k: nat) -> seq<(string, int)>
+  decreases len(j.by_module) - k
+{
+  if k >= len(j.by_module) { [] }
+  else if is_recalled(j.recalled, j.by_module[k].0, 0) || any_in(j.by_module[k].1, said, 0) { to_keep(j, said, k + 1) }
+  else { [(j.by_module[k].0, proved_in(j.by_module[k].1, j.proved_by, 0))] + to_keep(j, said, k + 1) }
+}
+
+fn recalled_count(found: seq<(string, int)>, k: nat) -> nat
+  decreases len(found) - k
+{
+  if k >= len(found) { 0 } else { (if found[k].1 >= 0 { found[k].1 } else { 0 }) + recalled_count(found, k + 1) }
+}
+
+// One function proved is not a program proved: said in the report, as a warning
+fn partial(j: Job, only: string) -> seq<report.Diagnostic> {
+  let fs = j.base.prog.fns;
+  let i = position(fs, only, 0);
+  if i < 0 || i >= len(fs) { [] }
+  else {
+    [about(j.base.loaded.texts, only, fs[i].start, fs[i].stop, "proof", "partial", "warning",
+      "only '" + only + "' was proved (--function): the " + strings.int_to_string(len(fs) - 1) + " other function(s) were not, and their contracts were taken as true")]
+  }
+}
+
+fn named_among(xs: seq<string>, name: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (strings.trim(xs[k]) == name || named_among(xs, name, k + 1))
+}
+
+// With --function, what is said of the contracts is said of that function only, or of those that its contract uses
+fn concerns(n: style.Note, only: string) -> bool {
+  let review = "used by the contracts of ";
+  n.fn_name == only || (n.kind == "review" && strings.starts_with(n.property, review) && named_among(strings.split(n.property[len(review)..], ','), only, 0))
+}
+
+fn kept_notes(s: Settings, ns: seq<style.Note>, raised: bool, k: nat, acc: seq<style.Note>) -> seq<style.Note>
+  decreases len(ns) - k
+{
+  if k >= len(ns) { acc }
+  else {
+    let is_kept = match s.only { None => true, Some(only) => concerns(ns[k], only) };
+    kept_notes(s, ns, raised, k + 1, if !is_kept { acc } else if raised { acc + [style.raised(ns[k])] } else { acc + [ns[k]] })
+  }
+}
+
+// What is said of the contracts; under --require-contracts, one that is missing is an error
+fn contract_notes(j: Job) -> seq<style.Note> {
+  let s = j.base.settings;
+  let fs = j.base.prog.fns;
+  kept_notes(s, style.diagnostics(j.r.data, fs), s.require_contracts, 0, []) + (if s.require_contracts { style.required(fs) } else { [] })
+    + kept_notes(s, style.review(j.r.data, fs), false, 0, [])
+}
+
+// The lemmas of the proposals are the compiler's: not counted
+fn lemma_count(b: Base, fs: seq<typed.TFn>, k: nat) -> nat
+  decreases len(fs) - k
+{
+  if k >= len(fs) { 0 }
+  else { (if fs[k].is_lemma && !is_omitted(b.settings, fs[k].name) && !(fs[k].name in lemma_names(b.sealing)) { 1 } else { 0 }) + lemma_count(b, fs, k + 1) }
+}
+
+fn all_said(j: Job) -> seq<report.Diagnostic> {
+  let ts = j.base.loaded.texts;
+  let one: seq<report.Diagnostic> = match j.base.settings.only { None => [], Some(only) => partial(j, only) };
+  settled(ts, j.base.sealing, of_notes(ts, contract_notes(j), 0, of_proofs(ts, j.r.diags, 0, []) + one))
+}
+
+fn checked(j: Job) -> Checked {
+  let earlier = recalled_count(j.recalled, 0);
+  ended(j.base, report.Report(all_said(j), j.r.proved + earlier, j.determined, j.with_contract, lemma_count(j.base, j.base.prog.fns, 0), j.r.not_attempted, earlier, j.base.loaded.library))
+}
+
+// The report of a job whose tasks are done. The modules proved now are remembered: the cache is only a speed-up, and a
+// file that cannot be written is left out.
+fn finish(f: files.Files, j: Job) -> (files.Files, Checked)
+  ensures cache_folder(j.base.settings) == "" ==> files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+{
+  let dir = cache_folder(j.base.settings);
+  if len(dir) == 0 || dir[len(dir) - 1] == '/' || j.r.not_attempted > 0 {
+    return (f, checked(j));
+  }
+  let g = store.keep(f, dir, to_keep(j, spoken(j.r.diags, 0, set_of([])), 0), j.entry_of, 0);
+  return (g, checked(j));
+}

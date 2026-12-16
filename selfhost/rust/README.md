@@ -1,10 +1,9 @@
 # The compiler in Quod, built to Rust
 
-`src/` here holds what is not generated: `driver.rs` (the verification, as `selfquod.py check`
-does it, with z3 behind one function of text), `host.rs` (the exports of the WebAssembly module of
-the playground), `bin/quod.rs` (the native `quod check` and `quod build`, z3 as a process) and
-`bin/verify.rs` (the check alone, with timings: `QUOD_PROFILE=1`). `build.rs` puts the standard
-library into the binary. The rest of the crate is generated:
+`src/` here holds what is not generated: `driver.rs` (what the check in `selfhost/check.quod`
+is given: z3 behind one function of text, the clock, the paths; `QUOD_PROFILE=1` gives the time of
+each task), `host.rs` (the exports of the WebAssembly module of the playground) and `bin/quod/` (the
+native `quod`, z3 as a process). `build.rs` puts the standard library into the binary. The rest of the crate is generated:
 
     quod build selfhost/quod.quod --target rust --int big --skip-proofs -o selfhost/rust/src
 

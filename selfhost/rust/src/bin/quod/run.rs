@@ -385,18 +385,18 @@ pub fn command(path: &str, o: &Opts) -> i32 {
         _ => false,
     };
     let r = match super::checked(path, o, already) { Ok(r) => r, Err(code) => return code };
-    let errors = r.diags.iter().any(|d| d.severity == "error");
+    let errors = driver::has_error(&r);
     let name = o.function.clone().unwrap_or("main".to_string());
     if errors {
         eprintln!("rejected: {}; the program is not run", driver::summary(&r));
-        if r.not_attempted > 0 {
+        if driver::not_attempted(&r) > 0 {
             let budget = o.budget.clone().unwrap_or("300".to_string());
             eprintln!("the proof did not finish within the budget ({}). Prove the program once with: quod check {} --budget 0\nthen `quod run {}` starts at once, as long as the file does not change. Or: quod run {} --budget 0",
                 if budget == "0" { "none".to_string() } else { format!("{} s", budget) }, path, path, path);
         }
         return 1;
     }
-    let prog = r.program.as_ref().unwrap();
+    let prog = driver::program(&r).unwrap();
     let f = match prog.fns.iter().find(|f| text(&f.name) == name) {
         Some(f) => f,
         None => { eprintln!("error: {} has no function '{}' to run (quod run FILE [--function NAME] [--files DIR])", path, name); return 2; }

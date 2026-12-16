@@ -1,0 +1,392 @@
+// What is said of an error of syntax: where it is, and the habits of Dafny found in the rest of the file, so that
+// one check tells them all.
+import report
+import strings
+
+// --- places ------------------------------------------------------------------------------------
+
+struct Place {
+  line: nat,
+  col: nat,
+}
+
+fn clipped(n: int, src: string) -> nat {
+  if n < 0 { 0 } else if n > len(src) { len(src) } else { n }
+}
+
+// The line and the column, from 1, of the offset `stop`; `first` is the start of the line that holds k.
+fn place_from(src: string, stop: nat, k: nat, line: nat, first: nat) -> Place
+  requires first <= k && k <= stop && stop <= len(src)
+  decreases stop - k
+{
+  if k >= stop { Place(line, stop - first + 1) }
+  else if src[k] == '\n' { place_from(src, stop, k + 1, line + 1, k + 1) }
+  else { place_from(src, stop, k + 1, line, first) }
+}
+
+fn place_of(src: string, at: int) -> Place {
+  place_from(src, clipped(at, src), 0, 1, 0)
+}
+
+// --- the characters of a line ------------------------------------------------------------------
+
+// A letter outside ASCII is one of the alphabets: symbols, arrows and emoji are left out.
+fn is_word(c: char) -> bool {
+  strings.is_letter(c) || strings.is_digit(c) || c == '_' || (code(c) >= 192 && code(c) < 8192) || (code(c) >= 12352 && code(c) < 65536)
+}
+
+// At most len(t), and at least k
+fn spaces(t: string, k: nat) -> nat
+  property k <= result && (k <= len(t) ==> result <= len(t))
+  decreases len(t) - k
+{
+  if k < len(t) && strings.is_space(t[k]) { spaces(t, k + 1) } else { k }
+}
+
+fn words(t: string, k: nat) -> nat
+  property k <= result && (k <= len(t) ==> result <= len(t))
+  decreases len(t) - k
+{
+  if k < len(t) && is_word(t[k]) { words(t, k + 1) } else { k }
+}
+
+fn spaces_before(t: string, k: nat) -> nat
+  requires k <= len(t)
+  property result <= k
+  decreases k
+{
+  if k > 0 && strings.is_space(t[k - 1]) { spaces_before(t, k - 1) } else { k }
+}
+
+fn words_before(t: string, k: nat) -> nat
+  requires k <= len(t)
+  property result <= k
+  decreases k
+{
+  if k > 0 && is_word(t[k - 1]) { words_before(t, k - 1) } else { k }
+}
+
+// Is there a word on one side only of k?
+fn boundary(t: string, k: nat) -> bool {
+  (k > 0 && k <= len(t) && is_word(t[k - 1])) != (k < len(t) && is_word(t[k]))
+}
+
+fn char_at(t: string, k: nat, c: char) -> bool {
+  k < len(t) && t[k] == c
+}
+
+// w starts a word at k
+fn opens(t: string, k: nat, w: string) -> bool {
+  boundary(t, k) && strings.occurs_at(t, w, k)
+}
+
+// The word w at k, whole: its end, or -1. All the patterns below answer this way.
+fn keyword(t: string, k: nat, w: string) -> int {
+  if opens(t, k, w) && boundary(t, k + len(w)) { k + len(w) } else { -1 }
+}
+
+// Spaces, then a word: the end of the word
+fn spaced_word(t: string, k: nat) -> int {
+  if spaces(t, k) == k || words(t, spaces(t, k)) == spaces(t, k) { -1 } else { words(t, spaces(t, k)) }
+}
+
+// --- the patterns ------------------------------------------------------------------------------
+
+fn next_bar(t: string, k: nat) -> nat
+  decreases len(t) - k
+{
+  if k >= len(t) || t[k] == '|' { k } else { next_bar(t, k + 1) }
+}
+
+// |s| for a length
+fn bars(t: string, i: nat) -> int {
+  if !char_at(t, i, '|') || (i > 0 && char_at(t, i - 1, '|')) { -1 }
+  else if i + 1 >= len(t) || t[i + 1] == '|' || strings.is_space(t[i + 1]) { -1 }
+  else { bars_end(t, next_bar(t, i + 1)) }
+}
+
+fn bars_end(t: string, j: nat) -> int {
+  if j >= len(t) || j == 0 || strings.is_space(t[j - 1]) || char_at(t, j + 1, '|') { -1 } else { j + 1 }
+}
+
+// `:=`, unless it follows `var x` or `for x`
+fn assign(t: string, i: nat) -> int {
+  if !strings.occurs_at(t, ":=", i) || (i <= len(t) && declared(t, spaces_before(t, i))) { -1 } else { i + 2 }
+}
+
+fn declared(t: string, stop: nat) -> bool {
+  stop <= len(t) && words_before(t, stop) < stop && spaces_before(t, words_before(t, stop)) < words_before(t, stop)
+    && declares(t, spaces_before(t, words_before(t, stop)))
+}
+
+fn declares(t: string, k: nat) -> bool {
+  k >= 3 && (opens(t, k - 3, "var") || opens(t, k - 3, "for"))
+}
+
+// From `ensures` at the start of the line to the last `return`
+fn ensures_return(t: string) -> int {
+  if keyword(t, spaces(t, 0), "ensures") < 0 { -1 } else { last_return(t, keyword(t, spaces(t, 0), "ensures"), len(t)) }
+}
+
+fn last_return(t: string, from: int, k: nat) -> int
+  decreases k
+{
+  if k < from || k == 0 { -1 }
+  else if keyword(t, k, "return") >= 0 { keyword(t, k, "return") }
+  else { last_return(t, from, k - 1) }
+}
+
+// `forall i ::`, `exists i: int ::`
+fn quantifier(t: string, i: nat) -> int {
+  if !(opens(t, i, "forall") || opens(t, i, "exists")) { -1 } else { quantified(t, spaced_word(t, i + 6)) }
+}
+
+fn quantified(t: string, v: int) -> int {
+  if v < 0 { -1 }
+  else if typed_end(t, v) >= 0 && colons(t, typed_end(t, v)) >= 0 { colons(t, typed_end(t, v)) }
+  else { colons(t, v) }
+}
+
+// After the name of a variable, `: T`: its end
+fn typed_end(t: string, v: nat) -> int {
+  if !char_at(t, spaces(t, v), ':') || words(t, spaces(t, spaces(t, v) + 1)) == spaces(t, spaces(t, v) + 1) { -1 }
+  else { words(t, spaces(t, spaces(t, v) + 1)) }
+}
+
+fn colons(t: string, k: nat) -> int {
+  if strings.occurs_at(t, "::", spaces(t, k)) { spaces(t, k) + 2 } else { -1 }
+}
+
+fn var_decl(t: string, i: nat) -> int {
+  if opens(t, i, "var") { spaced_word(t, i + 3) } else { -1 }
+}
+
+// `for i := lo`, `for x in xs`
+fn for_loop(t: string, i: nat) -> int {
+  if !opens(t, i, "for") || spaced_word(t, i + 3) < 0 { -1 } else { for_range(t, spaces(t, spaced_word(t, i + 3))) }
+}
+
+fn for_range(t: string, k: nat) -> int {
+  if strings.occurs_at(t, ":=", k) { k + 2 } else { keyword(t, k, "in") }
+}
+
+// A function declared as in Dafny, at the start of the line
+fn other_fn(t: string) -> int {
+  if strings.occurs_at(t, "method", spaces(t, 0)) { spaced_word(t, spaces(t, 0) + 6) }
+  else if strings.occurs_at(t, "function", spaces(t, 0)) { spaced_word(t, spaces(t, 0) + 8) }
+  else if strings.occurs_at(t, "predicate", spaces(t, 0)) { spaced_word(t, spaces(t, 0) + 9) }
+  else { -1 }
+}
+
+// `let result`, `let mut result`
+fn let_result(t: string, i: nat) -> int {
+  if !opens(t, i, "let") || spaces(t, i + 3) == i + 3 { -1 } else { let_named(t, spaces(t, i + 3)) }
+}
+
+fn let_named(t: string, k: nat) -> int {
+  if strings.occurs_at(t, "mut", k) && spaces(t, k + 3) > k + 3 { keyword(t, spaces(t, k + 3), "result") } else { keyword(t, k, "result") }
+}
+
+// `returns (`
+fn returns(t: string, i: nat) -> int {
+  if opens(t, i, "returns") && char_at(t, spaces(t, i + 7), '(') { spaces(t, i + 7) + 1 } else { -1 }
+}
+
+// The pattern number p at i: its end, or -1
+fn habit(p: nat, t: string, i: nat) -> int {
+  if p == 0 { bars(t, i) }
+  else if p == 1 { assign(t, i) }
+  else if p == 2 { if i == 0 { ensures_return(t) } else { -1 } }
+  else if p == 3 { quantifier(t, i) }
+  else if p == 4 { var_decl(t, i) }
+  else if p == 5 { for_loop(t, i) }
+  else if p == 6 { if i == 0 { other_fn(t) } else { -1 } }
+  else if p == 7 { let_result(t, i) }
+  else { returns(t, i) }
+}
+
+fn advice() -> seq<string> {
+  ["the length of a sequence is written len(s), not |s|",
+   "Quod uses '=' for assignment and 'let' for declarations, not ':='",
+   "in an ensures, the returned value is 'result'",
+   "quantifiers are written 'forall i in lo..hi: P', not 'forall i :: P'",
+   "Quod declares locals with 'let', and 'let mut' for one that changes: 'let mut m = xs[0];', not 'var m := xs[0];'",
+   "Quod has no 'for' loop: write 'let mut i = lo; while i < hi invariant lo <= i && i <= hi decreases hi - i { ...; i = i + 1; }'",
+   "every function is declared with 'fn'",
+   "'result' names the returned value, in ensures only: give the local another name, e.g. 'res'",
+   "the result type follows '->': 'fn f(x: int) -> int', and the ensures call it 'result'"]
+}
+
+// --- a line ------------------------------------------------------------------------------------
+
+// A habit found in a line, from the column `col`, `size` wide
+struct Found {
+  col: nat,
+  size: nat,
+  message: string,
+}
+
+// The width of t[from..stop] as .NET and the editors count it (UTF-16 units)
+fn width(t: string, from: nat, stop: nat) -> nat
+  decreases stop - from
+{
+  if from >= stop || from >= len(t) { 0 } else { (if code(t[from]) > 65535 { 2 } else { 1 }) + width(t, from + 1, stop) }
+}
+
+fn found(t: string, from: nat, stop: nat, message: string) -> Found {
+  Found(width(t, 0, from) + 1, width(t, from, stop), message)
+}
+
+// Adds x after those that do not start after it
+fn placed(xs: seq<Found>, x: Found) -> seq<Found>
+  decreases len(xs)
+{
+  if len(xs) > 0 && xs[len(xs) - 1].col > x.col { placed(xs[..len(xs) - 1], x) + [xs[len(xs) - 1]] } else { xs + [x] }
+}
+
+// The places of the pattern p from i on, left to right, none over another
+fn matches(p: nat, message: string, t: string, i: nat, acc: seq<Found>) -> seq<Found>
+  decreases len(t) - i
+{
+  if i >= len(t) { acc }
+  else if habit(p, t, i) > i { matches(p, message, t, habit(p, t, i), placed(acc, found(t, i, habit(p, t, i), message))) }
+  else { matches(p, message, t, i + 1, acc) }
+}
+
+fn all_matches(t: string, p: nat, acc: seq<Found>) -> seq<Found>
+  decreases len(advice()) - p
+{
+  if p >= len(advice()) { acc } else { all_matches(t, p + 1, matches(p, advice()[p], t, 0, acc)) }
+}
+
+// The inside of a string or a character is text, not code: blanked, the columns kept. `quote` is the mark that
+// closes the one that is open, or ' '.
+fn blanked(t: string, k: nat, quote: char, acc: string) -> string
+  decreases len(t) - k
+{
+  if k >= len(t) { acc }
+  else if quote == ' ' { blanked(t, k + 1, if t[k] == '"' || t[k] == '\'' { t[k] } else { ' ' }, acc + [t[k]]) }
+  else if t[k] == '\\' && k + 1 < len(t) { blanked(t, k + 2, quote, acc + "  ") }
+  else if t[k] == quote { blanked(t, k + 1, ' ', acc + [t[k]]) }
+  else { blanked(t, k + 1, quote, acc + " ") }
+}
+
+// The code of a line: without its texts and its comment
+fn code_of(line: string) -> string {
+  let t = blanked(line, 0, ' ', "");
+  if strings.find(t, "//") < 0 { t } else { t[..strings.find(t, "//")] }
+}
+
+// What the lines before tell of this one: how many braces are open, and whether a loop waits for its '{'
+struct Around {
+  depth: nat,
+  loop_open: bool,
+}
+
+fn after_braces(t: string, k: nat, a: Around) -> Around
+  decreases len(t) - k
+{
+  if k >= len(t) { a }
+  else if t[k] == '{' { after_braces(t, k + 1, Around(a.depth + 1, false)) }
+  else if t[k] == '}' { after_braces(t, k + 1, a with { depth: if a.depth == 0 { 0 } else { a.depth - 1 } }) }
+  else { after_braces(t, k + 1, a) }
+}
+
+fn has_loop(t: string, k: nat) -> bool
+  decreases len(t) - k
+{
+  k < len(t) && (keyword(t, k, "while") >= 0 || keyword(t, k, "for") >= 0 || has_loop(t, k + 1))
+}
+
+fn after_line(t: string, a: Around) -> Around {
+  after_braces(t, 0, a with { loop_open: a.loop_open || has_loop(t, 0) })
+}
+
+// The clause that starts at s, or ""
+fn clause(t: string, s: nat, names: seq<string>, k: nat) -> string
+  decreases len(names) - k
+{
+  if k >= len(names) { "" } else if keyword(t, s, names[k]) >= 0 { names[k] } else { clause(t, s, names, k + 1) }
+}
+
+// A clause of a contract or of a loop that is not where it goes, or that ends with ';'
+fn clause_habits(t: string, s: nat, word: string, a: Around, acc: seq<Found>) -> seq<Found> {
+  if word == "" { acc } else { closed(t, spaces_before(t, len(t)), misplaced(t, s, word, a, acc)) }
+}
+
+fn misplaced(t: string, s: nat, word: string, a: Around, acc: seq<Found>) -> seq<Found> {
+  if a.depth == 0 { acc }
+  else if word != "invariant" && word != "decreases" {
+    placed(acc, found(t, s, s + len(word), "contract clauses go between the signature and the body, each without ';': 'fn f(x: int) -> int requires P ensures Q { ... }'"))
+  }
+  else if a.loop_open { acc }
+  else { placed(acc, found(t, s, s + len(word), "loop invariants go between 'while c' and the '{' of the loop, without ';'")) }
+}
+
+fn closed(t: string, stop: nat, acc: seq<Found>) -> seq<Found> {
+  if stop > 0 && char_at(t, stop - 1, ';') {
+    placed(acc, found(t, stop - 1, stop, "no ';' after a contract clause: write the next clause, or the body '{', directly"))
+  }
+  else { acc }
+}
+
+fn line_habits(t: string, a: Around) -> seq<Found> {
+  clause_habits(t, spaces(t, 0), clause(t, spaces(t, 0), ["requires", "ensures", "decreases", "invariant", "loose"], 0), a, all_matches(t, 0, []))
+}
+
+// --- a file ------------------------------------------------------------------------------------
+
+// An error found before the proofs, at a place of a file
+fn early(file: string, fn_name: string, at: Place, stop: Place, kind: string, status: string, message: string) -> report.Diagnostic {
+  report.Diagnostic(file, fn_name, at.line, at.col, kind, status, "error", "", [], false, "", message, "", stop.line, stop.col, true)
+}
+
+fn told(file: string, line: nat, xs: seq<Found>, k: nat) -> seq<report.Diagnostic>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else { [early(file, "", Place(line, xs[k].col), Place(line, xs[k].col + xs[k].size), "syntax", "error", xs[k].message)] + told(file, line, xs, k + 1) }
+}
+
+fn habits_from(file: string, lines: seq<string>, k: nat, a: Around, acc: seq<report.Diagnostic>) -> seq<report.Diagnostic>
+  decreases len(lines) - k
+{
+  if k >= len(lines) { acc }
+  else {
+    let t = code_of(lines[k]);
+    habits_from(file, lines, k + 1, after_line(t, a), acc + told(file, k + 1, line_habits(t, a), 0))
+  }
+}
+
+fn unclosed(message: string) -> bool {
+  strings.find(message, "is not closed on its line") >= 0
+}
+
+fn line_end(src: string, k: nat) -> nat
+  decreases len(src) - k
+{
+  if k >= len(src) || src[k] == '\n' { k } else { line_end(src, k + 1) }
+}
+
+// An error of loading or typing, at the offset `at`: the parser and the type checker give where it starts; it ends with the
+// word there, or with the line for a text that is not closed.
+fn error_at(file: string, src: string, at: int, kind: string, message: string, fn_name: string) -> report.Diagnostic {
+  let k = clipped(at, src);
+  let stop = if unclosed(message) { line_end(src, k) } else if words(src, k) == k { k + 1 } else { words(src, k) };
+  early(file, fn_name, place_of(src, k), place_of(src, stop), kind, "", message)
+}
+
+// Those that do not repeat the first error on its line
+fn others(first: report.Diagnostic, ds: seq<report.Diagnostic>, k: nat, acc: seq<report.Diagnostic>) -> seq<report.Diagnostic>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc }
+  else { others(first, ds, k + 1, if ds[k].line == first.line && strings.find(first.message, ds[k].message) >= 0 { acc } else { acc + [ds[k]] }) }
+}
+
+// The error that stopped the parser, then the habits found elsewhere in the file. After a text that is not closed,
+// the rest would be about clauses that are fine: it is said alone.
+fn syntax(first: report.Diagnostic, src: string) -> seq<report.Diagnostic> {
+  if unclosed(first.message) { [first] }
+  else { others(first, habits_from(first.file, strings.split(src, '\n'), 0, Around(0, false), []), 0, [first]) }
+}

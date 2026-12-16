@@ -163,10 +163,6 @@ fn proof_cache(path: &str) -> Option<String> {
     Some(dir.join("proofs").display().to_string())
 }
 
-fn shown(r: &Report) -> impl Iterator<Item = &Diagnostic> {
-    r.diags.iter().filter(|d| d.severity == "error" || !d.file.starts_with("stdlib/"))
-}
-
 // ---------- the commands ----------
 
 /// The options, as Program.parseOptions reads them: anywhere on the line, the rest positional
@@ -230,10 +226,10 @@ fn parse_options(args: &[String]) -> (Opts, Vec<String>) {
 }
 
 /// Program.report: the diagnostics shown, as JSON or as text on the error output (notes are in the summary)
-fn report_diags(o: &Opts, ds: &[Diagnostic]) {
+fn report_diags(o: &Opts, ds: &quodself::quod::quod_rt::Seq<Diagnostic>) {
     if o.json { print!("{}", driver::diags_json(ds)); }
     else {
-        for d in ds.iter().filter(|d| d.severity != "info" && (d.severity == "error" || !d.file.replace('\\', "/").starts_with("stdlib/"))) {
+        for d in &driver::shown(ds) {
             eprintln!("{}", if o.msbuild { driver::build_text_of_diag(d) } else { driver::text_of_diag(d) });
         }
     }
@@ -256,17 +252,18 @@ fn seal_command(path: &str, o: &Opts) -> i32 {
         let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native::new(exe.clone(), log)));
         let settings = driver::Settings { budget, version: VERSION.to_string(), lock: Some(lock.clone()), z3_missing: exe.is_empty(), ..Default::default() };
         let r = driver::verify_with(&sources(path), z3, timeout, o.require_contracts, &settings);
-        if let Some(why) = &r.failure { eprintln!("error: {}", why); return 2; }
-        if !r.loaded { report_diags(o, &r.diags); eprintln!("not accepted: the program is rejected; nothing was sealed"); return 1; }
-        if r.diags.iter().any(|d| d.severity == "error") {
-            report_diags(o, &r.diags);
+        if let Some(why) = driver::failure(&r) { eprintln!("error: {}", why); return 2; }
+        if !r.loaded { report_diags(o, driver::diags(&r)); eprintln!("not accepted: the program is rejected; nothing was sealed"); return 1; }
+        if driver::has_error(&r) {
+            report_diags(o, driver::diags(&r));
             eprintln!("not accepted: the program is not verified ({}); nothing was sealed", driver::summary(&r));
             return 1;
         }
         let mut proposals: Vec<String> = Vec::new();
-        for d in &r.diags {
-            if d.status == "sealed-proposal" && !d.fn_name.is_empty() && !proposals.contains(&d.fn_name)
-                && (o.seal_fns.is_empty() || o.seal_fns.contains(&d.fn_name)) { proposals.push(d.fn_name.clone()); }
+        for d in driver::diags(&r) {
+            let name = text(&d.fn_name);
+            if driver::is_status(d, "sealed-proposal") && !name.is_empty() && !proposals.contains(&name)
+                && (o.seal_fns.is_empty() || o.seal_fns.contains(&name)) { proposals.push(name); }
         }
         if proposals.is_empty() {
             println!("nothing to accept: no proposal in {} (the program is verified, and its sealed contracts are unchanged)", path);
@@ -297,7 +294,7 @@ fn parse_command(path: &str, o: &Opts) -> i32 {
             if o.json { print!("[]{}", if cfg!(windows) { "\r\n" } else { "\n" }); } else { print!("{}", text(&quodself::printer::program_text(&f0))); }
             return 0;
         }
-        quodself::parser::Outcome::Rejected { f0, f1 } => driver::syntax_diagnostics(driver::plain_error(path, &src, &f1, "parse", text(&f0), String::new()), &src),
+        quodself::parser::Outcome::Rejected { f0, f1 } => quodself::check::refused_file(&chars(path), &src, &f0, &f1),
     };
     if o.json { print!("{}", driver::diags_json(&ds)); }
     else { for d in &ds { eprintln!("{}", if o.msbuild { driver::build_text_of_diag(d) } else { driver::text_of_diag(d) }); } }
@@ -344,8 +341,8 @@ fn run(a: Vec<String>) -> i32 {
 
 /// Really proved, with nothing left out: worth remembering (quod run then starts at once)
 fn remember_verdict(path: &str, r: &Report, o: &Opts, skip_proofs: bool) {
-    if !skip_proofs && o.function.is_none() && r.loaded && r.not_attempted == 0 && !r.diags.iter().any(|d| d.severity == "error") {
-        if let Some(key) = run::verdict_key(path, r.program.as_ref().unwrap(), o.require_contracts) { run::remember(path, &key); }
+    if !skip_proofs && o.function.is_none() && r.loaded && driver::not_attempted(r) == 0 && !driver::has_error(r) {
+        if let Some(key) = run::verdict_key(path, driver::program(r).unwrap(), o.require_contracts) { run::remember(path, &key); }
     }
 }
 
@@ -366,8 +363,8 @@ fn checked(path: &str, o: &Opts, already: bool) -> Result<Report, i32> {
     let settings = driver::Settings { budget, only: None, cache: if o.reverify { None } else { proof_cache(path) },
         version: VERSION.to_string(), skip_proofs: already, lock: o.lock.clone(), z3_missing: !already && exe.is_empty(), ..Default::default() };
     let r = driver::verify_with(&sources(path), z3, timeout, o.require_contracts, &settings);
-    if let Some(why) = &r.failure { eprintln!("error: {}", why); return Err(2); }
-    for d in shown(&r) { if d.severity != "info" { eprintln!("{}", driver::text_of_diag(d)); } }
+    if let Some(why) = driver::failure(&r) { eprintln!("error: {}", why); return Err(2); }
+    for d in &driver::shown(driver::diags(&r)) { eprintln!("{}", driver::text_of_diag(d)); }
     if !r.loaded { return Err(1); }
     if !already { remember_verdict(path, &r, &Opts { function: None, ..o.clone() }, false); }
     Ok(r)
@@ -377,7 +374,7 @@ fn checked(path: &str, o: &Opts, already: bool) -> Result<Report, i32> {
 fn load_program(path: &str) -> Option<quodself::typed::TProgram> {
     let z3: Rc<RefCell<dyn Z3>> = Rc::new(RefCell::new(Native::new(String::new(), None)));
     let settings = driver::Settings { skip_proofs: true, version: VERSION.to_string(), ..Default::default() };
-    driver::verify_with(&sources(path), z3, 10000, false, &settings).program
+    driver::program(&driver::verify_with(&sources(path), z3, 10000, false, &settings)).cloned()
 }
 
 fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
@@ -415,14 +412,14 @@ fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
     let settings = driver::Settings { budget, only: if command == "check" { o.function.clone() } else { None },
         cache: if o.reverify { None } else { proof_cache(&path) }, version: VERSION.to_string(), skip_proofs, lock: o.lock.clone(), z3_missing: !skip_proofs && exe.is_empty(), ..Default::default() };
     let r = driver::verify_with(&sources(&path), z3, timeout, o.require_contracts, &settings);
-    if let Some(why) = &r.failure { eprintln!("error: {}", why); return 2; }
+    if let Some(why) = driver::failure(&r) { eprintln!("error: {}", why); return 2; }
     remember_verdict(&path, &r, o, skip_proofs);
-    let ok = r.loaded && !r.diags.iter().any(|d| d.severity == "error");
+    let ok = r.loaded && !driver::has_error(&r);
     if json {
         // Diagnostics.toJson: the diagnostics shown, as an array (the summary is not written)
-        print!("{}", driver::diags_json(&r.diags));
+        print!("{}", driver::diags_json(driver::diags(&r)));
     } else {
-        for d in shown(&r) { if d.severity != "info" { eprintln!("{}", if msbuild { driver::build_text_of_diag(d) } else { driver::text_of_diag(d) }); } }
+        for d in &driver::shown(driver::diags(&r)) { eprintln!("{}", if msbuild { driver::build_text_of_diag(d) } else { driver::text_of_diag(d) }); }
     }
     if !r.loaded {
         return 1;
@@ -444,13 +441,13 @@ fn verify_command(command: &str, path: &str, o: &Opts) -> i32 {
 /// Pipeline.generate's refusals of a checked program; else the functions whose contracts are checked at run
 /// time (--runtime-checks): those not proved, and those that rely on them
 fn unproved_of(r: &Report, runtime_checks: bool) -> Result<Vec<String>, String> {
-    let errs: Vec<&Diagnostic> = r.diags.iter().filter(|d| d.severity == "error").collect();
+    let errs: Vec<&Diagnostic> = driver::diags(r).iter().filter(|d| driver::is_error(d)).collect();
     let failed: quodself::quod::quod_rt::Set<quodself::quod::quod_rt::Seq<char>> =
-        errs.iter().filter(|d| d.kind == "proof" && !d.fn_name.is_empty()).map(|d| chars(&d.fn_name)).collect();
+        errs.iter().filter(|d| driver::is_kind(d, "proof") && !d.fn_name.is_empty()).map(|d| d.fn_name.clone()).collect();
     let unproved: Vec<String> = if failed.is_empty() { Vec::new() }
-        else { quodself::style::dependents(&r.program.as_ref().unwrap().fns, &failed).iter().map(|f| text(f)).collect() };
-    if errs.iter().any(|d| d.kind == "contract") { return Err("not built: --require-contracts refuses a contract, as said above".to_string()); }
-    if errs.iter().any(|d| d.kind == "completeness") {
+        else { quodself::style::dependents(&driver::program(r).unwrap().fns, &failed).iter().map(|f| text(f)).collect() };
+    if errs.iter().any(|d| driver::is_kind(d, "contract")) { return Err("not built: --require-contracts refuses a contract, as said above".to_string()); }
+    if errs.iter().any(|d| driver::is_kind(d, "completeness")) {
         return Err("not built: an underspecified contract cannot be compiled (fix it, or declare the freedom with 'loose')".to_string());
     }
     if !unproved.is_empty() && !runtime_checks {
@@ -513,7 +510,7 @@ fn generated(prog: &quodself::typed::TProgram, path: &str, target: &str, big: bo
 }
 
 fn build(r: &Report, path: &str, out: Option<String>, output_file: Option<String>, skip_proofs: bool, target: &str, big: bool, unproved: &[String], quiet: bool, cs: csharp::Options) -> i32 {
-    let prog = r.program.as_ref().unwrap();
+    let prog = driver::program(r).unwrap();
     let files = match generated(prog, path, target, big, &cs, unproved) { Ok(f) => f, Err(why) => { eprintln!("{}", why); return 1; } };
     let out_dir = out.unwrap_or_else(|| {
         let abs = std::path::absolute(path).unwrap();

@@ -1,6 +1,6 @@
 // A host to measure the compiler in Quod built to Rust: parse, load (no imports), type-check, then the
 // Python and the Rust of the program. Natively (bin probe) and in WebAssembly (exports below).
-use super::quod::quod_rt::{Seq, Map, Set};
+use super::quod::quod_rt::{Seq, Map};
 use super::{codegen, modules, parser, rust, typecheck};
 
 fn chars(s: &str) -> Seq<char> { s.chars().collect() }
@@ -116,7 +116,7 @@ pub extern "C" fn check(timeout_ms: i64) -> i32 {
     let src = super::driver::Sources { root_path: "main.quod".to_string(), root_text: fields[0].to_string(), local, library };
     let z3: super::driver::Shared = std::rc::Rc::new(std::cell::RefCell::new(Page));
     let r = super::driver::verify(&src, z3, timeout_ms, false);
-    let ok = r.loaded && !r.diags.iter().any(|d| d.severity == "error");
+    let ok = r.loaded && !super::driver::has_error(&r);
     unsafe { OUTPUT = super::driver::check_text(&r).into_bytes(); }
     if ok { 0 } else { 1 }
 }

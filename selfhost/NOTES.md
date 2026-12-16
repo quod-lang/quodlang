@@ -781,12 +781,12 @@ What is left before the native `quod` can replace the F# one, as found on 11 Dec
   F# one. `--json` on check and build writes the F# diagnostics array.
 - Sealed contracts: done. seal.quod holds what Seal.fs does with the tree and the text (the block
   of a function, the lock file read and written, what changed, the proposals and their refinement
-  lemmas, `quod seal`'s choice); driver.rs reads the lock, puts the lemmas in the program, settles
-  their diagnostics and says the seal note; `quod seal` (--fn, --remove, --lock, --accept) is in
+  lemmas, `quod seal`'s choice); check.quod puts the lemmas in the program, settles their
+  diagnostics and says the seal note; `quod seal` (--fn, --remove, --lock, --accept) is in
   main.rs. A scenario of 22 commands (seal, weaken, strengthen, ask more, accept, signature,
   removal, a changed definition, --lock, --json) and 8 MCP calls give the F# output.
 - Also done: the habit hints after a syntax error (Parser.habits, hand-written matchers for its
-  regular expressions, in driver.rs), and z3 looked for only when the proofs start. A module
+  regular expressions, in habits.quod), and z3 looked for only when the proofs start. A module
   imported from a folder is named `dir\m.quod` on Windows, as Path.GetDirectoryName gives it, and
   `rejected: the program does not load or type-check` (a line of selfquod.py) is no longer written.
 - `quod build` of a program that uses a capability: done. The runtimes are texts of
