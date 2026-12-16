@@ -29,7 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(echo "$TAG" | tr -d '[:space:]')"
-          version="${version#v}"
+          version="${version#[vV]}"
           echo "TAG=v$version" >> "$GITHUB_ENV"
           mkdir dl out
           gh release view "v$version" > /dev/null || { echo "::error::no release v$version"; exit 1; }
