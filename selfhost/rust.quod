@@ -1716,7 +1716,7 @@ fn generate(file: string, prog: typed.TProgram, checks: set<string>, big: bool, 
 
 // The module m ("" for the root file) of a verified program, every proof passed: what `build` writes.
 fn module_rust(whole: typed.TProgram, file: string, m: string, source: string, big: bool, version: string) -> option.Result<string, string> {
-  generate_in(source, codegen.without_contract_only_helpers(codegen.module_view(whole, m)), whole, set_of([]), m, stem(file), big, version)
+  generate_in(source, codegen.without_contract_only_helpers(codegen.module_view(whole, m), false), whole, set_of([]), m, stem(file), big, version)
 }
 
 // --- two modules that would be one file --------------------------------------------------------

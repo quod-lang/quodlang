@@ -340,7 +340,9 @@ let generate (target: Target) (file: string) (typed: Typed.TProgram) (r: Vcgen.V
         let one (m: string option) (source: string) =
             let view = Codegen.moduleView m typed
             // a private helper that only contracts call is not in the code (unless contracts are checked as it runs)
-            let view = if unproved.IsEmpty then Codegen.withoutContractOnlyHelpers view else view
+            // the C# holds the checks of every requires, under QUOD_CHECK_REQUIRES when they are not asked for
+            let withRequires = match target with Python allRequires -> allRequires | CSharp _ -> true | Rust _ -> false
+            let view = if unproved.IsEmpty then Codegen.withoutContractOnlyHelpers withRequires view else view
             match target, m with
             // the console is not generated from its Quod text: in the code it writes to a stream
             | Python _, Some "console" -> Ok Capabilities.pythonRuntime

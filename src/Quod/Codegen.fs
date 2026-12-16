@@ -262,8 +262,9 @@ let moduleView (name: string option) (prog: TProgram) : TProgram =
 /// A `private fn` that only contracts and proofs call has no use in the generated code, and it may hold what the
 /// target cannot yet (a `map<string, string>` in C#): it is left out. What code calls, from the public functions, is kept,
 /// whatever the function the call is in. Only for a program whose proofs all passed: with --runtime-checks, the
-/// contracts that were not proved are checked as the code runs, and the functions they call are needed.
-let withoutContractOnlyHelpers (view: TProgram) : TProgram =
+/// contracts that were not proved are checked as the code runs, and the functions they call are needed. With
+/// `withRequires`, the code checks every `requires` at the public boundary, and what they call is kept.
+let withoutContractOnlyHelpers (withRequires: bool) (view: TProgram) : TProgram =
     let byName = view.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList
     let codeCalls (f: TFn) : string list =
         let found = ResizeArray<string>()
@@ -285,6 +286,7 @@ let withoutContractOnlyHelpers (view: TProgram) : TProgram =
          | TExprBody e -> if f.RunBy.IsNone then expr e
          | TStmtBody items -> stmts items)
         Option.iter found.Add f.RunBy
+        if withRequires && not f.IsPrivate && not f.IsLemma then List.iter expr f.Requires
         List.ofSeq found
     let needed = HashSet<string>()
     let rec visit (name: string) =

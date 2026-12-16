@@ -249,6 +249,56 @@ let ``the generated modules run, in python`` () =
     finally
         Directory.Delete(dir, true)
 
+[<Fact>]
+let ``a private function that only a checked requires calls is generated, with those it calls`` () =
+    let files =
+        [ "lib", "private fn digit(n: int) -> bool { 0 <= n && n < 10 }\n\nprivate fn fits(n: int) -> bool { digit(n) && n != 7 }\n\n"
+                 + "fn twice(n: int) -> int requires fits(n) ensures result == 2 * n { 2 * n }\n"
+          "main", "import lib\n\nprivate fn low(n: int) -> bool { 0 <= n }\n\nprivate fn small(n: int) -> bool { low(n) && n < 10 }\n\n"
+                  + "private fn stated(n: int) -> bool { n > 0 }\n\n"
+                  + "fn next(n: int) -> int requires small(n) ensures result == n + 1 ensures stated(result) { n + 1 }\n\n"
+                  + "fn both(n: int) -> int requires n == 3 ensures result == 6 { lib.twice(n) }\n" ]
+    withFiles files (fun dir outcome ->
+        match outcome with
+        | Checked(typed, r) ->
+            let generated (target: Target) =
+                match generate target (Path.Combine(dir, "main.quod")) typed r false with
+                | Ok g -> g
+                | Result.Error why -> failwith why
+            let python = generated (Python true)
+            // what only an ensures calls stays out, and so does everything when the requires are not checked
+            Assert.DoesNotContain("_quod_f_stated", python.Code)
+            Assert.DoesNotContain("_quod_f_small", (generated (Python false)).Code)
+            File.WriteAllText(Path.Combine(dir, "main.py"), python.Code)
+            for m, text in python.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
+            let driver =
+                "import sys\nsys.path.insert(0, " + "r'" + dir + "')\nimport lib, main\n"
+                + "for f, n in ((main.next, 1), (main.next, 10), (main.next, -1), (lib.twice, 3), (lib.twice, 7), (main.both, 3)):\n"
+                + "    try:\n        print(f(n))\n    except ValueError as e:\n        print(e)\n"
+            Assert.Equal(
+                "2\nnext: requires small(n)\nnext: requires small(n)\n6\ntwice: requires fits(n)\n6\n",
+                Quod.Tests.CodegenTests.runPython "" driver)
+            // in C#, with --check-requires all (N1), or with the symbol that turns the same checks on (N0)
+            let sources =
+                [ for all in [ true; false ] do
+                      let ns = if all then "N1" else "N0"
+                      let g = generated (CSharp { Namespace = ns; CheckAllRequires = all; LangVersion = 703; BigIntegers = false })
+                      Assert.DoesNotContain("_quod_f_stated", g.Code)
+                      yield ns + ".Main.g.cs", g.Code
+                      for m, text in g.Imported do yield ns + "." + m + ".g.cs", text ]
+            let calls =
+                [ for ns in [ "N1"; "N0" ] do
+                      for call in [ "Main.Next(1)"; "Main.Next(10)"; "Lib.Twice(3)"; "Lib.Twice(7)"; "Main.Both(3)" ] do
+                          yield "        Case(\"" + ns + "." + call + "\", () => " + ns + "." + call + ");" ]
+            let got = Quod.Tests.CSharpTests.buildAndRunWith "QUOD_CHECK_REQUIRES" "net10.0" sources calls
+            for ns in [ "N1"; "N0" ] do
+                Assert.Equal("2", got.[ns + ".Main.Next(1)"])
+                Assert.Equal("!ArgumentException", got.[ns + ".Main.Next(10)"])
+                Assert.Equal("6", got.[ns + ".Lib.Twice(3)"])
+                Assert.Equal("!ArgumentException", got.[ns + ".Lib.Twice(7)"])
+                Assert.Equal("6", got.[ns + ".Main.Both(3)"])
+        | other -> failwithf "%A" other)
+
 // --- char, string and the standard library ---------------------------------------------------------
 
 let private strProgram =

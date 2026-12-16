@@ -964,6 +964,12 @@ fn code_calls(f: typed.TFn) -> set<string> {
     match f.run_by { Some(g) => set_of([g]), None => set_of([]) })
 }
 
+// What the generated function calls: its code, and, when the requires are checked at the public boundary, those of a
+// public function.
+fn run_calls(f: typed.TFn, with_requires: bool) -> set<string> {
+  if with_requires && !f.is_private && !f.is_lemma { union(code_calls(f), calls_all(f.pre, 0)) } else { code_calls(f) }
+}
+
 // Everything a function names: its contract, its measure and its body.
 fn all_calls(f: typed.TFn) -> set<string> {
   union(calls_all(f.pre, 0), union(calls_all(f.post, 0), union(calls_all(f.props, 0),
@@ -987,20 +993,20 @@ fn root_names(fs: seq<typed.TFn>, k: nat) -> seq<string>
   if k >= len(fs) { [] } else if !fs[k].is_private || fs[k].is_lemma { [fs[k].name] + root_names(fs, k + 1) } else { root_names(fs, k + 1) }
 }
 
-fn call_total(fs: seq<typed.TFn>, k: nat) -> nat
+fn call_total(fs: seq<typed.TFn>, with_requires: bool, k: nat) -> nat
   decreases len(fs) - k
 {
-  if k >= len(fs) { 0 } else { len(sorted(code_calls(fs[k]))) + call_total(fs, k + 1) }
+  if k >= len(fs) { 0 } else { len(sorted(run_calls(fs[k], with_requires))) + call_total(fs, with_requires, k + 1) }
 }
 
 // The names the code reaches from the roots, one name at a time from a list of names to visit.
-fn reach(by: map<string, typed.TFn>, todo: seq<string>, needed: set<string>, fuel: nat) -> set<string>
+fn reach(by: map<string, typed.TFn>, with_requires: bool, todo: seq<string>, needed: set<string>, fuel: nat) -> set<string>
   decreases fuel
 {
   if fuel == 0 || len(todo) == 0 { needed }
-  else if todo[0] in needed { reach(by, todo[1..], needed, fuel - 1) }
-  else if todo[0] in by { reach(by, sorted(code_calls(by[todo[0]])) + todo[1..], add(needed, todo[0]), fuel - 1) }
-  else { reach(by, todo[1..], add(needed, todo[0]), fuel - 1) }
+  else if todo[0] in needed { reach(by, with_requires, todo[1..], needed, fuel - 1) }
+  else if todo[0] in by { reach(by, with_requires, sorted(run_calls(by[todo[0]], with_requires)) + todo[1..], add(needed, todo[0]), fuel - 1) }
+  else { reach(by, with_requires, todo[1..], add(needed, todo[0]), fuel - 1) }
 }
 
 fn keep_needed(fs: seq<typed.TFn>, needed: set<string>, k: nat) -> seq<typed.TFn>
@@ -1009,10 +1015,12 @@ fn keep_needed(fs: seq<typed.TFn>, needed: set<string>, k: nat) -> seq<typed.TFn
   if k >= len(fs) { [] } else if fs[k].name in needed { [fs[k]] + keep_needed(fs, needed, k + 1) } else { keep_needed(fs, needed, k + 1) }
 }
 
-// A private function that only contracts and proofs call has no use in the code: it is left out.
-fn without_contract_only_helpers(v: typed.TProgram) -> typed.TProgram {
+// A private function that only contracts and proofs call has no use in the code: it is left out. With
+// `with_requires`, the code checks every requires at the public boundary, and what they call is kept.
+fn without_contract_only_helpers(v: typed.TProgram, with_requires: bool) -> typed.TProgram {
   typed.TProgram(v.types,
-    keep_needed(v.fns, reach(fn_index(v.fns, 0, map_of([])), root_names(v.fns, 0), set_of([]), len(root_names(v.fns, 0)) + call_total(v.fns, 0) + 1), 0))
+    keep_needed(v.fns, reach(fn_index(v.fns, 0, map_of([])), with_requires, root_names(v.fns, 0), set_of([]),
+      len(root_names(v.fns, 0)) + call_total(v.fns, with_requires, 0) + 1), 0))
 }
 
 fn modules_named(names: seq<string>, k: nat) -> set<string>
@@ -1913,7 +1921,7 @@ fn module_code(p: typed.TProgram, m: string, source: string, version: string, mo
     generate(data_map(p.types, 0, map_of([])), version, source, module_view(p, m), names_set(fn_names(module_view(p, m).fns, 0), 0), false)
   }
   else {
-    generate(data_map(p.types, 0, map_of([])), version, source, without_contract_only_helpers(module_view(p, m)), set_of([]), mode == "allrequires")
+    generate(data_map(p.types, 0, map_of([])), version, source, without_contract_only_helpers(module_view(p, m), mode == "allrequires"), set_of([]), mode == "allrequires")
   }
 }
 

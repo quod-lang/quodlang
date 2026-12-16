@@ -77,7 +77,7 @@ let private buildAndRunFull (langVersion: string) (defines: string) (framework: 
     finally
         try Directory.Delete(dir, true) with _ -> ()
 
-let private buildAndRunWith = buildAndRunFull "7.3"
+let buildAndRunWith = buildAndRunFull "7.3"
 
 let private buildAndRun = buildAndRunWith ""
 

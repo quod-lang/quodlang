@@ -81,11 +81,17 @@ fn given(a: Asked, m: string) -> string {
   else { runtimes.rust(m, rust.rs_name(check.stem(a.path)), a.version, a.options.big) }
 }
 
+// Does the code check every requires at the public boundary? The C# holds these checks in any case, under
+// QUOD_CHECK_REQUIRES when they are not asked for; the Rust never does.
+fn holds_requires(a: Asked) -> bool {
+  a.target == "csharp" || (a.target == "python" && a.options.all_requires)
+}
+
 // The code of the module m, whose file is `source`. A private helper that only contracts call is not in it, unless
 // contracts are checked as it runs.
 fn module_code(a: Asked, p: typed.TProgram, m: string, source: string) -> option.Result<string, string> {
   let full = codegen.module_view(p, m);
-  let view = if len(a.checks) == 0 { codegen.without_contract_only_helpers(full) } else { full };
+  let view = if len(a.checks) == 0 { codegen.without_contract_only_helpers(full, holds_requires(a)) } else { full };
   let checks = own(a.checks, m, 0, set_of([]));
   if is_given(m) { option.Ok(given(a, m)) }
   else if a.target == "python" { option.Ok(codegen.generate(codegen.data_map(p.types, 0, map_of([])), a.version, source, view, checks, a.options.all_requires)) }

@@ -2961,5 +2961,5 @@ fn collision(file: string, whole: typed.TProgram) -> string {
 
 // The C# of one module of a proved program (m: "" for the file itself, read from `source`).
 fn module_csharp(whole: typed.TProgram, file: string, m: string, source: string, o: Options, version: string) -> option.Result<string, string> {
-  generate_in(source, codegen.without_contract_only_helpers(codegen.module_view(whole, m)), whole, set_of([]), o, root_names(file, whole), version)
+  generate_in(source, codegen.without_contract_only_helpers(codegen.module_view(whole, m), true), whole, set_of([]), o, root_names(file, whole), version)
 }
