@@ -16,6 +16,11 @@ et **vérifié par la machine**. Le programme arrive avec sa démonstration.
 > les rapports de bogues sont ce qui l'aide le plus.** [Le télécharger](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS) : z3 est inclus,
 > ou [l'essayer dans le navigateur](https://quod-lang.github.io/quodlang/playground/).
 
+[![Quod dans une vraie session de Claude Code : l'agent écrit la preuve, vous approuvez la promesse (vidéo, 2 min 18)](site/video.png)](https://www.youtube.com/watch?v=spH4C0h6qOw)
+
+*Une vraie session, 2 min 18, en anglais : l'agent écrit le code et sa preuve, une personne scelle le contrat, et une
+demande qui le contredit plus tard s'arrête là.*
+
 ## Thèse
 
 Le goulot d'étranglement n'est plus l'écriture du code mais la **confiance** qu'on peut lui

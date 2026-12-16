@@ -15,6 +15,11 @@ Search for it as **quodlang**: *quod* alone is a common word. Site: [quod-lang.g
 > reports are what helps it most.** [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS): z3 is included,
 > or [try it in the browser](https://quod-lang.github.io/quodlang/playground/).
 
+[![Quod in a real Claude Code session: the agent writes the proof, you approve the promise (video, 2 min 18)](site/video.png)](https://www.youtube.com/watch?v=spH4C0h6qOw)
+
+*A real session, 2 min 18: the agent writes the code and its proof, a person seals the contract, and a later request that
+contradicts it stops there.*
+
 ## Thesis
 
 The bottleneck is no longer writing code, it is **trusting** it. Everything that is expensive
