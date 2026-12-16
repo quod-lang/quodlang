@@ -1,0 +1,218 @@
+{
+ "bench/runs/quod1-reeval/work/max_subarray__quod__default__0/solution.quod": [
+  0,
+  "verified: 50 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; to review with the contracts: rsum (max_subarray)\n"
+ ],
+ "bench/runs/quod1/work/max_subarray__quod__default__0/solution.quod": [
+  0,
+  "verified: 50 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; to review with the contracts: rsum (max_subarray)\n"
+ ],
+ "bench/runs/quod2-haiku/work/rotate__quod__haiku__0/solution.quod": [
+  0,
+  "verified: 9 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by a model; to review with the contracts: rotate_spec (rotate)\n"
+ ],
+ "bench/runs/quod3-haiku/work/bounded_queue__quod__haiku__0/solution.quod": [
+  0,
+  "verified: 67 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by a model; to review with the contracts: push_q (bounded_queue), pop_val (bounded_queue), pop_q (bounded_queue), run_out (bounded_queue)\n"
+ ],
+ "bench/runs/quod3-haiku/work/merge_intervals__quod__haiku__0/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t10-proportional/work/i64__claude-haiku-5-5__0/discounts.quod": [
+  0,
+  "verified: 10 proof obligation(s) proved; 0 of 0 contract(s) determine their result; 3 lemma(s)\n"
+ ],
+ "bench/runs/t10-proportional/work/i64__claude-sonnet-5-5__0/solution.quod": [
+  0,
+  "verified: 119 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; 6 lemma(s); to review with the contracts: valid_line (price), all_valid (price), vol_pct (price), gross_of (price), net_from (price), line_net (price), sum_net (price), cat_net (price), weight (price), bad_customer (price), bad_coupon (price), err_msg (price), subtotal_of (price), cust_disc (price), coupon_disc (price), discount_cap (price), discount_from (price), discount_of (price), net_of (price), free_threshold (price), is_free (price), ship_w (price), shipping_of (price), base_of (price), vat_cat (price), reverse_charge (price), vat_of (price)\n"
+ ],
+ "bench/runs/t10-proportional/work/int__claude-haiku-5-5__1/solution.quod": [
+  0,
+  "verified: 122 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 restating the body; 7 lemma(s); to review with the contracts: catalog.line_ok (price), catalog.lines_ok (price), catalog.volume_percent (price), catalog.line_net (price), catalog.category_net (price), catalog.weight (price), discounts.customer_ok (price), discounts.coupon_ok (price), discounts.customer_percent (price), discounts.customer_discount (price), discounts.coupon_discount (price), valid_lines (price), subtotal_of (price), discount_of (price), share (price), rate_of (price), vat_of (price), category_vat (price), shipping_by_weight (price), free_shipping_from (price), shipping_model (price), discount_model_net (price), discount_model (price), reverse_charge (price), vat_model (price), invoice_model (price)\n"
+ ],
+ "bench/runs/t11-private/work/i64__claude-haiku-5-5__1/solution.quod": [
+  0,
+  "verified: 145 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 restating the body; 5 lemma(s); to review with the contracts: catalog.line_ok (price), catalog.qty_int (price), catalog.unit_int (price), catalog.grams_int (price), catalog.gross (price), catalog.volume_percent (price), catalog.line_net (price), catalog.grams_of (price), catalog.net_upto (price), catalog.cat_upto (price), catalog.weight_upto (price), catalog.lines_ok_upto (price), discounts.min_int (price), discounts.int_of (price), discounts.customer_percent (price), discounts.customer_discount (price), discounts.coupon_discount (price), discounts.bad_customer (price), discounts.bad_coupon (price), error_message (price), subtotal_of (price), cat_of (price), weight_of (price), customer_disc_of (price), raw_discount_of (price), discount_of (price), net_of (price), taken_std (price), taken_food (price), taken_book (price), taken_med (price), vat_of (price), goods_vat_of (price), ship_of_weight (price), threshold_of (price), free_shipping (price), shipping_of (price), reverse_charge (price), vat_of_order (price)\n"
+ ],
+ "bench/runs/t11-private/work/i64__claude-haiku-5-5__2/discounts.quod": [
+  0,
+  "verified: 12 proof obligation(s) proved; 8 of 8 contract(s) determine their result; contracts: 8 restating the body; to review with the contracts: customer_percent (customer_discount)\n"
+ ],
+ "bench/runs/t6-haiku/work/max_subarray__quod-mcp__haiku__1/solution.quod": [
+  0,
+  "verified: 52 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; to review with the contracts: prefix (max_subarray)\n"
+ ],
+ "bench/runs/t6-haiku/work/max_subarray__quod__haiku__2/solution.quod": [
+  0,
+  "verified: 50 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; 1 lemma(s); to review with the contracts: range_sum (max_subarray)\n"
+ ],
+ "bench/runs/t6-haiku/work/merge_intervals__quod__haiku__2/solution.quod": [
+  0,
+  "verified: 61 proof obligation(s) proved; 2 of 2 contract(s) determine their result; contracts: 2 by a model; to review with the contracts: insert_from (insert_step, merge_intervals), insert_interval (insert_step, merge_intervals), merge_prefix (merge_intervals)\n"
+ ],
+ "bench/runs/t6-haiku/work/rle_encode__quod__haiku__0/solution.quod": [
+  0,
+  "verified: 30 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by a model; 1 lemma(s); to review with the contracts: push_run (rle_encode), rle_acc (rle_encode), rle_model (rle_encode)\n"
+ ],
+ "bench/runs/t6-haiku/work/rotate__quod-mcp__haiku__0/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t6-qwen14b-hints/work/binary_search__quod-mcp__ollama-qwen2.5-coder-14b__0/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t6-qwen14b-hints/work/binary_search__quod-mcp__ollama-qwen2.5-coder-14b__1/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t6-qwen14b-hints/work/bounded_queue__quod-mcp__ollama-qwen2.5-coder-14b__0/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t6-qwen14b-hints2/work/bounded_queue__quod-mcp__ollama-qwen2.5-coder-14b__0/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t6-qwen14b-hints2/work/max_subarray__quod-mcp__ollama-qwen2.5-coder-14b__2/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t6-qwen14b-hints2/work/rle_encode__quod-mcp__ollama-qwen2.5-coder-14b__2/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t6-qwen14b/work/max_subarray__quod-mcp__ollama-qwen2.5-coder-14b__1/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t6-qwen14b/work/merge_intervals__quod-mcp__ollama-qwen2.5-coder-14b__2/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t6-qwen14b/work/rle_encode__quod-mcp__ollama-qwen2.5-coder-14b__1/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t6-qwen14b/work/rotate__quod-mcp__ollama-qwen2.5-coder-14b__2/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t6-qwen3-30b-strict/work/merge_intervals__quod-mcp__ollama-qwen3-coder-30b__0/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t6-qwen3-30b-strict/work/merge_intervals__quod-mcp__ollama-qwen3-coder-30b__2/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t6-qwen3-30b-strict/work/rotate__quod-mcp__ollama-qwen3-coder-30b__0/solution.quod": [
+  0,
+  "verified: 15 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties\n"
+ ],
+ "bench/runs/t6-qwen3-30b/work/max_subarray__quod-mcp__ollama-qwen3-coder-30b__1/solution.quod": [
+  0,
+  "verified: 8 proof obligation(s) proved; 0 of 0 contract(s) determine their result; contracts: 1 missing (no ensures)\n"
+ ],
+ "bench/runs/t6-qwen3-30b/work/rotate__quod-mcp__ollama-qwen3-coder-30b__0/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t6-qwen3-30b/work/rotate__quod-mcp__ollama-qwen3-coder-30b__2/solution.quod": [
+  1,
+  ""
+ ],
+ "bench/runs/t7-heldout/work/gcd__quod__claude-haiku-5-5__2/solution.quod": [
+  0,
+  "verified: 26 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by a model; 1 lemma(s); to review with the contracts: abs_int (gcd), euclid (gcd)\n"
+ ],
+ "bench/runs/t7-heldout/work/next_permutation__quod-mcp__claude-haiku-5-5__1/solution.quod": [
+  0,
+  "verified: 403 proof obligation(s) proved; 0 of 1 contract(s) determine their result; contracts: 1 by properties; 18 lemma(s); to review with the contracts: cnt (next_permutation)\n"
+ ],
+ "bench/runs/t7-heldout/work/two_sum_sorted__quod__claude-haiku-5-5__1/solution.quod": [
+  0,
+  "verified: 50 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; 2 lemma(s); loose: two_sum_sorted (xs = [-3, 5, 5], target = 2: (0, 1) or (0, 2))\n"
+ ],
+ "bench/runs/t8-features/work/clamp_int__1/solution.quod": [
+  0,
+  "verified: 5 proof obligation(s) proved; 3 of 3 contract(s) determine their result; contracts: 2 by properties, 1 by a model; to review with the contracts: min_int (clamp_add), max_int (clamp_add)\n"
+ ],
+ "bench/runs/t8-features/work/first_index__1/solution.quod": [
+  0,
+  "verified: 29 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties\n"
+ ],
+ "bench/runs/t8-features/work/parse_kv__0/solution.quod": [
+  0,
+  "verified: 220 proof obligation(s) proved; 3 of 3 contract(s) determine their result; contracts: 2 by properties, 1 restating the body; to review with the contracts: strings.is_space (parse_kv), strings.skip_left (parse_kv), strings.skip_right (parse_kv), strings.trim (parse_kv), eq_pos (parse_kv), eq_index (parse_kv)\n"
+ ],
+ "bench/runs/t8-features/work/parse_kv__1/solution.quod": [
+  0,
+  "verified: 237 proof obligation(s) proved; 2 of 2 contract(s) determine their result; contracts: 2 by properties; to review with the contracts: strings.is_space (parse_kv), strings.skip_left (parse_kv), strings.skip_right (parse_kv), strings.trim (parse_kv), eq_from (parse_kv)\n"
+ ],
+ "bench/runs/t8-features/work/total_i32__2/solution.quod": [
+  0,
+  "verified: 23 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by a model; to review with the contracts: prefix_sum (total)\n"
+ ],
+ "bench/runs/t8-features/work/total_int__0/solution.quod": [
+  0,
+  "verified: 21 proof obligation(s) proved; 2 of 2 contract(s) determine their result; contracts: 1 by a model, 1 restating the body; to review with the contracts: total_upto (total, total_loop), total (total_loop)\n"
+ ],
+ "bench/runs/t9-billing/reference/discounts.quod": [
+  0,
+  "verified: 4 proof obligation(s) proved; 0 of 0 contract(s) determine their result\n"
+ ],
+ "bench/runs/t9-billing/work/i64__claude-haiku-5-5__2/solution.quod": [
+  0,
+  "verified: 156 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 restating the body; 5 lemma(s); to review with the contracts: catalog.wide (price), catalog.bad_line (price), catalog.gross (price), catalog.volume_percent (price), catalog.line_net (price), catalog.line_weight (price), discounts.wide (price), discounts.bad_customer (price), discounts.bad_coupon (price), discounts.customer_percent (price), discounts.customer_discount (price), discounts.coupon_discount (price), discounts.free_threshold (price), discounts.is_free_shipping (price), discounts.reverse_charge (price), min2 (price), net_upto (price), cat_net_upto (price), weight_upto (price), all_ok_upto (price), problem (price), subtotal_of (price), customer_disc_of (price), coupon_disc_of (price), discount_of (price), net_of (price), shipping_fee (price), shipping_of (price), vat_of (price), left_after_std (price), left_after_food (price), left_after_book (price), vat_sum (price), vat_of_order (price), total_of (price)\n"
+ ],
+ "bench/runs/t9-billing/work/int__claude-sonnet-5-5__2/catalog.quod": [
+  0,
+  "verified: 45 proof obligation(s) proved; 0 of 0 contract(s) determine their result; 7 lemma(s)\n"
+ ],
+ "examples/binary_search.quod": [
+  0,
+  "verified: 34 proof obligation(s) proved; 2 of 2 contract(s) determine their result; contracts: 2 by properties; loose: binary_search (xs = [5, 5], target = 5: 0 or 1)\n"
+ ],
+ "examples/bugs/clamp_weak.quod": [
+  1,
+  ""
+ ],
+ "examples/bugs/max_index_bug.quod": [
+  1,
+  ""
+ ],
+ "examples/console/dice.quod": [
+  0,
+  "verified: 200 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; loose: rand.below (r = rand.Rand(state=0), n = 6: (rand.Rand(state=0), 0) or (rand.Rand(state=0), 1)), clock.ticks (c = clock.Clock(last=-3): (clock.Clock(last=0), 0) or (clock.Clock(last=1), 1)), clock.unix (c = clock.Clock(last=0): (clock.Clock(last=0), 0) or (clock.Clock(last=0), 1)), main; to review with the contracts: console.written (main)\n"
+ ],
+ "examples/console/echo.quod": [
+  0,
+  "verified: 15 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; to review with the contracts: console.written (main), console.pending (main)\n"
+ ],
+ "examples/console/hello.quod": [
+  0,
+  "verified: 13 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; to review with the contracts: console.written (main), console.pending (main)\n"
+ ],
+ "examples/files/backup.quod": [
+  0,
+  "verified: 44 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; loose: files.try_read, files.try_write, files.try_delete (f = files.Files(files={}), path = \"0b\ud83d\ude00\u03b1\": (files.Files(files={}), false) or (files.Files(files={}), true)); to review with the contracts: console.written (main), console.pending (main), files.contents (main)\n"
+ ],
+ "examples/net/fetch.quod": [
+  1,
+  ""
+ ],
+ "examples/prefix_sums.quod": [
+  0,
+  "verified: 60 proof obligation(s) proved; 2 of 2 contract(s) determine their result; contracts: 1 by properties, 1 by a model; 1 lemma(s); to review with the contracts: sum (prefix_sums, range_sum)\n"
+ ],
+ "examples/trees.quod": [
+  0,
+  "verified: 20 proof obligation(s) proved; 2 of 2 contract(s) determine their result; contracts: 1 by properties, 1 by a model; 1 lemma(s); to review with the contracts: sum (total)\n"
+ ],
+ "stdlib/process.quod": [
+  0,
+  "verified: 44 proof obligation(s) proved; 5 of 5 contract(s) determine their result; contracts: 5 by properties; loose: run, start, write, read_line, stop; to review with the contracts: ran (run, start, write, read_line, stop), started (run, start, write, read_line, stop), sent (run, start, write, read_line, stop)\n"
+ ]
+}

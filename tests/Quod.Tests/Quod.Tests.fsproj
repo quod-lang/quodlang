@@ -18,6 +18,8 @@
     <Compile Include="McpTests.fs" />
     <Compile Include="ModuleTests.fs" />
     <Compile Include="CapabilityTests.fs" />
+    <Compile Include="NetTests.fs" />
+    <Compile Include="HostTests.fs" />
     <Compile Include="SealTests.fs" />
     <Compile Include="RecursiveTypeTests.fs" />
     <Compile Include="MatchStatementTests.fs" />

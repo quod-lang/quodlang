@@ -1,0 +1,64 @@
+"""Does the native quod still say the same of the programs of the repository?
+
+    python tools/compare.py            the native against the recorded answers
+    python tools/compare.py --fsharp   ... and against the F# compiler, run now
+    python tools/compare.py --record   record the answers of the native, once they are judged right
+
+The programs run several at a time; QUOD_Z3 names z3. The answers are in tools/answers.json.
+"""
+import concurrent.futures, glob, json, os, random, subprocess, sys, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ANSWERS = os.path.join(ROOT, "tools", "answers.json")
+NATIVE = [os.path.join(ROOT, "selfhost", "rust", "target", "release", "quod")]
+FSHARP = ["dotnet", os.path.join(ROOT, "src", "Quod", "bin", "Release", "net10.0", "quod.dll")]
+
+
+def programs():
+    tracked = subprocess.run(["git", "ls-files", "bench/*.quod", "stdlib/*.quod"], cwd=ROOT, capture_output=True, text=True).stdout.split()
+    random.Random(4).shuffle(tracked)
+    examples = [os.path.relpath(f, ROOT).replace("\\", "/") for f in glob.glob(os.path.join(ROOT, "examples", "**", "*.quod"), recursive=True)]
+    # three programs of one or two minutes each: with the F# compiler or to record only
+    everything = "--fsharp" in sys.argv or "--record" in sys.argv
+    return sorted(f for f in examples if ".quod-cache" not in f) + [f for f in tracked[:44] if everything or "/rotate__quod-mcp" not in f]
+
+
+def answer(exe, f):
+    start = time.time()
+    try:
+        r = subprocess.run(exe + ["check", f, "--reverify", "--budget", "120"], cwd=ROOT, capture_output=True, timeout=400)
+        said = [r.returncode, r.stdout.decode("utf-8", "replace").replace("\r", "")]
+    except subprocess.TimeoutExpired:
+        said = ["too long", ""]
+    return said, time.time() - start
+
+
+def main():
+    fs, start = programs(), time.time()
+    with concurrent.futures.ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 3)) as pool:
+        native = list(pool.map(lambda f: answer(NATIVE, f), fs))
+        others = {"F#": [a for a, _ in pool.map(lambda f: answer(FSHARP, f), fs)]} if "--fsharp" in sys.argv else {}
+    if "--record" in sys.argv:
+        with open(ANSWERS, "w", encoding="utf-8", newline="\n") as out:
+            json.dump({f: a for f, (a, _) in zip(fs, native)}, out, indent=1, sort_keys=True)
+            out.write("\n")
+    else:
+        with open(ANSWERS, encoding="utf-8") as known:
+            recorded = json.load(known)
+        others["recorded"] = [recorded.get(f) for f in fs]
+    different = 0
+    for name, said in others.items():
+        for f, (a, _), b in zip(fs, native, said):
+            if a != b:
+                different += 1
+                print("DIFF", f, "native", a[0], name, b and b[0])
+                lines = [(x, y) for x, y in zip(a[1].split("\n"), (b or ["", ""])[1].split("\n")) if x != y][:2]
+                for x, y in lines:
+                    print("   native", ascii(x[:300]), "\n  ", name, ascii(y[:300]))
+    slow = sorted(((t, f) for f, (_, t) in zip(fs, native)), reverse=True)[:4]
+    print(len(fs), "programs,", different, "different,", round(time.time() - start), "s; slowest:", ", ".join(f"{f} {t:.0f} s" for t, f in slow))
+    return 1 if different else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

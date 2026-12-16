@@ -20,15 +20,21 @@ let z3Path =
         | None -> failwith "z3 not found: set QUOD_Z3 to the z3 executable to run the verification tests"
 
 /// Parse, type-check and verify; type errors fail the test.
-let verifyAll (src: string) : Diagnostic list =
+let verifyWithin (ms: int) (src: string) : Diagnostic list =
     let prog = Quod.Parser.parseProgram "test.quod" src
     let typed, errs = Quod.Typecheck.check "test.quod" prog
     Assert.True(errs.IsEmpty, "type errors: " + String.concat " | " (errs |> List.map (fun d -> d.Message)))
-    use z3 = new Quod.Smt.Session(z3Path, 10000, None)
+    use z3 = new Quod.Smt.Session(z3Path, ms, None)
     (Quod.Vcgen.verify "test.quod" typed z3 0).Diagnostics
+
+let verifyAll (src: string) : Diagnostic list = verifyWithin 10000 src
 
 /// The proof diagnostics only (these tests are about proofs; completeness has its own tests).
 let verify (src: string) : Diagnostic list = verifyAll src |> List.filter (fun d -> d.Kind = "proof")
+
+/// For a program that the solver cannot prove, whatever the time: z3 does not count its operations
+/// in nonlinear arithmetic, so that only the clock stops it, at 16 times the limit.
+let verifyBriefly (src: string) : Diagnostic list = verifyWithin 500 src |> List.filter (fun d -> d.Kind = "proof")
 
 let assertProved (src: string) =
     let ds = verify src
@@ -261,7 +267,7 @@ let ``an exists that the solver cannot prove gets the witness rule`` () =
 let ``an inconclusive proof gives the solver's reason`` () =
     // a^3 + b^3 = c^3 has no solution in positive integers: nonlinear, beyond the solver
     let ds =
-        verify "fn fermat(a: int, b: int, c: int) -> int requires a > 0 && b > 0 && c > 0 ensures result != 0 { a * a * a + b * b * b - c * c * c }"
+        verifyBriefly "fn fermat(a: int, b: int, c: int) -> int requires a > 0 && b > 0 && c > 0 ensures result != 0 { a * a * a + b * b * b - c * c * c }"
     let d = ds |> List.exactlyOne
     Assert.Equal("inconclusive", d.Status)
     Assert.True(d.Reason.IsSome)
@@ -320,7 +326,7 @@ let ``when no run breaks an obligation, the message names the branches no run to
     // a^3 + b^3 = c^3 has no solution in positive integers: the branch is never taken, and the
     // solver cannot prove that it is not
     let d =
-        verify
+        verifyBriefly
             ("fn f(a: int, b: int, c: int) -> int requires a > 0 && b > 0 && c > 0 ensures result == 1 {\n"
              + "  if a * a * a + b * b * b == c * c * c { return 0; } return 1; }")
         |> List.exactlyOne

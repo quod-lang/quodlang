@@ -7,10 +7,10 @@ open Quod.Diagnostics
 open Quod.Pipeline
 open Quod.Tests.VerifyTests
 
-let private settings = { defaultSettings with Z3 = Some z3Path }
+let settings = { defaultSettings with Z3 = Some z3Path }
 
 /// Check `main.quod`, written to a directory of its own (the standard library is embedded).
-let private withMain (src: string) (use': string -> Outcome -> unit) =
+let withMain (src: string) (use': string -> Outcome -> unit) =
     let dir = Path.Combine(Path.GetTempPath(), "quod-cap-" + Guid.NewGuid().ToString "N")
     Directory.CreateDirectory dir |> ignore
     try
@@ -20,18 +20,25 @@ let private withMain (src: string) (use': string -> Outcome -> unit) =
     finally
         Directory.Delete(dir, true)
 
-let private rejected (expected: string) (src: string) =
+let rejected (expected: string) (src: string) =
     withMain src (fun _ outcome ->
         match outcome with
         | Rejected ds -> Assert.True(ds |> List.exists (fun d -> d.Message.Contains expected), "no error with '" + expected + "' in: " + String.Join(" | ", ds |> List.map (fun d -> d.Message)))
         | Checked(_, r) -> failwithf "expected a rejection with '%s', got: %s" expected (String.Join(" | ", errorsOf r |> List.map (fun d -> d.Message)))
         | other -> failwithf "%A" other)
 
-let private verified (src: string) =
+let verified (src: string) =
     withMain src (fun _ outcome ->
         match outcome with
         | Checked(_, r) -> Assert.Empty(errorsOf r)
         | Rejected ds -> failwithf "%s" (String.Join(" | ", ds |> List.map (fun d -> d.Message)))
+        | other -> failwithf "%A" other)
+
+/// The program type-checks, and one of its proofs fails.
+let proofFails (src: string) =
+    withMain src (fun _ outcome ->
+        match outcome with
+        | Checked(_, r) -> Assert.True(errorsOf r |> List.exists (fun d -> d.Kind = "proof"), "no failed proof")
         | other -> failwithf "%A" other)
 
 let private hello =
@@ -507,11 +514,6 @@ let ``a duration is never negative, from the monotonic clock the model admits`` 
 
 [<Fact>]
 let ``nothing is known of a draw but its range, nor of the wall clock`` () =
-    let proofFails (src: string) =
-        withMain src (fun _ outcome ->
-            match outcome with
-            | Checked(_, r) -> Assert.True(errorsOf r |> List.exists (fun d -> d.Kind = "proof"), "no failed proof")
-            | other -> failwithf "%A" other)
     proofFails (roll.Replace("1 <= result.1 <= 6", "result.1 == 3"))
     proofFails (elapsed.Replace("result.1 >= 0", "result.1 > 0"))
     proofFails "import clock\n\nfn now(k: clock.Clock) -> (clock.Clock, int)\n  ensures result.1 > 1000\n  loose (a, b) => true\n{\n  clock.unix(k)\n}\n"
@@ -575,353 +577,3 @@ let ``the generated Python reads the clock that goes forward and draws within th
         | other -> failwithf "%A" other)
 
 // --- the network (0.10) ---------------------------------------------------------------------------------
-
-let private oneGet =
-    "import net\n\nfn one(n: net.Net) -> net.Net\n  ensures net.sent(result) == net.sent(n) + [(\"GET\", \"http://a.io/x\", \"\")]\n  loose (a, b) => true\n"
-    + "{\n  let r = net.get(n, \"http://a.io/x\", []);\n  r.0\n}\n"
-
-let private statusOf =
-    "import net\n\nfn status(n: net.Net) -> (net.Net, int)\n  ensures result.1 == 0 || (result.1 >= 100 && result.1 <= 599)\n  loose (a, b) => true\n"
-    + "{\n  let r = net.get(n, \"http://a.io/x\", []);\n  (r.0, r.1)\n}\n"
-
-[<Fact>]
-let ``what a program sends is proved, and nothing is known of the answer but its status`` () =
-    verified oneGet
-    verified statusOf
-    verified "import net\n\nfn two(n: net.Net) -> net.Net\n  ensures net.sent(result) == net.sent(n) + [(\"GET\", \"http://a.io/x\", \"\"), (\"POST\", \"http://a.io/y\", \"hello\")]\n  loose (a, b) => true\n{\n  let a = net.get(n, \"http://a.io/x\", []);\n  let b = net.post(a.0, \"http://a.io/y\", [], \"hello\");\n  b.0\n}\n"
-    let proofFails (src: string) =
-        withMain src (fun _ outcome ->
-            match outcome with
-            | Checked(_, r) -> Assert.True(errorsOf r |> List.exists (fun d -> d.Kind = "proof"), "no failed proof")
-            | other -> failwithf "%A" other)
-    proofFails (statusOf.Replace("result.1 == 0 || (result.1 >= 100 && result.1 <= 599)", "result.1 == 200"))
-    proofFails (oneGet.Replace("\"http://a.io/x\", \"\")]", "\"http://a.io/z\", \"\")]"))
-
-[<Fact>]
-let ``a literal written in two pieces is the literal written in one`` () =
-    verified "fn same() -> bool\n  ensures result == true\n{\n  \"GET \" + \"http://localhost:8765/hello\" == \"GET http://localhost:8765/hello\"\n}\n"
-
-[<Fact>]
-let ``a net is used once, cannot be built, and cannot be read in code`` () =
-    rejected "has already been used" "import net\n\nfn bad(n: net.Net) -> (net.Net, int, string) {\n  let a = net.get(n, \"http://a.io/\", []);\n  net.get(n, \"http://a.io/\", [])\n}\n"
-    rejected "cannot be built" "import net\n\nfn bad(n: net.Net) -> net.Net {\n  net.Net([], [])\n}\n"
-    rejected "reads the model" "import net\n\nfn bad(n: net.Net) -> int {\n  len(net.sent(n))\n}\n"
-    rejected "cannot be put in a sequence" "import net\n\nfn bad(n: net.Net) -> seq<net.Net> {\n  [n]\n}\n"
-
-// --- other programs ------------------------------------------------------------------------------
-
-let private oneRun =
-    "import process\n\nfn ask(p: process.Process, text: string) -> (process.Process, int, string, string)\n"
-    + "  ensures process.ran(result.0) == process.ran(p) + [(\"tool\", [\"-a\", \"b c\"], text)]\n  loose (a, b) => true\n"
-    + "{\n  process.run(p, \"tool\", [\"-a\", \"b c\"], text)\n}\n"
-
-[<Fact>]
-let ``a process is used once, cannot be built, and cannot be read in code`` () =
-    verified oneRun
-    rejected "has already been used" "import process\n\nfn bad(p: process.Process) -> (process.Process, int, string, string) {\n  let a = process.run(p, \"x\", [], \"\");\n  process.run(p, \"x\", [], \"\")\n}\n"
-    rejected "cannot be built" "import process\n\nfn bad(p: process.Process) -> process.Process {\n  process.Process([], [], [], [], [])\n}\n"
-    rejected "reads the model" "import process\n\nfn bad(p: process.Process) -> int {\n  len(process.ran(p))\n}\n"
-
-[<Fact>]
-let ``the generated Python runs the programs it was given only, by name`` () =
-    withMain oneRun (fun dir outcome ->
-        match outcome with
-        | Checked(typed, r) ->
-            match generate (Python false) (Path.Combine(dir, "main.quod")) typed r false with
-            | Result.Error why -> failwith why
-            | Ok g ->
-                File.WriteAllText(Path.Combine(dir, "main.py"), g.Code)
-                for m, text in g.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
-                // python itself, under the name "tool": it prints its arguments and what it read
-                let driver =
-                    [ "import sys, main, process"
-                      "p = process.Process({'tool': sys.executable}, run=lambda path, args, text: process._quod_start(path, ['-c', 'import sys; print(sys.argv[1:], sys.stdin.read())'] + args, text))"
-                      "r = main.ask(p, 'in')"
-                      "print(r[1], r[2].strip(), r[3] == '')"
-                      "r = main.ask(process.Process({}), 'in')"
-                      "print(r[1], r[3])" ]
-                File.WriteAllText(Path.Combine(dir, "driver.py"), String.Join("\n", driver))
-                let psi = Diagnostics.ProcessStartInfo("python", "driver.py")
-                psi.WorkingDirectory <- dir
-                psi.RedirectStandardOutput <- true
-                psi.UseShellExecute <- false
-                use p = Diagnostics.Process.Start psi
-                let out = p.StandardOutput.ReadToEnd().Replace("\r", "")
-                p.WaitForExit()
-                Assert.Equal("0 ['-a', 'b c'] in True\n-1 the program 'tool' is not one that this Process may run\n", out)
-        | other -> failwithf "%A" other)
-
-/// A dialogue with python itself, under the name "py": an upper-casing echo, two lines said and read back, a third read
-/// that waits 200 ms for nothing, then the end. (In one function, the seven calls take z3 about 40 s.)
-let private talk =
-    "import process\nimport option\n\n"
-    + "fn say(p: process.Process, id: int, line: string) -> (process.Process, string)\n"
-    + "  ensures process.started(result.0) == process.started(p)\n  loose (a, b) => true\n{\n"
-    + "  let w = process.write(p, id, line + \"\\n\");\n  let r = process.read_line(w, id, 5000);\n  (r.0, option.value_or(r.1, \"<none>\"))\n}\n\n"
-    + "fn talk(p: process.Process, word: string) -> (process.Process, string, string, string, int)\n"
-    + "  ensures len(process.started(result.0)) == len(process.started(p)) + 1\n  loose (a, b) => true\n{\n"
-    + "  let s = process.start(p, \"py\", [\"-X\", \"utf8\", \"-u\", \"-c\", \"import sys\\nfor l in sys.stdin: print(l.strip().upper(), flush=True)\"]);\n"
-    + "  let a = say(s.0, s.1, \"abc\");\n  let b = say(a.0, s.1, word);\n"
-    + "  let r = process.read_line(b.0, s.1, 200);\n  let e = process.stop(r.0, s.1);\n"
-    + "  (e.0, a.1, b.1, option.value_or(r.1, \"<none>\"), e.1)\n}\n"
-
-/// After 1.2.0 (step 3): a session keeps the program between the lines, in the generated Python and in `quod run`.
-[<Fact>]
-let ``a session talks to a program line by line, in the generated Python and in quod run`` () =
-    withMain talk (fun dir outcome ->
-        match outcome with
-        | Checked(typed, r) ->
-            match generate (Python false) (Path.Combine(dir, "main.quod")) typed r false with
-            | Result.Error why -> failwith why
-            | Ok g ->
-                File.WriteAllText(Path.Combine(dir, "main.py"), g.Code)
-                for m, text in g.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
-                let driver =
-                    [ "import sys, main, process"
-                      "print(main.talk(process.Process({'py': sys.executable}), 'déf')[1:])"
-                      "print(main.talk(process.Process({}), 'déf')[1:])" ]
-                File.WriteAllText(Path.Combine(dir, "driver.py"), "# -*- coding: utf-8 -*-\n" + String.Join("\n", driver), Text.UTF8Encoding(false))
-                let psi = Diagnostics.ProcessStartInfo("python", "-X utf8 driver.py")
-                psi.WorkingDirectory <- dir
-                psi.RedirectStandardOutput <- true
-                psi.StandardOutputEncoding <- Text.UTF8Encoding(false)
-                psi.UseShellExecute <- false
-                use p = Diagnostics.Process.Start psi
-                let out = p.StandardOutput.ReadToEnd().Replace("\r", "")
-                p.WaitForExit()
-                Assert.Equal("('ABC', 'DÉF', '<none>', 0)\n('<none>', '<none>', '<none>', -1)\n", out)
-            let fns = typed.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList
-            let empty = Quod.Eval.VData("process.Process", List.replicate 5 (Quod.Eval.VSeq []))
-            let word = Quod.Eval.VSeq [ for r in "déf".EnumerateRunes() -> Quod.Eval.VChar r.Value ]
-            let text v = match v with Quod.Eval.VSeq cs -> String.Join("", cs |> List.map (function Quod.Eval.VChar c -> Char.ConvertFromUtf32 c | _ -> "")) | _ -> "?"
-            let shown v = match v with Quod.Eval.VTuple [ _; a; b; c; Quod.Eval.VInt code ] -> sprintf "%s %s %s %O" (text a) (text b) (text c) code | other -> sprintf "%A" other
-            Quod.Eval.allowedPrograms <- [ ("py", "python") ]
-            try
-                Assert.Equal("ABC DÉF <none> 0", shown (Quod.Eval.Evaluator(fns, false, true).Run(fns.["talk"], [ empty; word ])))
-                Quod.Eval.allowedPrograms <- []
-                Assert.Equal("<none> <none> <none> -1", shown (Quod.Eval.Evaluator(fns, false, true).Run(fns.["talk"], [ empty; word ])))
-            finally
-                Quod.Eval.allowedPrograms <- []
-        | other -> failwithf "%A" other)
-
-[<Fact>]
-let ``hash.sha256 is SHA-256 in the generated Python and in quod run, its model the same`` () =
-    let program = "import hash\n\nfn key(s: string) -> string {\n  hash.sha256(s)\n}\n"
-    let expected (s: string) =
-        Convert.ToHexString(Security.Cryptography.SHA256.HashData(Text.UTF8Encoding(false).GetBytes s))
-    withMain program (fun dir outcome ->
-        match outcome with
-        | Checked(typed, r) ->
-            match generate (Python false) (Path.Combine(dir, "main.quod")) typed r false with
-            | Result.Error why -> failwith why
-            | Ok g ->
-                File.WriteAllText(Path.Combine(dir, "main.py"), g.Code)
-                for m, text in g.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
-                File.WriteAllText(Path.Combine(dir, "driver.py"), "import main\nprint(main.key('abc'), main.key('\\u00e9\\U0001F600'))\n")
-                let psi = Diagnostics.ProcessStartInfo("python", "-X utf8 driver.py")
-                psi.WorkingDirectory <- dir
-                psi.RedirectStandardOutput <- true
-                psi.UseShellExecute <- false
-                use p = Diagnostics.Process.Start psi
-                let out = p.StandardOutput.ReadToEnd().Replace("\r", "")
-                p.WaitForExit()
-                Assert.Equal(expected "abc" + " " + expected "é😀" + "\n", out)
-            let fns = typed.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList
-            let chars (s: string) = Quod.Eval.VSeq [ for r in s.EnumerateRunes() -> Quod.Eval.VChar r.Value ]
-            Assert.Equal(chars (expected "abc"), Quod.Eval.Evaluator(fns).Run(fns.["key"], [ chars "abc" ]))
-            // the model, run bit by bit, says the same
-            Assert.Equal(chars (expected ""), Quod.Eval.Evaluator(fns).Run(fns.["hash.hex_words"], [ Quod.Eval.Evaluator(fns).Run(fns.["hash.digest"], [ Quod.Eval.Evaluator(fns).Run(fns.["hash.padded"], [ Quod.Eval.VSeq [] ]) ]); Quod.Eval.VInt 0I ]))
-        | other -> failwithf "%A" other)
-
-[<Fact>]
-let ``the generated Python sends to the hosts it was given only, and keeps the status the proofs rely on`` () =
-    withMain oneGet (fun dir outcome ->
-        match outcome with
-        | Checked(typed, r) ->
-            let file = Path.Combine(dir, "main.quod")
-            match generate (Python false) file typed r false with
-            | Result.Error why -> failwith why
-            | Ok g ->
-                File.WriteAllText(Path.Combine(dir, "main.py"), g.Code)
-                for m, text in g.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
-                let script =
-                    String.concat "\n"
-                        [ "import net, main"
-                          "seen = []"
-                          "ok = net.Net(['a.io'], send=lambda m, u, h, b: (seen.append((m, u, h, b)) or (404, 'nope')))"
-                          "main.one(ok)"
-                          "print(seen)"
-                          "wild = net.Net(['a.io'], send=lambda m, u, h, b: (999, 'x'))"
-                          "print(net.get(wild, 'http://a.io/x', [])[1:])"
-                          "down = net.Net(['a.io'], send=lambda m, u, h, b: (0, 'no such host'))"
-                          "print(net.get(down, 'http://a.io/x', [])[1:])"
-                          "try:"
-                          "    main.one(net.Net(['b.io']))"
-                          "except ValueError:"
-                          "    print('refused')"
-                          "try:"
-                          "    net.get(ok, 'file:///etc/passwd', [])"
-                          "except ValueError:"
-                          "    print('not http')" ]
-                File.WriteAllText(Path.Combine(dir, "check.py"), script)
-                let psi = Diagnostics.ProcessStartInfo("python", "check.py")
-                psi.WorkingDirectory <- dir
-                psi.RedirectStandardOutput <- true
-                psi.RedirectStandardError <- true
-                psi.UseShellExecute <- false
-                use p = Diagnostics.Process.Start psi
-                let out = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd()
-                p.WaitForExit()
-                Assert.Equal("[('GET', 'http://a.io/x', [], None)]\n(0, 'status 999 is not an HTTP status')\n(0, 'no such host')\nrefused\nnot http", out.Trim().Replace("\r\n", "\n"))
-            match generate (CSharp Quod.CodegenCSharp.defaultOptions) file typed r false with
-            | Result.Error why -> failwith why
-            | Ok g ->
-                let runtime = g.Imported |> List.find (fun (m, _) -> m = "net") |> snd
-                Assert.Contains("public Net(IEnumerable<string> allowedHosts)", runtime)
-                Assert.Contains("AllowAutoRedirect = false", runtime)
-                Assert.Contains("NetModule._quod_pub_get(", g.Code)
-        | other -> failwithf "%A" other)
-
-// --- 0.10.1: what the blind trial of the network found ----------------------------------------------------
-
-[<Fact>]
-let ``a run says each line as it is said, so a run that stops has shown what it wrote`` () =
-    let src =
-        "import console\nimport net\n\nfn main(c: console.Console, n: net.Net) -> (console.Console, net.Net) {\n"
-        + "  let a = console.say(c, \"first\");\n  let r = net.get(n, \"http://nowhere.example/\", []);\n  (console.say(a, \"second\"), r.0)\n}\n"
-    withMain src (fun _ outcome ->
-        match outcome with
-        | Checked(typed, _) ->
-            let fns = typed.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList
-            let said = ResizeArray<string>()
-            Quod.Eval.onSay <- said.Add
-            Quod.Eval.allowedHosts <- []
-            try
-                let start = [ Quod.Eval.VData("console.Console", [ Quod.Eval.VSeq []; Quod.Eval.VSeq [] ]); Quod.Eval.VData("net.Net", [ Quod.Eval.VSeq []; Quod.Eval.VSeq [] ]) ]
-                // the host is not allowed: the run stops, after the first line
-                Assert.Throws<Quod.Eval.CannotEvaluate>(fun () -> Quod.Eval.Evaluator(fns, false, true).Run(fns.["main"], start) |> ignore) |> ignore
-                Assert.Equal<string list>([ "first" ], List.ofSeq said)
-            finally
-                Quod.Eval.onSay <- ignore
-        | other -> failwithf "%A" other)
-
-[<Fact>]
-let ``a character that is not closed gives one message, not one for every clause after it`` () =
-    // the line break inside the character literal is the mistake of the trial: '\n' written as a real new line
-    let src = "fn f(x: int) -> int\n  requires x >= 0\n  ensures result == x\n{\n  let c = '\n';\n  x\n}\n\nfn g(x: int) -> int\n  requires x >= 0\n  ensures result == x\n{\n  x\n}\n"
-    match check "p.quod" src settings with
-    | Rejected ds -> Assert.Equal(1, ds.Length)
-    | other -> failwithf "%A" other
-
-[<Fact>]
-let ``the generated clients reach localhost by its IPv4 address`` () =
-    // a connection refused on ::1 takes about 2 s on Windows, for every request
-    Assert.Contains("127.0.0.1", Quod.Capabilities.pythonNetRuntime)
-    Assert.Contains("127.0.0.1", Quod.Capabilities.csharpNetRuntime "N")
-
-// --- 0.11: the secrets of the host ----------------------------------------------------------------------------
-
-let private env (pairs: (string * string) list) (name: string) = pairs |> List.tryFind (fun (k, _) -> k = name) |> Option.map snd
-
-[<Fact>]
-let ``the host adds its headers to the requests to its host, reads its variables, and sets what the program set`` () =
-    let configured = [ ("api.example.com", "Authorization: Bearer ${API_TOKEN}"); ("api.example.com", "X-Team: ${TEAM}-blue") ]
-    let lines = Quod.Eval.hostHeaderLines (env [ "API_TOKEN", "s3cret"; "TEAM", "red" ]) "api.example.com" "https" [ "Accept: text/plain"; "authorization: from the program" ] configured
-    Assert.Equal<string list>([ "Accept: text/plain"; "Authorization: Bearer s3cret"; "X-Team: red-blue" ], lines)
-    // another host gets nothing of it
-    Assert.Equal<string list>([ "Accept: text/plain" ], Quod.Eval.hostHeaderLines (env []) "other.example.com" "https" [ "Accept: text/plain" ] configured)
-
-[<Fact>]
-let ``a secret goes over https only, or to a server of the machine, and a variable that is missing stops the request`` () =
-    let configured = [ ("api.example.com", "Authorization: Bearer ${API_TOKEN}"); ("localhost", "Authorization: Bearer ${API_TOKEN}") ]
-    let stops (f: unit -> string list) (expected: string) =
-        let e = Assert.Throws<Quod.Eval.CannotEvaluate>(fun () -> f () |> ignore)
-        Assert.Contains(expected, e.Data0)
-    stops (fun () -> Quod.Eval.hostHeaderLines (env [ "API_TOKEN", "x" ]) "api.example.com" "http" [] configured) "https only"
-    stops (fun () -> Quod.Eval.hostHeaderLines (env []) "api.example.com" "https" [] configured) "'API_TOKEN'"
-    // a server of this machine may use http
-    Assert.Equal<string list>([ "Authorization: Bearer x" ], Quod.Eval.hostHeaderLines (env [ "API_TOKEN", "x" ]) "localhost" "http" [] configured)
-
-let private runPythonCheck (dir: string) (script: string) =
-    File.WriteAllText(Path.Combine(dir, "check.py"), script)
-    let psi = Diagnostics.ProcessStartInfo("python", "check.py")
-    psi.WorkingDirectory <- dir
-    psi.RedirectStandardOutput <- true
-    psi.RedirectStandardError <- true
-    psi.UseShellExecute <- false
-    use p = Diagnostics.Process.Start psi
-    let out = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd()
-    p.WaitForExit()
-    out.Trim().Replace("\r\n", "\n")
-
-[<Fact>]
-let ``the generated Python adds the headers of the host to its requests, and not over plain http`` () =
-    let program =
-        "import net\n\nfn one(n: net.Net) -> net.Net\n  ensures net.sent(result) == net.sent(n) + [(\"GET\", \"http://localhost:8765/x\", \"\")]\n  loose (a, b) => true\n"
-        + "{\n  let r = net.get(n, \"http://localhost:8765/x\", [\"Accept: text/plain\", \"authorization: from the program\"]);\n  r.0\n}\n\n"
-        + "fn far(n: net.Net) -> net.Net\n  ensures net.sent(result) == net.sent(n) + [(\"GET\", \"http://a.io/x\", \"\")]\n  loose (a, b) => true\n"
-        + "{\n  let r = net.get(n, \"http://a.io/x\", []);\n  r.0\n}\n"
-    withMain program (fun dir outcome ->
-        match outcome with
-        | Checked(typed, r) ->
-            match generate (Python false) (Path.Combine(dir, "main.quod")) typed r false with
-            | Result.Error why -> failwith why
-            | Ok g ->
-                File.WriteAllText(Path.Combine(dir, "main.py"), g.Code)
-                for m, text in g.Imported do File.WriteAllText(Path.Combine(dir, m + ".py"), text)
-                let script =
-                    String.concat "\n"
-                        [ "import net, main"
-                          "seen = []"
-                          "n = net.Net(['localhost', 'a.io'], send=lambda m, u, h, b: (seen.append(h) or (200, 'ok')), headers={'localhost': ['Authorization: Bearer s3cret'], 'a.io': ['Authorization: Bearer s3cret']})"
-                          "main.one(n)"
-                          "print(seen)"
-                          "try:"
-                          "    main.far(n)"
-                          "except ValueError as e:"
-                          "    print('refused:', 'https only' in str(e))"
-                          "print(len(seen))" ]
-                Assert.Equal("[['Accept: text/plain', 'Authorization: Bearer s3cret']]\nrefused: True\n1", runPythonCheck dir script)
-            match generate (CSharp Quod.CodegenCSharp.defaultOptions) (Path.Combine(dir, "main.quod")) typed r false with
-            | Result.Error why -> failwith why
-            | Ok g ->
-                let runtime = g.Imported |> List.find (fun (m, _) -> m = "net") |> snd
-                Assert.Contains("IReadOnlyDictionary<string, IReadOnlyList<string>> headers", runtime)
-        | other -> failwithf "%A" other)
-
-// --- 0.11.1: what the blind trial of the secrets found ---------------------------------------------------------
-
-[<Fact>]
-let ``a capability in a witness shows its fields by name`` () =
-    let none = Quod.Eval.VSeq []
-    Assert.Equal("console.Console(written=[], pending=[])", Quod.Eval.valueText (Quod.Eval.VData("console.Console", [ none; none ])))
-    Assert.Equal("net.Net(sent=[], replies=[])", Quod.Eval.valueText (Quod.Eval.VData("net.Net", [ none; none ])))
-    Assert.Equal("clock.Clock(last=3)", Quod.Eval.valueText (Quod.Eval.VData("clock.Clock", [ Quod.Eval.VInt(System.Numerics.BigInteger 3) ])))
-    // another type of the program is shown as it was
-    Assert.Equal("p.Box(3)", Quod.Eval.valueText (Quod.Eval.VData("p.Box", [ Quod.Eval.VInt(System.Numerics.BigInteger 3) ])))
-
-[<Fact>]
-let ``an internal limit of the solver is told as a limit, not as a crash`` () =
-    let text = Quod.Vcgen.reasonText "(:reason-unknown \"Overflow encountered when expanding vector\")"
-    Assert.Contains("internal limit", text)
-    Assert.Contains("not a verdict about the program", text)
-    Assert.Equal("incomplete", Quod.Vcgen.reasonText "(:reason-unknown \"incomplete\")")
-
-// --- quod run (0.13.1): a run_by loop is what runs, and a recursion too deep names its function ------
-
-[<Fact>]
-let ``a run uses the run_by loop of a function, and a recursion too deep says which function`` () =
-    let src =
-        "fn count(n: nat) -> nat\n  decreases n\n  run_by count_loop\n{\n  if n == 0 { 0 } else { 1 + count(n - 1) }\n}\n\n"
-        + "fn count_loop(n: nat) -> nat\n  ensures result == count(n)\n{\n  n\n}\n\n"
-        + "fn deep(n: nat) -> nat\n  decreases n\n{\n  if n == 0 { 0 } else { 1 + deep(n - 1) }\n}\n"
-    withMain src (fun _ outcome ->
-        match outcome with
-        | Checked(typed, _) ->
-            let fns = typed.Fns |> List.map (fun f -> f.Name, f) |> Map.ofList
-            let run name (n: int) = Quod.Eval.withBigStack (fun () -> Quod.Eval.Evaluator(fns, false, true).Run(fns.[name], [ Quod.Eval.VInt(System.Numerics.BigInteger n) ]))
-            Assert.Equal(Quod.Eval.VInt(System.Numerics.BigInteger 50000), run "count" 50000)
-            Assert.Equal(Quod.Eval.VInt(System.Numerics.BigInteger 5000), run "deep" 5000)
-            let message = try run "deep" 20000 |> ignore; "" with Quod.Eval.CannotEvaluate m -> m
-            Assert.Contains("more than 10000 nested calls, in 'deep'", message)
-        | other -> failwithf "%A" other)
