@@ -190,6 +190,48 @@ fn decide(f: Field, threshold: i32) -> Decision
 - **En C#,** des classes immuables égales par valeur (`IEquatable<T>`, `==`, et un hachage sur ce qu'elles contiennent), qui copient les listes reçues et exposent des vues non convertibles. Un `enum` a une méthode `Match` avec une fonction par cas, qui donne à l'appelant l'exhaustivité de `match`. Imbriquées dans la classe du module : `Rules.Field`, et pour un `enum` une classe abstraite avec une classe `sealed` par cas : `Rules.Decision.Accepted`, dont les champs sont `Value`, ou `F0`, `F1` s'ils n'ont pas de nom. Deux soulignés de suite sont réservés au compilateur. Une copie de générique est une classe à part, `Option.Option_int`, et non un générique C#. Une fonction dont le nom serait celui d'un type reçoit `Of` : `level` à côté de `Level` donne `LevelOf`.
 - **En Rust,** des structs et des enums qui dérivent `Clone`, `Eq`, `Ord` et `Hash` (l'ordre d'un enum est celui de Quod : par les noms de ses cas) ; un champ qui contient son propre type est mis dans une `Box`. Un paramètre est emprunté (`&T`), et une valeur n'est jamais partagée : une variable locale que Quod reconstruit (`r = r + [x]`) est modifiée sur place.
 
+### Interfaces
+
+Depuis la 1.4, une interface est un contrat que plusieurs types tiennent.
+
+```rust
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base
+}
+
+struct Reduced { percent: nat }
+struct Capped { off: nat, floor: nat }
+
+implement Rate for Reduced {
+  fn price(self, base: nat) -> nat {
+    if self.percent >= 100 { 0 } else { base - base * self.percent / 100 }
+  }
+}
+
+implement Rate for Capped {
+  fn price(self, base: nat) -> nat {
+    if base <= self.floor { base } else if base - self.off < self.floor { self.floor } else { base - self.off }
+  }
+}
+
+fn saved(rate: Rate, base: nat) -> nat
+  ensures result == base - rate.price(base)
+{
+  base - rate.price(base)
+}
+```
+
+- **L'interface promet, l'implémentation prouve.** Chaque fonction de `implement Rate for Reduced` est prouvée contre les clauses de l'interface ; elle peut en ajouter. Une remise qui augmenterait un prix serait refusée, avec le prix qui le montre : `Reduced.price` ne tient pas `property #1`, promise par l'interface `Rate`.
+- **L'appelant connaît la promesse, et rien d'autre.** `saved` est prouvée à partir de `result <= base`, quelle que soit la remise : son résultat est un `nat` parce qu'aucune remise n'augmente le prix. La preuve ne regarde pas les implémentations, et un `match` sur une interface est refusé : une nouvelle implémentation ne casse aucune preuve ailleurs.
+- **Fermée, sauf si elle dit `open`.** Le contrat d'une fonction d'interface doit déterminer son résultat, comme tout contrat : toutes les implémentations donnent alors la même réponse, chacune à sa façon. `open fn` laisse le résultat à chaque implémentation, dans ce que l'interface promet, qui s'écrit avec `property`. `quod check` montre deux résultats que la promesse accepte, pour qu'une personne juge si elle en dit assez.
+- `self` est la valeur ; les fonctions s'appellent `rate.price(base)`, sur une interface ou sur un type qui l'implémente. Elles sont pures. Une implémentation ne demande pas plus à l'appelant que l'interface : les `requires` sont ceux de l'interface.
+- Une structure ou une énumération non générique implémente une interface, dans son module, dans celui de l'interface ou dans un autre. Elle peut en implémenter plusieurs. Là où une interface est attendue, sa valeur se donne telle quelle : `saved(Reduced(10), 100)`. Une interface est un type comme un autre : `seq<Rate>` contient des remises de plusieurs sortes, et celle qui répond est choisie à l'exécution.
+- **Les types se composent, ils n'héritent pas** : un type n'a pas de parent, et ce qu'il partage avec un autre est une promesse.
+- **En Python,** une interface est une classe dont les fonctions sont les méthodes, et dont héritent les types qui l'implémentent : `Reduced(10).price(100)`, `isinstance(r, Rate)`. Une classe écrite en Python qui en hérite est refusée à l'usage (`TypeError`) : rien n'a prouvé ses promesses.
+- **En C#,** une interface C#, `IRate`, que les classes implémentent : `IRate r = new Reduced(10); r.Price(100)`. Une méthode dont le nom est déjà celui d'un champ ou d'une autre interface s'atteint par l'interface. Une classe écrite en C# est refusée quand le code de Quod l'appelle (`ArgumentException`).
+- **En Rust,** une énumération avec un cas par implémentation, ses fonctions comme méthodes, et un `From` par type : `Rate::from(reduced).price(100)`.
+
 ### Entiers bornés
 
 Depuis la 0.3, `i32` et `i64` contiennent ce qui tient sur 32 et 64 bits. `int` reste le défaut : c'est un entier mathématique, et rien ne peut y déborder.
@@ -561,6 +603,7 @@ Quand un agent écrit une fonction et son contrat, le chemin le plus court vers 
 - **`quod seal fichier.quod`** (une personne le lance) écrit `contracts.lock`, à côté du programme, avec le contrat de chaque fonction publique qui a un `ensures`, dans le fichier et dans les modules du programme qu'il importe (pas dans la bibliothèque standard). `--fn NOM` (répétable) scelle ces fonctions à la place, une privée comprise ; `--remove NOM` en retire une ; `--lock FICHIER` nomme un autre fichier de scellé. Le relancer garde les autres entrées.
 - **Ce qui est enregistré est le contrat sous forme de texte**, tel que `quod` l'imprime (les espaces et les commentaires n'y comptent pas) : la signature, chaque `requires`, chaque `ensures` et le `loose`, pas le `decreases`, qui aide la preuve. Un contrat veut dire ce que veulent dire les fonctions qu'il appelle ; donc **la définition de chaque fonction du programme qu'un contrat appelle**, directement ou par une autre, fait partie de l'entrée (pas la bibliothèque standard, qui vient avec le binaire). Le texte est dans le fichier pour qu'une revue et `git diff` le lisent, et pour que l'erreur dise ce qui a changé.
 - **`quod check`, `build`, `run` et `quod mcp` refusent un programme qui rompt un scellé**, avant les types et les preuves, en nommant la fonction et ce qui a changé : `the signature changed`, `the definition of `f`, which the contract calls, changed`, ou `'f' was sealed in rules.quod and is no longer there` (retirer une fonction abandonne son contrat). Un changement des clauses (`requires`, `ensures`, `loose`) est une **proposition**, ci-dessous. Une fonction nouvelle, une fonction sans scellé, une aide privée qu'aucun contrat scellé n'appelle, les commentaires et les espaces n'y comptent pas. `contracts.lock` est cherché à côté du fichier ; `--lock FICHIER` (et `quod mcp --lock FICHIER`, que donne la personne qui démarre le serveur, hors de la portée de l'agent) le nomme. Quand un verrou s'applique, le résumé se termine par `N sealed contract(s) unchanged (lock: CHEMIN)`, et les propositions qui attendent un scellé : un programme sans cette ligne n'est pas scellé.
+- **Une interface se scelle par ses fonctions**, `open fn Rate.price(...)`, avec leurs clauses `property`, qui sont ce que l'appelant connaît ; `--fn Rate` les nomme toutes. Une promesse ne s'affaiblit pas, et une fonction ne devient pas `open`, sans une personne. Les implémentations ne sont pas dans le fichier, l'interface les tient : en ajouter une ne change aucun contrat scellé.
 - **Le fichier liste des fichiers**, relatifs à son propre dossier, et un programme est comparé aux entrées des fichiers dont il est fait : un scellé ne concerne pas un programme qui ne contient pas le fichier scellé. Un appel MCP qui donne son programme en `source`, pas en `path`, est un brouillon, comparé au nom de fichier qu'il donne.
 - **Un contrat plus fort se propose sur place.** Un agent peut écrire un autre contrat à la place d'un contrat scellé, avec la même signature et les mêmes définitions dessous. La façon ordinaire est de garder les clauses scellées telles quelles et d'en ajouter ; un contrat scellé qui ne fixe pas son résultat se complète ainsi, et l'erreur de complétude sur une fonction scellée le dit. `quod check` prouve alors qu'il **raffine** le contrat scellé : les `requires` scellés impliquent les nouveaux (on ne demande rien de plus aux appelants), et sous eux les nouveaux `ensures` impliquent les scellés (rien de ce qui était garanti n'est perdu). Le code est prouvé contre le nouveau contrat, et sa complétude est contrôlée comme pour toute fonction. Une proposition prouvée est un avertissement, `proposal: ... It is not sealed yet`, et le programme est vérifié ; une proposition qui ne l'est pas est une erreur qui nomme la clause scellée qui ne suit plus, avec un contre-exemple : `the proposed contract of 'clamp' does not refine the sealed one: sealed ensures #2 (`x > hi ==> result == hi`) does not follow from the proposed contract`, ou `the proposed requires #2 does not follow from the sealed requires`.
 - **Une personne l'accepte** avec `quod seal --accept fichier.quod` : le programme est vérifié, et les propositions qu'il prouve sont scellées, rien d'autre (`--fn NOM` pour n'en accepter que certaines). Un agent qui trouve un contrat scellé trop dur fait respecter le contrat par le code, ou le dit ; il ne l'affaiblit pas, et un contrat plus faible est refusé.

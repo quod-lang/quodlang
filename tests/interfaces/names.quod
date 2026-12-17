@@ -1,0 +1,32 @@
+// strings across an interface, an enum that implements two, and a function named like a field
+interface Named {
+  open fn name(self) -> string
+}
+interface Counted {
+  open fn count(self, more: nat) -> nat
+    property result >= more
+}
+
+enum Kind { One, Many(size: nat) }
+struct Label { name: string }
+
+implement Named for Kind {
+  fn name(self) -> string { match self { One => "one", Many(_) => "many" } }
+}
+implement Counted for Kind {
+  fn count(self, more: nat) -> nat { match self { One => more + 1, Many(n) => more + n } }
+}
+implement Named for Label {
+  fn name(self) -> string { "<" + self.name + ">" }
+}
+
+fn names(xs: seq<Named>) -> seq<string>
+  property len(result) == len(xs)
+  decreases len(xs)
+{
+  if len(xs) == 0 { [] } else { [xs[0].name()] + names(xs[1..]) }
+}
+
+fn pick(flag: bool, l: Label) -> Named {
+  if flag { l } else { Many(3) }
+}

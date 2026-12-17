@@ -197,6 +197,48 @@ fn decide(f: Field, threshold: i32) -> Decision
 - **In C#,** immutable classes equal by value (`IEquatable<T>`, `==`, and a hash on what they hold), which copy the lists they are given and hand out views that cannot be cast back. An enum has a `Match` method with one function per case, which gives the caller the exhaustiveness of `match`. Nested in the class of the module: `Rules.Field`, and for an enum an abstract class with a sealed class per case: `Rules.Decision.Accepted`, whose fields are `Value`, or `F0`, `F1` if they have no name. Two underscores in a row are reserved for the compiler. A copy of a generic is a class of its own, `Option.Option_int`, and not a C# generic. A function whose name would be that of a type gets `Of`: `level` next to `Level` is `LevelOf`.
 - **In Rust,** structs and enums that derive `Clone`, `Eq`, `Ord` and `Hash` (the order of an enum is that of Quod: by the names of its cases); a field that holds its own type is boxed. A parameter is borrowed (`&T`), and a value is never shared: a local that Quod rebuilds (`r = r + [x]`) is changed in place.
 
+### Interfaces
+
+Since 1.4, an interface is a contract that several types keep.
+
+```rust
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base
+}
+
+struct Reduced { percent: nat }
+struct Capped { off: nat, floor: nat }
+
+implement Rate for Reduced {
+  fn price(self, base: nat) -> nat {
+    if self.percent >= 100 { 0 } else { base - base * self.percent / 100 }
+  }
+}
+
+implement Rate for Capped {
+  fn price(self, base: nat) -> nat {
+    if base <= self.floor { base } else if base - self.off < self.floor { self.floor } else { base - self.off }
+  }
+}
+
+fn saved(rate: Rate, base: nat) -> nat
+  ensures result == base - rate.price(base)
+{
+  base - rate.price(base)
+}
+```
+
+- **An interface promises, an implementation proves.** Each function of `implement Rate for Reduced` is proved against the clauses of the interface; it may add clauses of its own. A discount that raised a price would be refused, with the price that shows it: `Reduced.price` breaks `property #1`, promised by the interface `Rate`.
+- **A caller knows the promise, and nothing else.** `saved` is proved from `result <= base`, whatever the discount: its result is a `nat` because no discount raises the price. The proof does not look at the implementations, and a `match` on an interface is refused, so a new implementation breaks no proof elsewhere.
+- **Closed unless it says `open`.** The contract of a function of an interface must determine its result, as any contract does: every implementation then gives the same answer, each in its own way. `open fn` leaves the result to each implementation, within what the interface promises, which is written with `property`. `quod check` shows two results that the promise accepts, so that a person judges whether it says enough.
+- `self` is the value; the functions are called `rate.price(base)`, on an interface or on a type that implements it. The functions are pure. An implementation asks no more of its callers than the interface: the `requires` are those of the interface.
+- A struct or an enum that is not generic implements an interface, in its module, in that of the interface or in another. It may implement several. Where an interface is expected, its value is given as it is: `saved(Reduced(10), 100)`. An interface is a type like another: `seq<Rate>` holds discounts of several kinds, and the one that answers is chosen when the program runs.
+- **Types are composed, not inherited**: a type has no parent, and what it shares with another is a promise.
+- **In Python,** an interface is a class with its functions as methods, and the types that implement it inherit from it: `Reduced(10).price(100)`, `isinstance(r, Rate)`. A class written in Python that inherits from it is refused when it is used (`TypeError`): nothing proved its promises.
+- **In C#,** a C# interface, `IRate`, that the classes implement: `IRate r = new Reduced(10); r.Price(100)`. A method whose name is already that of a field or of another interface is reached through the interface. A class written in C# is refused when Quod code calls it (`ArgumentException`).
+- **In Rust,** an enum with a case per implementation, its functions as methods, and a `From` for each type: `Rate::from(reduced).price(100)`.
+
 ### Bounded integers
 
 Since 0.3, `i32` and `i64` hold what fits in 32 and 64 bits. `int` stays the default: it is a mathematical integer, and nothing can overflow.
@@ -587,6 +629,7 @@ When an agent writes both a function and its contract, the shortest way to a gre
 - **`quod seal file.quod`** (a person runs it) writes `contracts.lock`, next to the program, with the contract of every public function that has an `ensures`, in the file and in the modules of the program that it imports (not in the standard library). `--fn NAME` (repeated) seals those functions instead, a private one included; `--remove NAME` takes one out; `--lock FILE` names another lock. Running it again keeps the other entries.
 - **What is recorded is the contract as text**, in the form that `quod` prints (spacing and comments do not matter): the signature, each `requires`, each `ensures` and the `loose`, not the `decreases`, which is an aid to the proof. A contract means what the functions it calls mean, so **the definition of each function of the program that a contract calls**, directly or through another, is part of the entry (the standard library is not: it comes with the binary). The text is in the lock so that a review and `git diff` can read it, and so that the error can say what changed.
 - **`quod check`, `build`, `run` and `quod mcp` refuse a program that breaks a seal**, before the types or the proofs, with the function and what changed: `the signature changed`, `the definition of `f`, which the contract calls, changed`, or `'f' was sealed in rules.quod and is no longer there` (removing a function drops its contract). A change of the clauses (`requires`, `ensures`, `loose`) is a **proposal**, below. A function that is new, a function without a seal, a private helper that no sealed contract calls, comments and spacing do not matter. `contracts.lock` is looked for next to the file; `--lock FILE` (and `quod mcp --lock FILE`, which the person who starts the server gives, out of the agent's reach) names it. When a lock applies, the summary ends with `N sealed contract(s) unchanged (lock: PATH)`, and the proposals that wait for a seal: a program without that line is not sealed.
+- **An interface is sealed by its functions**, `open fn Rate.price(...)`, with their `property` clauses, which are what a caller knows; `--fn Rate` names them all. A promise is not made weaker, and a function does not become `open`, without a person. The implementations are not in the lock, the interface binds them: adding one changes no sealed contract.
 - **The lock lists files**, relative to its own folder, and a program is compared with the entries of the files it is made of: a lock does not concern a program that does not hold the sealed file. An MCP call that gives its program as `source`, not as a `path`, is a draft and is compared by the file name it gives.
 - **A stronger contract is proposed in place.** An agent may write another contract in the place of a sealed one, with the same signature and the same definitions under it. The usual way is to keep the sealed clauses as they are and add to them; a sealed contract that does not determine its result is completed this way, and the completeness error on a sealed function says so. `quod check` then proves that it **refines** the sealed one: the sealed `requires` imply the new ones (callers are asked nothing more), and under them the new `ensures` imply the sealed ones (nothing that was guaranteed is lost). The code is proved against the new contract, and its completeness is checked as for any function. A proposal that is proved is a warning, `proposal: ... It is not sealed yet`, and the program is verified; one that is not is an error that names the sealed clause that no longer follows, with a counterexample: `the proposed contract of 'clamp' does not refine the sealed one: sealed ensures #2 (`x > hi ==> result == hi`) does not follow from the proposed contract`, or `the proposed requires #2 does not follow from the sealed requires`.
 - **A person accepts it** with `quod seal --accept file.quod`: the program is checked, and the proposals it proves are sealed, nothing else (`--fn NAME` to accept some of them). An agent that finds a sealed contract too hard makes the code meet it, or says so; it does not weaken it, and a weaker contract is refused.

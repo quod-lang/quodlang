@@ -95,7 +95,7 @@ fn module_code(a: Asked, p: typed.TProgram, m: string, source: string) -> option
   let checks = own(a.checks, m, 0, set_of([]));
   if is_given(m) { option.Ok(given(a, m)) }
   else if a.target == "python" { option.Ok(codegen.generate(codegen.data_map(p.types, 0, map_of([])), a.version, source, view, checks, a.options.all_requires)) }
-  else if a.target == "csharp" { csharp.generate_in(source, view, p, checks, a.options, csharp.root_names(a.path, p), a.version) }
+  else if a.target == "csharp" { csharp.generate_in(source, view, p, checks, a.options, csharp.root_names(a.path, p), a.version, m) }
   else { rust.generate_in(source, view, p, checks, m, rust.stem(a.path), a.options.big, a.version) }
 }
 

@@ -1,0 +1,12 @@
+// an implementation in another module than its interface, with the name of one there
+import rate
+
+struct Reduced { half: bool }
+
+implement rate.Rate for Reduced {
+  fn price(self, base: nat) -> nat { if self.half { base / 2 } else { base } }
+}
+
+fn two(prices: seq<nat>) -> seq<nat> {
+  [rate.total(Reduced(true), prices), rate.total(rate.Reduced(10), prices)]
+}

@@ -6,6 +6,8 @@
 // What is recorded is the contract as text: the signature and the clauses as the printer writes
 // them, then the definition of each function of the program that the contract calls, directly or
 // through another (`  uses fn ...`). Names are written as the function's own file writes them.
+// The functions of an interface are recorded (`open fn Rate.price(...)`), with their `property` clauses, which
+// are what a caller knows. Those of an implementation are not: the interface binds them.
 // The paths, the lock file and the diagnostics are the host's (driver.rs): here, the tree and text.
 
 import lexer
@@ -14,6 +16,7 @@ import parser
 import printer
 import strings
 import tree
+import typed
 
 // The functions of the program are walked with fuel, far more than any program needs.
 fn deep() -> nat {
@@ -135,6 +138,11 @@ fn renamed(r: Ren, n: string) -> string {
   else { n }
 }
 
+// A call read back from a lock: `rate.price(base)`, where no module has this function, calls it on `rate`.
+fn on_value(r: Ren, g: string) -> bool {
+  len(r.strip) == 0 && strings.find(g, ".") > 0 && !(g in r.names)
+}
+
 fn ren_ty(fuel: nat, r: Ren, t: tree.Ty) -> tree.Ty
   decreases fuel, 0
 {
@@ -172,7 +180,8 @@ fn ren_expr(fuel: nat, r: Ren, e: tree.Expr) -> tree.Expr
       EField(a, n) => tree.EField(ren_expr(f, r, a), n),
       EWith(a, ns, vs) => tree.EWith(ren_expr(f, r, a), ns, ren_all(f, r, vs, 0)),
       EMatch(a, arms) => tree.EMatch(ren_expr(f, r, a), ren_arms(f, r, arms, 0)),
-      ECall(g, args) => tree.ECall(renamed(r, g), ren_all(f, r, args, 0)),
+      ECall(g, args) => if on_value(r, g) { tree.ECall("." + base_of(g), [tree.Expr(tree.EVar(module_of(g)), e.start, e.stop)] + ren_all(f, r, args, 0)) }
+                        else { tree.ECall(renamed(r, g), ren_all(f, r, args, 0)) },
       EUnary(op, a) => tree.EUnary(op, ren_expr(f, r, a)),
       EBinary(op, a, b) => tree.EBinary(op, ren_expr(f, r, a), ren_expr(f, r, b)),
       EIf(a, b, c) => tree.EIf(ren_expr(f, r, a), ren_expr(f, r, b), ren_expr(f, r, c)),
@@ -342,6 +351,24 @@ fn without_measure(xs: seq<string>, k: nat) -> seq<string>
 
 // The signature and the clauses of a function, as the printer writes them (its measure is not part of it)
 fn contract_lines(f: tree.FnDecl) -> seq<string> {
+  if is_open(f) { opened(contract_text(f with { name: typed.shown(f.name) })) } else { contract_text(f with { name: typed.shown(f.name) }) }
+}
+
+// A function of an interface that leaves its result to each implementation (interfaces.quod)
+fn is_open(f: tree.FnDecl) -> bool {
+  typed.is_promise(f.name) && len(f.post) == 0
+}
+
+fn opened(xs: seq<string>) -> seq<string> {
+  if len(xs) == 0 { xs } else { ["open " + xs[0]] + xs[1..] }
+}
+
+// `open fn ...` as `fn ...`
+fn closed(l: string) -> string {
+  if strings.starts_with(l, "open fn ") { l[5..] } else { l }
+}
+
+fn contract_text(f: tree.FnDecl) -> seq<string> {
   without_measure(take_until_brace(strings.split(printer.fn_text(f), '\n'), 0), 0)
 }
 
@@ -459,9 +486,9 @@ fn read_lines(xs: seq<string>, k: nat, r: Reading) -> Reading
     let f = flushed(r);
     read_lines(xs, k + 1, f with { file: strings.trim(xs[k][5..]) })
   }
-  else if strings.starts_with(xs[k], "fn ") {
+  else if strings.starts_with(closed(xs[k]), "fn ") {
     let f = flushed(r);
-    read_lines(xs, k + 1, Reading(f.entries, f.file, true, name_before_paren(xs[k][3..]), [xs[k]]))
+    read_lines(xs, k + 1, Reading(f.entries, f.file, true, name_before_paren(closed(xs[k])[3..]), [xs[k]]))
   }
   else if strings.starts_with(xs[k], " ") && r.open { read_lines(xs, k + 1, r with { lines: r.lines + [xs[k]] }) }
   // "quod-lock 1", a comment, a blank line: nothing
@@ -538,10 +565,10 @@ fn blocks_from(fns: map<string, tree.FnDecl>, user: set<string>, files: map<stri
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
-  else if fs[k].is_lemma { blocks_from(fns, user, files, root, fs, k + 1) }
+  else if fs[k].is_lemma || typed.is_implementation(fs[k].name) { blocks_from(fns, user, files, root, fs, k + 1) }
   else {
     match file_of(files, root, fs[k].name) {
-      Some(p) => [Current(Entry(p, base_of(fs[k].name), block(fns, user, fs[k])), fs[k])] + blocks_from(fns, user, files, root, fs, k + 1),
+      Some(p) => [Current(Entry(p, typed.shown(base_of(fs[k].name)), block(fns, user, fs[k])), fs[k])] + blocks_from(fns, user, files, root, fs, k + 1),
       None => blocks_from(fns, user, files, root, fs, k + 1),
     }
   }
@@ -685,12 +712,19 @@ fn head_or_empty(xs: seq<string>) -> string {
   if len(xs) == 0 { "" } else { xs[0] }
 }
 
+fn open_change(sealed: string, now: string) -> seq<string> {
+  if closed(sealed) == sealed && closed(now) != now { ["it is now `open`: each implementation chooses its result"] }
+  else if closed(sealed) != sealed && closed(now) == now { ["it is no longer `open`"] }
+  else { [] }
+}
+
 // What differs between a sealed block and the one the program has, as sentences
 fn describe(sealed: seq<string>, now: seq<string>) -> seq<string> {
   let a = defs(sealed, 0, []);
   let b = defs(now, 0, []);
-  (if head_or_empty(sealed) != head_or_empty(now) { ["the signature changed: `" + head_or_empty(sealed) + "` became `" + head_or_empty(now) + "`"] } else { [] })
-    + clause_changes("requires", sealed, now) + clause_changes("ensures", sealed, now)
+  open_change(head_or_empty(sealed), head_or_empty(now))
+    + (if closed(head_or_empty(sealed)) != closed(head_or_empty(now)) { ["the signature changed: `" + head_or_empty(sealed) + "` became `" + head_or_empty(now) + "`"] } else { [] })
+    + clause_changes("requires", sealed, now) + clause_changes("ensures", sealed, now) + clause_changes("property", sealed, now)
     + (if first_loose(sealed, 0) != first_loose(now, 0) { ["the `loose` changed: " + loose_text(first_loose(sealed, 0)) + " became " + loose_text(first_loose(now, 0))] } else { [] })
     + def_changes(a, b, def_names(b, 0, def_names(a, 0, [])), 0)
 }
@@ -812,18 +846,27 @@ fn uses_part(xs: seq<string>, k: nat) -> seq<string>
 
 fn refinement(f: tree.FnDecl, kind: string, params: seq<tree.Param>, pre: seq<tree.Expr>, post: seq<tree.Expr>) -> tree.FnDecl {
   let prefix = if len(module_of(f.name)) == 0 { "" } else { module_of(f.name) + "." };
-  tree.FnDecl(prefix + base_of(f.name) + "__sealed_" + kind, params, tree.TyBool, pre, post, [], option.None, option.None,
+  tree.FnDecl(prefix + strings.join(strings.split(base_of(f.name), '$'), "__") + "__sealed_" + kind, params, tree.TyBool, pre, post, [], option.None, option.None,
     tree.StmtBody([]), true, option.None, [], false, f.start, f.stop)
+}
+
+// What a caller knows of the result
+fn promised(f: tree.FnDecl) -> seq<tree.Expr> {
+  if typed.is_promise(f.name) { f.post + f.props } else { f.post }
+}
+
+fn promised_text(f: tree.FnDecl, sealed: seq<string>) -> seq<string> {
+  clauses_of("ensures", contract_part(sealed, 0), 0) + (if typed.is_promise(f.name) { clauses_of("property", contract_part(sealed, 0), 0) } else { [] })
 }
 
 fn proposal_from(sealed: seq<string>, now: seq<string>, f: tree.FnDecl, old_requires: seq<tree.Expr>, old_ensures: seq<tree.Expr>) -> Proposal {
   let rl: seq<tree.FnDecl> = if len(f.pre) == 0 { [] } else { [refinement(f, "requires", f.params, old_requires, f.pre)] };
   let el: seq<tree.FnDecl> = if len(old_ensures) == 0 { [] }
     else {
-      [refinement(f, "ensures", f.params + [tree.Param(result_name(), f.ret, f.start, f.stop)], old_requires + f.pre + results_of(f.post), results_of(old_ensures))]
+      [refinement(f, "ensures", f.params + [tree.Param(result_name(), f.ret, f.start, f.stop)], old_requires + f.pre + results_of(promised(f)), results_of(old_ensures))]
     };
-  Proposal(f.name, describe(sealed, now), if len(rl) == 0 { "" } else { rl[0].name }, if len(el) == 0 { "" } else { el[0].name },
-    clauses_of("requires", contract_part(sealed, 0), 0), clauses_of("ensures", contract_part(sealed, 0), 0), rl + el)
+  Proposal(typed.shown(f.name), describe(sealed, now), if len(rl) == 0 { "" } else { rl[0].name }, if len(el) == 0 { "" } else { el[0].name },
+    clauses_of("requires", contract_part(sealed, 0), 0), promised_text(f, sealed), rl + el)
 }
 
 // The proposal a changed sealed function makes, or None when the change is not one a proposal can
@@ -831,13 +874,13 @@ fn proposal_from(sealed: seq<string>, now: seq<string>, f: tree.FnDecl, old_requ
 // lemma, or the sealed clauses do not read back
 fn proposal_of(names: set<string>, sealed: seq<string>, now: seq<string>, f: tree.FnDecl) -> option.Option<Proposal> {
   if len(f.generics) > 0 || f.is_lemma || uses_part(sealed, 0) != uses_part(now, 0)
-    || head_or_empty(contract_part(sealed, 0)) != head_or_empty(contract_part(now, 0))
+    || closed(head_or_empty(contract_part(sealed, 0))) != closed(head_or_empty(contract_part(now, 0)))
     || (len(contract_part(sealed, 0)) == 0) != (len(contract_part(now, 0)) == 0) { option.None }
   else {
     let r = Ren("", module_of(f.name), names);
     match read_clauses(r, clauses_of("requires", contract_part(sealed, 0), 0), 0, []) {
       Some(rs) =>
-        match read_clauses(r, clauses_of("ensures", contract_part(sealed, 0), 0), 0, []) {
+        match read_clauses(r, promised_text(f, sealed), 0, []) {
           Some(es) => option.Some(proposal_from(sealed, now, f, rs, es)),
           None => option.None,
         },
@@ -899,7 +942,7 @@ fn examine_from(lock: string, names: set<string>, entries: seq<Entry>, now: seq<
           match proposal_of(names, e.lines, c.entry.lines, c.decl) {
             Some(p) => acc with { proposals: acc.proposals + [p] },
             None => acc with { errors: acc.errors + [Broken(e.file, c.decl.name, "sealed-changed",
-              "sealed contract changed in '" + c.decl.name + "': " + strings.join(describe(e.lines, c.entry.lines), "; ") + ". " + hint(lock), c.decl.start, c.decl.stop)] },
+              "sealed contract changed in '" + typed.shown(c.decl.name) + "': " + strings.join(describe(e.lines, c.entry.lines), "; ") + ". " + hint(lock), c.decl.start, c.decl.stop)] },
           }
         },
     };
@@ -973,7 +1016,7 @@ fn is_sealed(entries: seq<Entry>, c: Current, k: nat) -> bool
 fn sealed_from(entries: seq<Entry>, now: seq<Current>, k: nat, acc: seq<string>) -> seq<string>
   decreases len(now) - k
 {
-  if k >= len(now) { acc } else { sealed_from(entries, now, k + 1, if is_sealed(entries, now[k], 0) { acc + [now[k].decl.name] } else { acc }) }
+  if k >= len(now) { acc } else { sealed_from(entries, now, k + 1, if is_sealed(entries, now[k], 0) { acc + [typed.shown(now[k].decl.name)] } else { acc }) }
 }
 
 // The functions of the program that the lock seals
@@ -983,13 +1026,19 @@ fn sealed_names(entries: seq<Entry>, prog: tree.Program, files: map<string, stri
 
 // --- quod seal ----------------------------------------------------------------------------------
 
+// By its name, with its module or not; a function of an interface, by the name of the interface too
+fn is_named(named: seq<string>, c: Current) -> bool {
+  has(named, c.entry.fn_name) || has(named, typed.shown(c.decl.name))
+    || (typed.is_promise(c.decl.name) && (has(named, typed.interface_of(c.decl.name)) || has(named, typed.interface_of(base_of(c.decl.name)))))
+}
+
 fn chosen(now: seq<Current>, named: seq<string>, k: nat) -> seq<Entry>
   decreases len(now) - k
 {
   if k >= len(now) { [] }
   else {
     let c = now[k];
-    let take = if len(named) == 0 { len(c.decl.post) > 0 && !c.decl.is_private } else { has(named, c.entry.fn_name) || has(named, c.decl.name) };
+    let take = if len(named) == 0 { (len(c.decl.post) > 0 || typed.is_promise(c.decl.name)) && !c.decl.is_private } else { is_named(named, c) };
     (if take { [c.entry] } else { [] }) + chosen(now, named, k + 1)
   }
 }
@@ -997,7 +1046,7 @@ fn chosen(now: seq<Current>, named: seq<string>, k: nat) -> seq<Entry>
 fn names_some(now: seq<Current>, n: string, k: nat) -> bool
   decreases len(now) - k
 {
-  k < len(now) && (now[k].entry.fn_name == n || now[k].decl.name == n || names_some(now, n, k + 1))
+  k < len(now) && (is_named([n], now[k]) || names_some(now, n, k + 1))
 }
 
 fn missing(now: seq<Current>, named: seq<string>, k: nat) -> seq<string>
@@ -1020,7 +1069,7 @@ fn removed_entries(now: seq<Current>, removed: seq<string>, k: nat) -> seq<Entry
   decreases len(now) - k
 {
   if k >= len(now) { [] }
-  else { (if has(removed, now[k].entry.fn_name) || has(removed, now[k].decl.name) { [now[k].entry] } else { [] }) + removed_entries(now, removed, k + 1) }
+  else { (if is_named(removed, now[k]) { [now[k].entry] } else { [] }) + removed_entries(now, removed, k + 1) }
 }
 
 fn kept(existing: seq<Entry>, replaced: seq<Entry>, removed: seq<string>, gone: seq<Entry>, k: nat) -> seq<Entry>

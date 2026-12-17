@@ -66,9 +66,20 @@ fn is_capability(m: string) -> bool {
 fn impl_name(f: string) -> string {
   if has_module(f) {
     if is_capability(module_of(f)) { "_quod_m_" + module_of(f) + "." + py_name(short_name(f)) }
-    else { "_quod_m_" + module_of(f) + "._quod_f_" + short_name(f) }
+    else { "_quod_m_" + module_of(f) + "._quod_f_" + dunder(short_name(f)) }
   }
-  else { "_quod_f_" + f }
+  else { "_quod_f_" + dunder(f) }
+}
+
+// The names of interfaces.quod have a `$`, which Python has not.
+fn dunder(f: string) -> string {
+  strings.join(strings.split(f, '$'), "__")
+}
+
+// A name that the code defines for itself, not for a caller: that of a function of an interface or of
+// an implementation, which a caller reaches through the class of the interface.
+fn is_hidden(f: string) -> bool {
+  typed.dollars(f, 0) > 0
 }
 
 fn is_lemma_binding(n: string) -> bool {
@@ -1048,8 +1059,8 @@ fn fn_names(fs: seq<typed.TFn>, k: nat) -> seq<string>
 }
 
 // The modules a view calls, in order.
-fn called_modules(v: typed.TProgram) -> seq<string> {
-  sorted(diff(modules_named(sorted(view_calls(v.fns, 0)), 0), modules_named(type_names(v.types, 0), 0)))
+fn called_modules(v: typed.TProgram, more: seq<string>) -> seq<string> {
+  sorted(diff(modules_named(sorted(view_calls(v.fns, 0)) + more, 0), modules_named(type_names(v.types, 0), 0)))
 }
 
 fn distinct_modules(names: seq<string>, k: nat, acc: seq<string>) -> seq<string>
@@ -1141,7 +1152,9 @@ fn py(cx: Cx, e: typed.TExpr, n: nat) -> string
     KProj(t, k) => py(cx, t, n) + "[" + num(k) + "]",
     KCol(_, _) => py_col(cx, e, n),
     KQuantIn(q, v, c, b) => quant_fn(q) + "(" + py(cx, b, n) + " for " + py_name(v) + " in " + py(cx, c, after(n, b)) + ")",
-    KCons(k, _) => qualified(cx, data_of(e.ty), case_class(cx.d, data_of(e.ty), k)) + "(" + py_items(cx, e, 0, n) + ")",
+    // a value is its interface: no case around it
+    KCons(k, _) => if data_of(e.ty) in cx.d && typed.is_interface(cx.d[data_of(e.ty)]) { py_items(cx, e, 0, n) }
+                   else { qualified(cx, data_of(e.ty), case_class(cx.d, data_of(e.ty), k)) + "(" + py_items(cx, e, 0, n) + ")" },
     KField(a, k, i) => py(cx, a, n) + "." + py_name(field_name(cx.d, a.ty, k, i)),
     KMatch(s, arms) =>
       "(lambda _quod_m" + num(n + 1) + ": " + py_chain(cx, e, 0, n + 1, "_quod_m" + num(n + 1)) + ")(" + py(cx, s, arms_after(n, e)) + ")",
@@ -1467,7 +1480,7 @@ struct Out {
 // the property and the values.
 fn check(cx: Cx, f: typed.TFn, indent: string, e: typed.TExpr, what: string, n: nat) -> Out {
   Out(indent + "if not " + py(cx, e, n) + ":\n" + indent + "    raise _quod_AssertionError("
-      + joined([literal(f.name + ": " + what + " `" + etext(cx.d, e) + "` does not hold (not proved by quod: checked at run time)")]
+      + joined([literal(typed.shown(f.name + ": " + what + " `" + etext(cx.d, e)) + "` does not hold (not proved by quod: checked at run time)")]
                + values(f, what == "postcondition", 0), " + ")
       + ")\n",
       after(n, e))
@@ -1635,7 +1648,7 @@ fn requires_kept(es: seq<typed.TExpr>, all: bool, kept: bool, k: nat) -> seq<typ
 fn texts_of(d: map<string, typed.Data>, prefix: string, es: seq<typed.TExpr>, suffix: string, k: nat) -> seq<string>
   decreases len(es) - k
 {
-  if k >= len(es) { [] } else { [prefix + etext(d, es[k]) + suffix] + texts_of(d, prefix, es, suffix, k + 1) }
+  if k >= len(es) { [] } else { [prefix + typed.shown(etext(d, es[k])) + suffix] + texts_of(d, prefix, es, suffix, k + 1) }
 }
 
 fn duty_lines(ps: seq<typed.TParam>, nats: bool, k: nat) -> seq<string>
@@ -1670,7 +1683,7 @@ fn nat_checks(f: typed.TFn, all: bool, k: nat) -> string
   else if nat_test(f.params[k].ty, py_name(f.params[k].name), all, 0) == "" { nat_checks(f, all, k + 1) }
   else {
     "    if not " + nat_test(f.params[k].ty, py_name(f.params[k].name), all, 0) + ":\n        raise _quod_ValueError(\""
-    + f.name + ": argument " + f.params[k].name
+    + typed.shown(f.name) + ": argument " + f.params[k].name
     + (if is_bounded(f.params[k].ty) { " must fit in " + ty_text(f.params[k].ty) } else if bound_in_list(f.params[k].ty) { " is out of the bounds of its type" } else { " must be >= 0" })
     + "\")\n" + nat_checks(f, all, k + 1)
   }
@@ -1689,8 +1702,8 @@ fn require_checks(cx: Cx, f: typed.TFn, es: seq<typed.TExpr>, k: nat, n: nat) ->
 
 fn require_check(cx: Cx, f: typed.TFn, r: typed.TExpr, n: nat) -> Out {
   match r.kind {
-    KNot(x) => Out("    if " + py(cx, x, n) + ":\n        raise _quod_ValueError(" + literal(f.name + ": requires " + etext(cx.d, r)) + ")\n", after(n, x)),
-    _ => Out("    if not " + py(cx, r, n) + ":\n        raise _quod_ValueError(" + literal(f.name + ": requires " + etext(cx.d, r)) + ")\n", after(n, r)),
+    KNot(x) => Out("    if " + py(cx, x, n) + ":\n        raise _quod_ValueError(" + literal(typed.shown(f.name + ": requires " + etext(cx.d, r))) + ")\n", after(n, x)),
+    _ => Out("    if not " + py(cx, r, n) + ":\n        raise _quod_ValueError(" + literal(typed.shown(f.name + ": requires " + etext(cx.d, r))) + ")\n", after(n, r)),
   }
 }
 
@@ -1718,14 +1731,14 @@ fn gen_fn_as(cx0: Cx, f: typed.TFn, all: bool, n: nat) -> Out {
     Out(enforced, n1) =>
       match gen_body(cx0 with { checking: f.name in cx0.checks, in_place: match f.body { TStmtBody(items) => appendable(items, f.name in cx0.checks), TExprBody(_) => set_of([]) } }, f, n1) {
         Out(body, n2) =>
-          Out((if f.is_private { "" }
+          Out((if f.is_private || typed.is_implementation(f.name) { "" }
                else {
-                 "def " + py_name(f.name) + "(" + params_text(f.params, 0) + ") -> " + py_type(f.ret) + ":\n"
-                 + doc_text(doc_lines(cx0 with { checking: f.name in cx0.checks, in_place: set_of([]) }, f, all))
+                 "def " + (if is_hidden(f.name) { "_quod_b_" + dunder(f.name) } else { py_name(f.name) }) + "(" + params_text(f.params, 0) + ") -> " + py_type(f.ret) + ":\n"
+                 + (if is_hidden(f.name) { "" } else { doc_text(doc_lines(cx0 with { checking: f.name in cx0.checks, in_place: set_of([]) }, f, all)) })
                  + nat_checks(f, all, 0) + enforced
                  + "    return " + impl_name(f.name) + "(" + args_text(f.params, 0) + ")\n\n\n"
                })
-              + "def " + impl_name(f.name) + "(" + params_text(f.params, 0) + ") -> " + py_type(f.ret) + ":\n" + body,
+              + "def " + impl_name(f.name) + "(" + params_text(f.params, 0) + ") -> " + py_type(f.ret) + ":\n" + body + attached(cx0, f),
               n2)
       }
   }
@@ -1740,9 +1753,177 @@ fn gen_body(cx: Cx, f: typed.TFn, n: nat) -> Out {
   match pre_checks(cx, f, n) {
     Out(pre, n1) =>
       match f.body {
-        TExprBody(e) => match gen_stmt(cx, f, "    ", typed.TStmt(typed.TReturn(e), e.start, e.stop), n1) { Out(b, n2) => Out(pre + b, n2) },
+        TExprBody(e) =>
+          if typed.is_promise(f.name) { Out(pre + chosen(f), n1) }
+          else { match gen_stmt(cx, f, "    ", typed.TStmt(typed.TReturn(e), e.start, e.stop), n1) { Out(b, n2) => Out(pre + b, n2) } },
         TStmtBody(items) => match gen_block(cx, f, "    ", holder(items), 0, n1) { Out(b, n2) => Out(pre + b, n2) },
       }
+  }
+}
+
+// --- interfaces ----------------------------------------------------------------------------------------
+
+// The implementations of a function of an interface, by class: a table of its own in the module of the
+// interface. The classes are its keys: one written in Python is not in it.
+fn table_of(f: string) -> string {
+  "_quod_i_" + dunder(f)
+}
+
+// A function of an interface: the class of `self` has the implementation, or is none that quod proved.
+fn chosen(f: typed.TFn) -> string {
+  if len(f.params) == 0 { "" }
+  else {
+    "    _quod_chosen = " + table_of(f.name) + ".get(_quod_type(" + py_name(f.params[0].name) + "))\n"
+    + "    if _quod_chosen is None:\n"
+    + "        raise _quod_TypeError(_quod_type(" + py_name(f.params[0].name) + ").__name__ + \" is not an implementation of "
+    + typed.interface_of(f.name) + " that quod has proved\")\n"
+    + "    return _quod_chosen(" + args_plain(f.params, 0) + ")\n"
+  }
+}
+
+// `of_module(cx, n)` before a name of the module of the type n, if it is not this one.
+fn of_module(cx: Cx, n: string) -> string {
+  if has_module(n) && !(n in cx.local) { "_quod_m_" + module_of(n) + "." } else { "" }
+}
+
+// The implementation, under each class of its type.
+fn registered(cx: Cx, f: typed.TFn, n: string, k: nat) -> string
+  requires n in cx.d
+  decreases len(cx.d[n].cases) - k
+{
+  if k >= len(cx.d[n].cases) { "" }
+  else {
+    of_module(cx, interface_of(cx.d, sorted_keys(cx.d), f, 0)) + table_of(typed.promise_of(f.name)) + "[" + qualified(cx, n, case_class(cx.d, n, k)) + "] = " + impl_name(f.name) + "\n"
+    + registered(cx, f, n, k + 1)
+  }
+}
+
+fn args_plain(ps: seq<typed.TParam>, k: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { "" } else { comma(k) + py_name(ps[k].name) + args_plain(ps, k + 1) }
+}
+
+// After an implementation, the interface is given it. A class of another module does not inherit from the
+// interface, which its module does not know: it is given the method too.
+fn attached(cx: Cx, f: typed.TFn) -> string {
+  if !typed.is_implementation(f.name) || len(f.params) == 0 { "" }
+  else {
+    "\n\n" + (if data_of(f.params[0].ty) in cx.d { registered(cx, f, data_of(f.params[0].ty), 0) } else { "" })
+    + (if data_of(f.params[0].ty) in cx.local || has_field(cx.d, data_of(f.params[0].ty), typed.method_of(f.name)) { "" }
+       else { given(cx, f, interface_of(cx.d, sorted_keys(cx.d), f, 0)) })
+  }
+}
+
+fn given(cx: Cx, f: typed.TFn, iface: string) -> string {
+  if len(f.params) == 0 { "" }
+  else {
+    class_of(cx.local, data_of(f.params[0].ty)) + "." + py_name(typed.method_of(f.name)) + " = "
+    + class_of(cx.local, iface) + "." + py_name(typed.method_of(f.name)) + "\n"
+  }
+}
+
+// The class of a type, through its module if it is not one of these.
+fn class_of(local: set<string>, n: string) -> string {
+  if has_module(n) && !(n in local) { "_quod_m_" + module_of(n) + "." + py_name(short_name(n)) } else { py_name(short_name(n)) }
+}
+
+fn has_field(d: map<string, typed.Data>, n: string, field: string) -> bool {
+  n in d && cases_field(d[n].cases, field, 0)
+}
+
+fn cases_field(cs: seq<typed.DCase>, field: string, k: nat) -> bool
+  decreases len(cs) - k
+{
+  k < len(cs) && (named_field(cs[k].fields, field, 0) || cases_field(cs, field, k + 1))
+}
+
+fn named_field(fs: seq<typed.DField>, field: string, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && (fs[k].name == field || named_field(fs, field, k + 1))
+}
+
+// The interface, by its full name, that the function f of an implementation is for ("" for none).
+fn interface_of(d: map<string, typed.Data>, names: seq<string>, f: typed.TFn, k: nat) -> string
+  decreases len(names) - k
+{
+  if k >= len(names) || len(f.params) == 0 { "" }
+  else if names[k] in d && typed.is_interface(d[names[k]]) && short_name(names[k]) == typed.interface_of(typed.promise_of(f.name)) && holds_case(d[names[k]].cases, f.params[0].ty, 0) { names[k] }
+  else { interface_of(d, names, f, k + 1) }
+}
+
+fn holds_case(cs: seq<typed.DCase>, t: typed.Ty, k: nat) -> bool
+  decreases len(cs) - k
+{
+  k < len(cs) && ((len(cs[k].fields) == 1 && cs[k].fields[0].ty == t) || holds_case(cs, t, k + 1))
+}
+
+// The interfaces that the type n implements in this module (every type for ""), each once.
+fn interfaces_here(d: map<string, typed.Data>, fs: seq<typed.TFn>, n: string, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else if typed.is_implementation(fs[k].name) && len(fs[k].params) > 0 && (n == "" || data_of(fs[k].params[0].ty) == n)
+          && !has_text(acc, interface_of(d, sorted_keys(d), fs[k], 0), 0) {
+    interfaces_here(d, fs, n, k + 1, acc + [interface_of(d, sorted_keys(d), fs[k], 0)])
+  }
+  else { interfaces_here(d, fs, n, k + 1, acc) }
+}
+
+fn classes_of(local: set<string>, ns: seq<string>, k: nat) -> seq<string>
+  decreases len(ns) - k
+{
+  if k >= len(ns) { [] } else { [class_of(local, ns[k])] + classes_of(local, ns, k + 1) }
+}
+
+// The class of an interface: its functions are methods, which check their arguments and run the
+// implementation of the class of `self`. A class written in Python has none that quod proved.
+fn interfaces_text(cx: Cx, v: typed.TProgram, all: bool, k: nat) -> string
+  decreases len(v.types) - k
+{
+  if k >= len(v.types) { "" }
+  else if typed.is_interface(v.types[k]) {
+    "\n\nclass " + py_name(short_name(v.types[k].name)) + ":\n    \"\"\"An interface: every implementation written in Quod is proved to keep its promises.\"\"\"\n"
+    + promises_text(cx, v.fns, short_name(v.types[k].name), all, 0) + "\n\n" + tables_text(v.fns, short_name(v.types[k].name), 0) + interfaces_text(cx, v, all, k + 1)
+  }
+  else { interfaces_text(cx, v, all, k + 1) }
+}
+
+fn promises_text(cx: Cx, fs: seq<typed.TFn>, iface: string, all: bool, k: nat) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { "" }
+  else if typed.is_promise(fs[k].name) && typed.interface_of(fs[k].name) == iface && len(fs[k].params) > 0 {
+    "\n    def " + py_name(typed.method_of(fs[k].name)) + "(" + py_name(fs[k].params[0].name) + typed_params(fs[k].params, 1) + ") -> " + py_type(fs[k].ret) + ":\n"
+    + (if len(doc_lines(cx, fs[k], all)) == 0 { "" } else { "        \"\"\"" + joined(doc_lines(cx, fs[k], all), "\n        ") + "\"\"\"\n" })
+    + "        return _quod_b_" + dunder(fs[k].name) + "(" + args_plain(fs[k].params, 0) + ")\n"
+    + promises_text(cx, fs, iface, all, k + 1)
+  }
+  else { promises_text(cx, fs, iface, all, k + 1) }
+}
+
+fn tables_text(fs: seq<typed.TFn>, iface: string, k: nat) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { "" }
+  else { (if typed.is_promise(fs[k].name) && typed.interface_of(fs[k].name) == iface { table_of(fs[k].name) + " = {}\n" } else { "" }) + tables_text(fs, iface, k + 1) }
+}
+
+fn typed_params(ps: seq<typed.TParam>, k: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { "" } else { ", " + py_name(ps[k].name) + ": " + py_type(ps[k].ty) + typed_params(ps, k + 1) }
+}
+
+// Its choice is made by the classes: the functions it would call are not named.
+fn without_choice(fs: seq<typed.TFn>, k: nat) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else {
+    [if typed.is_promise(fs[k].name) { with_body(fs[k], typed.TExprBody(typed.TExpr(typed.KBool(true), typed.TBool, fs[k].start, fs[k].stop))) } else { fs[k] }]
+    + without_choice(fs, k + 1)
   }
 }
 
@@ -1795,41 +1976,66 @@ fn types_hold_char(d: map<string, typed.Data>, ts: seq<typed.Data>, k: nat) -> b
   k < len(ts) && (holds_char(d, typed.TData(ts[k].name)) || types_hold_char(d, ts, k + 1))
 }
 
+// The classes that a type of this module inherits from.
+struct Bases {
+  local: set<string>,
+  fns: seq<typed.TFn>,
+}
+
+fn bases_text(d: map<string, typed.Data>, b: Bases, n: string) -> string {
+  let cs = classes_of(b.local, interfaces_here(d, b.fns, n, 0, []), 0);
+  if len(cs) == 0 { "" } else { "(" + joined(cs, ", ") + ")" }
+}
+
+// A field named like a function of an interface of the class: without this, a dataclass would take the
+// inherited method for the default value of the field.
+fn own_field(b: Bases, n: string, field: string) -> string {
+  if is_inherited(b.fns, n, field, 0) { " = _quod_field()" } else { "" }
+}
+
+fn is_inherited(fs: seq<typed.TFn>, n: string, field: string, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && ((typed.is_implementation(fs[k].name) && typed.method_of(fs[k].name) == field && len(fs[k].params) > 0 && data_of(fs[k].params[0].ty) == n)
+                  || is_inherited(fs, n, field, k + 1))
+}
+
 // The classes of the data types, each after those it holds: a class for an enum, a frozen dataclass for
 // each case, which checks what its fields' types promise and keeps a copy of a list it is given.
-fn types_text(d: map<string, typed.Data>, ts: seq<typed.Data>, k: nat, defined: set<string>) -> string
+fn types_text(d: map<string, typed.Data>, b: Bases, ts: seq<typed.Data>, k: nat, defined: set<string>) -> string
   decreases len(ts) - k
 {
   if k >= len(ts) { "" }
+  else if typed.is_interface(ts[k]) { types_text(d, b, ts, k + 1, add(defined, ts[k].name)) }
   else {
-    (if ts[k].is_struct { "" } else { "\n\nclass " + py_name(short_name(ts[k].name)) + ":\n    pass\n" })
-    + cases_text(d, ts[k], 0, defined)
-    + types_text(d, ts, k + 1, add(defined, ts[k].name))
+    (if ts[k].is_struct { "" } else { "\n\nclass " + py_name(short_name(ts[k].name)) + bases_text(d, b, ts[k].name) + ":\n    pass\n" })
+    + cases_text(d, b, ts[k], 0, defined)
+    + types_text(d, b, ts, k + 1, add(defined, ts[k].name))
   }
 }
 
-fn cases_text(d: map<string, typed.Data>, t: typed.Data, k: nat, defined: set<string>) -> string
+fn cases_text(d: map<string, typed.Data>, b: Bases, t: typed.Data, k: nat, defined: set<string>) -> string
   decreases len(t.cases) - k
 {
   if k >= len(t.cases) { "" }
   else {
-    "\n\n@_quod_dataclass(frozen=True)\nclass " + case_class(d, t.name, k) + (if t.is_struct { "" } else { "(" + py_name(short_name(t.name)) + ")" }) + ":\n"
+    "\n\n@_quod_dataclass(frozen=True)\nclass " + case_class(d, t.name, k) + (if t.is_struct { bases_text(d, b, t.name) } else { "(" + py_name(short_name(t.name)) + ")" }) + ":\n"
     + (if len(t.cases[k].fields) == 0 { "    pass\n" } else { "" })
-    + fields_text(d, t.cases[k].fields, 0, defined)
+    + fields_text(d, b, t.name, t.cases[k].fields, 0, defined)
     + post_init(post_lines(d, t.cases[k], 0))
     + "\n\n_quod_c_" + case_class(d, t.name, k) + " = " + case_class(d, t.name, k) + "\n"
-    + cases_text(d, t, k + 1, defined)
+    + cases_text(d, b, t, k + 1, defined)
   }
 }
 
-fn fields_text(d: map<string, typed.Data>, fs: seq<typed.DField>, k: nat, defined: set<string>) -> string
+fn fields_text(d: map<string, typed.Data>, b: Bases, n: string, fs: seq<typed.DField>, k: nat, defined: set<string>) -> string
   decreases len(fs) - k
 {
   if k >= len(fs) { "" }
   else {
     "    " + py_name(fs[k].name) + ": "
-    + (if holds_later(d, fs[k].ty, defined) { "\"" + py_type(fs[k].ty) + "\"" } else { py_type(fs[k].ty) }) + "\n"
-    + fields_text(d, fs, k + 1, defined)
+    + (if holds_later(d, fs[k].ty, defined) { "\"" + py_type(fs[k].ty) + "\"" } else { py_type(fs[k].ty) }) + own_field(b, n, fs[k].name) + "\n"
+    + fields_text(d, b, n, fs, k + 1, defined)
   }
 }
 
@@ -1879,13 +2085,14 @@ fn quoted(xs: seq<string>, k: nat) -> seq<string>
 fn public_names(fs: seq<typed.TFn>, k: nat) -> seq<string>
   decreases len(fs) - k
 {
-  if k >= len(fs) { [] } else if fs[k].is_private { public_names(fs, k + 1) } else { [py_name(fs[k].name)] + public_names(fs, k + 1) }
+  if k >= len(fs) { [] } else if fs[k].is_private || is_hidden(fs[k].name) { public_names(fs, k + 1) } else { [py_name(fs[k].name)] + public_names(fs, k + 1) }
 }
 
 fn data_names(d: map<string, typed.Data>, ts: seq<typed.Data>, k: nat) -> seq<string>
   decreases len(ts) - k
 {
   if k >= len(ts) { [] }
+  else if typed.is_interface(ts[k]) { [py_name(short_name(ts[k].name))] + data_names(d, ts, k + 1) }
   else { (if ts[k].is_struct { [] } else { [py_name(short_name(ts[k].name))] }) + class_names(d, ts[k], 0) + data_names(d, ts, k + 1) }
 }
 
@@ -1897,20 +2104,23 @@ fn class_names(d: map<string, typed.Data>, t: typed.Data, k: nat) -> seq<string>
 
 // The Python module of a view: `checks` are the functions checked at run time (--runtime-checks),
 // `all` checks every requires at the boundary, quantified ones included.
-fn generate(d: map<string, typed.Data>, version: string, source: string, v: typed.TProgram, checks: set<string>, all: bool) -> string {
+fn generate(d: map<string, typed.Data>, version: string, source: string, v0: typed.TProgram, checks: set<string>, all: bool) -> string {
+  let v = typed.TProgram(v0.types, without_choice(v0.fns, 0));
+  let cx = Cx(d, checks, names_set(type_names(v.types, 0), 0), false, set_of([]));
+  let mods = called_modules(v, interfaces_here(d, v.fns, "", 0, []));
   "# Generated by quod " + version + " from " + source + ". Do not edit.\n"
   + (if len(sorted(checks)) == 0 { "# Every contract below was proved; none is checked at run time.\n" }
      else { "# WARNING: not fully proved (--runtime-checks): " + joined(sorted(checks), ", ") + "\n" })
   + (if len(lemma_names(v.fns, 0)) == 0 { "" } else { "# Lemmas are proofs, not code, and are not generated: " + joined(lemma_names(v.fns, 0), ", ") + "\n" })
   + "from __future__ import annotations\n\n"
-  + imports_text(called_modules(v), 0)
-  + (if len(called_modules(v)) == 0 { "" } else { "\n" })
+  + imports_text(mods, 0)
+  + (if len(mods) == 0 { "" } else { "\n" })
   + prelude()
   + (if len(sorted(checks)) == 0 { "" } else { fit_prelude() })
   + (if fns_hold_char(d, v.fns, 0) || types_hold_char(d, v.types, 0) { text_prelude() } else { "" })
-  + (if len(v.types) == 0 { "" } else { data_prelude() + types_text(d, v.types, 0, set_of([])) })
+  + (if len(v.types) == 0 { "" } else { data_prelude() + interfaces_text(cx, v, all, 0) + (if len(interfaces_here(d, v.fns, "", 0, [])) == 0 { "" } else { "\n\nfrom dataclasses import field as _quod_field\n" }) + types_text(d, Bases(cx.local, v.fns), v.types, 0, set_of([])) })
   + "\n\n__all__ = [" + joined(quoted(public_names(code_fns(v.fns, 0), 0) + data_names(d, v.types, 0), 0), ", ") + "]\n"
-  + gen_fns(Cx(d, checks, names_set(type_names(v.types, 0), 0), false, set_of([])), code_fns(v.fns, 0), all, 0, 0)
+  + gen_fns(cx, code_fns(v.fns, 0), all, 0, 0)
 }
 
 // The code of module m ("" for the file itself) of a checked program, as `quod build` writes it: proved

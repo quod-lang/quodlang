@@ -1,6 +1,6 @@
 # Interfaces à contrats : note de conception
 
-État : **`quod check` et `quod run` marchent dans le compilateur écrit en Quod** (étape 1) ; pas encore de génération de code, et rien n'est publié. Décidé le 2026-12-17 : une interface est **fermée par défaut**, et une liberté s'écrit (`open`). Le but : écrire une fonction qui marche pour toutes les implémentations d'une règle, et la prouver une seule fois. Pas d'héritage.
+État : **les étapes 1 et 2 sont faites dans le compilateur écrit en Quod** : vérification, exécution, Python, C#, Rust et scellé. Rien n'est publié. Décidé le 2026-12-17 : une interface est **fermée par défaut**, et une liberté s'écrit (`open`). Le but : écrire une fonction qui marche pour toutes les implémentations d'une règle, et la prouver une seule fois. Pas d'héritage.
 
 ## La règle : fermée par défaut
 
@@ -84,6 +84,9 @@ Aucun outil ne devine une exigence à laquelle personne n'a pensé : le compilat
 
 - **L'appelant ne voit que l'interface** : le solveur ne reçoit pas la définition de la fonction qui choisit.
 - **La complétude est demandée une fois**, à l'interface pour une fonction fermée, à chaque implémentation pour une fonction ouverte.
+- **En Python**, l'interface est une classe dont héritent les types, et une table par fonction associe chaque classe à son implémentation prouvée. En C#, la fonction qui choisit teste les classes connues. En Rust, l'`enum` reste, avec un `From` par type. Une classe écrite à la main en Python ou en C# est refusée à l'appel.
+- **Le scellé** garde les fonctions de l'interface avec leurs `property`, pas les implémentations : une promesse plus forte est une proposition prouvée, une plus faible est refusée.
+- **Un type n'implémente pas deux interfaces de même nom** venues de deux modules : leurs implémentations porteraient le même nom.
 - **Les programmes d'essai** sont dans `tests/interfaces`, leurs réponses dans `tools/answers.json` (`python tools/compare.py`).
 
 ## Ce que ça touche

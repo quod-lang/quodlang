@@ -179,6 +179,11 @@ fn is_implementation(n: string) -> bool {
   dollars(n, 0) == 2
 }
 
+// Is this type the hidden one of an interface?
+fn is_interface(d: Data) -> bool {
+  !d.is_struct && len(d.cases) > 0 && is_implementation(d.cases[0].name)
+}
+
 // The function these names are about: `price`.
 fn method_of(n: string) -> string {
   second(strings.split(n, '$'))

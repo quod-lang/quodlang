@@ -35,6 +35,10 @@ fn owner_of(n: string) -> string {
   if strings.find(n, ".") >= 0 { n[..strings.find(n, ".")] } else { "" }
 }
 
+fn unowned(n: string) -> string {
+  if strings.find(n, ".") >= 0 { n[strings.find(n, ".") + 1..] } else { n }
+}
+
 fn case_name(iface: string, target: string) -> string {
   iface + "$as$" + target
 }
@@ -269,6 +273,9 @@ fn about_impl(x: tree.Implementation, message: string) -> seq<typed.Diag> {
 
 fn impl_error(p: tree.Program, x: tree.Implementation, k: nat) -> seq<typed.Diag> {
   if implemented_before(p.impls, x, k, 0) { about_impl(x, "'" + x.target + "' already implements '" + x.iface + "'") }
+  else if same_name_before(p.impls, x, k, 0) {
+    about_impl(x, "'" + x.target + "' already implements another interface named '" + unowned(x.iface) + "': rename one of the two")
+  }
   else if !is_type(p.types, x.target, 0) { about_impl(x, "'" + x.target + "' is not a struct or an enum of the program: an interface is implemented by one, which is not generic") }
   else {
     match interface_named(p.interfaces, x.iface, 0) {
@@ -282,6 +289,13 @@ fn implemented_before(xs: seq<tree.Implementation>, x: tree.Implementation, k: n
   decreases len(xs) - j
 {
   j < k && j < len(xs) && ((xs[j].iface == x.iface && xs[j].target == x.target) || implemented_before(xs, x, k, j + 1))
+}
+
+// Two interfaces of one name, of two modules, for one type: their implementations would have one name.
+fn same_name_before(xs: seq<tree.Implementation>, x: tree.Implementation, k: nat, j: nat) -> bool
+  decreases len(xs) - j
+{
+  j < len(xs) && j < k && ((xs[j].iface != x.iface && unowned(xs[j].iface) == unowned(x.iface) && xs[j].target == x.target) || same_name_before(xs, x, k, j + 1))
 }
 
 fn is_type(ts: seq<tree.TypeDecl>, n: string, k: nat) -> bool

@@ -1,0 +1,12 @@
+// two interfaces of one name, of two modules, for one type
+import rate
+import in_data
+
+struct Both { off: nat }
+
+implement rate.Rate for Both {
+  fn price(self, base: nat) -> nat { 0 }
+}
+implement in_data.Rate for Both {
+  fn price(self, base: nat) -> nat { 0 }
+}

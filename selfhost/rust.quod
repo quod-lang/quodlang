@@ -36,7 +36,7 @@ fn not_raw(n: string) -> bool {
 fn rs_name(n: string) -> string {
   if not_raw(n) || strings.starts_with(n, "quod_") { n + "__q" }
   else if rs_keyword(n) { "r#" + n }
-  else { n }
+  else { codegen.dunder(n) }
 }
 
 // The Rust items of the generated code that a type or a case of the program could hide: if one of
@@ -75,6 +75,19 @@ fn path_of(cx: Cx, m: string, name: string) -> string {
 // The name of a data type in Rust (a copy of a generic has its own: `Option_int`).
 fn type_name(cx: Cx, n: string) -> string {
   path_of(cx, module_part(n), rs_name(codegen.short_name(n)))
+}
+
+// The name of a case in Rust. That of an interface is its implementation: `Reduced`, after the module of
+// the type when it is not the one of the interface.
+fn variant(cx: Cx, owner: string, n: string) -> string {
+  if !typed.is_implementation(n) { rs_name(codegen.short_name(n)) }
+  else { implementation_name(cx, owner, typed.third(strings.split(n, '$'))) }
+}
+
+fn implementation_name(cx: Cx, owner: string, t: string) -> string {
+  if t == "" { "Nobody" }
+  else if module_part(t) == module_part(owner) { rs_name(codegen.short_name(t)) }
+  else { (if module_part(t) == "" { cx.root } else { module_part(t) }) + "__" + codegen.short_name(t) }
 }
 
 fn vec_name(cx: Cx) -> string {
@@ -265,7 +278,7 @@ fn case_lines(cx: Cx, owner: string, cs: seq<typed.DCase>, k: nat) -> string
 {
   if k >= len(cs) { "" }
   else {
-    "    " + rs_name(codegen.short_name(cs[k].name))
+    "    " + variant(cx, owner, cs[k].name)
     + (if len(cs[k].fields) == 0 { ",\n" } else { " {\n" + field_lines(cx, owner, cs[k].fields, "        ", 0) + "    },\n" })
     + case_lines(cx, owner, cs, k + 1)
   }
@@ -279,7 +292,21 @@ fn data_decl(cx: Cx, d: typed.Data) -> string {
        "pub struct " + type_name(cx, d.name) + " {\n"
        + (if len(d.cases) > 0 { field_lines(cx, d.name, d.cases[0].fields, "    pub ", 0) } else { "" }) + "}\n"
      }
-     else { "pub enum " + type_name(cx, d.name) + " {\n" + case_lines(cx, d.name, sorted_cases(d.cases, 0, []), 0) + "}\n" })
+     else { "pub enum " + type_name(cx, d.name) + " {\n" + case_lines(cx, d.name, sorted_cases(d.cases, 0, []), 0) + "}\n" + (if typed.is_interface(d) { conversions(cx, d, 0) } else { "" }) })
+}
+
+// A value of a type is one of each interface it implements: `Rate::from(reduced)`.
+fn conversions(cx: Cx, d: typed.Data, k: nat) -> string
+  decreases len(d.cases) - k
+{
+  if k >= len(d.cases) { "" }
+  else if len(d.cases[k].fields) != 1 { conversions(cx, d, k + 1) }
+  else {
+    "\nimpl From<" + rs_type(cx, d.cases[k].fields[0].ty) + "> for " + type_name(cx, d.name) + " {\n    fn from(value: " + rs_type(cx, d.cases[k].fields[0].ty) + ") -> Self { "
+    + type_name(cx, d.name) + "::" + variant(cx, d.name, d.cases[k].name) + " { value"
+    + (if holds_by_value(cx, d.name, d.cases[k].fields[0].ty) { ": " + box_name(cx) + "::new(value)" } else { "" }) + " } }\n}\n"
+    + conversions(cx, d, k + 1)
+  }
 }
 
 // --- expressions -------------------------------------------------------------------------------
@@ -603,7 +630,7 @@ fn callee_module(cx: Cx, f: string) -> string {
 }
 
 fn callee_full(cx: Cx, f: string) -> string {
-  if !codegen.has_module(f) && cx.current != "" { cx.current + "." + f } else { f }
+  if !codegen.has_module(f) && cx.current != "" { cx.current + "." + f } else if strings.starts_with(f, ".") { codegen.short_name(f) } else { f }
 }
 
 // Part k of a list of values: a field of a value of a case (boxed when it holds its own type), an
@@ -634,10 +661,10 @@ fn cons_text(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, c: nat) -> string
   if data_name(cx, e.ty) == "" { "" }
   else if cx.data[data_name(cx, e.ty)].is_struct { type_name(cx, data_name(cx, e.ty)) + " { " + items(cx, sc, n, e, 0) + " }" }
   else if len(case_of(cx, data_name(cx, e.ty), c).fields) == 0 {
-    type_name(cx, data_name(cx, e.ty)) + "::" + rs_name(codegen.short_name(case_of(cx, data_name(cx, e.ty), c).name))
+    type_name(cx, data_name(cx, e.ty)) + "::" + variant(cx, data_name(cx, e.ty), case_of(cx, data_name(cx, e.ty), c).name)
   }
   else {
-    type_name(cx, data_name(cx, e.ty)) + "::" + rs_name(codegen.short_name(case_of(cx, data_name(cx, e.ty), c).name)) + " { " + items(cx, sc, n, e, 0) + " }"
+    type_name(cx, data_name(cx, e.ty)) + "::" + variant(cx, data_name(cx, e.ty), case_of(cx, data_name(cx, e.ty), c).name) + " { " + items(cx, sc, n, e, 0) + " }"
   }
 }
 
@@ -731,7 +758,7 @@ fn value(cx: Cx, sc: Sc, n: nat, e: typed.TExpr) -> string
          + as_ty(cx, sc with { refs: remove(sc.refs, v), moves: set_of([]) }, n_at(cx, e, n, 1), hi, typed.TInt) + "))"
        })
       + quant_word(q) + "(|" + rs_name(v) + "| " + value(cx, sc with { refs: remove(sc.refs, v), moves: set_of([]) }, n_at(cx, e, n, 2), b) + ")",
-    KCall(f, _) => path_of(cx, callee_module(cx, f), "quod_f_" + codegen.short_name(f)) + "(" + items(cx, sc, n, e, 0) + ")",
+    KCall(f, _) => path_of(cx, callee_module(cx, f), "quod_f_" + codegen.dunder(codegen.short_name(f))) + "(" + items(cx, sc, n, e, 0) + ")",
     KNeg(x) =>
       if is_integer(e.ty) && cx.big { "quod_rt::neg(" + ref_as(cx, sc, n, x, e.ty) + ")" }
       else if !is_integer(e.ty) && sc.checking {
@@ -790,7 +817,7 @@ fn arm(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, k: nat) -> string
 {
   // a struct is matched by its name alone
   (if match_data(cx, e) in cx.data && cx.data[match_data(cx, e)].is_struct { type_name(cx, match_data(cx, e)) }
-   else { type_name(cx, match_data(cx, e)) + "::" + rs_name(codegen.short_name(case_of(cx, match_data(cx, e), arm_at(e, k).case).name)) })
+   else { type_name(cx, match_data(cx, e)) + "::" + variant(cx, match_data(cx, e), case_of(cx, match_data(cx, e), arm_at(e, k).case).name) })
   + (if !any_bound(arm_at(e, k).names, 0) {
        if len(case_of(cx, match_data(cx, e), arm_at(e, k).case).fields) == 0 && !(match_data(cx, e) in cx.data && cx.data[match_data(cx, e)].is_struct) { "" } else { " { .. }" }
      }
@@ -1001,7 +1028,7 @@ fn check(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, indent: string, e: typed.TExpr, w
   }
   else {
     Out(indent + "if !" + place(cx, sc, p.n, e) + " { panic!(\"{}" + shown_format(shown(cx, f, what), 0) + "\", \""
-        + escaped('"', codes(f.name + ": " + what + " `" + codegen.etext(cx.data, e) + "` does not hold (not proved by quod: checked at run time)", 0))
+        + escaped('"', codes(typed.shown(f.name + ": " + what + " `" + codegen.etext(cx.data, e)) + "` does not hold (not proved by quod: checked at run time)", 0))
         + "\"" + shown_values(shown(cx, f, what), 0) + "); }\n",
         sc, after(cx, p, e))
   }
@@ -1347,7 +1374,7 @@ fn boundary(es: seq<typed.TExpr>, cheap: bool, k: nat) -> seq<typed.TExpr>
 fn doc_lines(cx: Cx, es: seq<typed.TExpr>, head: string, tail: string, k: nat) -> seq<string>
   decreases len(es) - k
 {
-  if k >= len(es) { [] } else { [head + codegen.etext(cx.data, es[k]) + tail] + doc_lines(cx, es, head, tail, k + 1) }
+  if k >= len(es) { [] } else { [head + typed.shown(codegen.etext(cx.data, es[k])) + tail] + doc_lines(cx, es, head, tail, k + 1) }
 }
 
 fn nat_list_lines(ps: seq<typed.TParam>, k: nat) -> seq<string>
@@ -1389,7 +1416,7 @@ fn nat_asserts(cx: Cx, f: typed.TFn, k: nat) -> string
   if k >= len(f.params) { "" }
   else if f.params[k].ty == typed.TNat {
     "    assert!(" + (if cx.big { "!" + rs_name(f.params[k].name) + ".is_negative()" } else { rs_name(f.params[k].name) + " >= 0" })
-    + ", \"" + f.name + ": argument " + f.params[k].name + " must be >= 0\");\n" + nat_asserts(cx, f, k + 1)
+    + ", \"" + typed.shown(f.name) + ": argument " + f.params[k].name + " must be >= 0\");\n" + nat_asserts(cx, f, k + 1)
   }
   else { nat_asserts(cx, f, k + 1) }
 }
@@ -1400,20 +1427,43 @@ fn requires_asserts(cx: Cx, sc: Sc, p: Pos, f: typed.TFn, es: seq<typed.TExpr>, 
   if k >= len(es) { Out(acc, sc, p) }
   else {
     requires_asserts(cx, sc, after(cx, p, es[k]), f, es, k + 1,
-                     acc + "    assert!(" + value(cx, sc, p.n, es[k]) + ", \"" + format_text(f.name + ": requires " + codegen.etext(cx.data, es[k]), 0) + "\");\n")
+                     acc + "    assert!(" + value(cx, sc, p.n, es[k]) + ", \"" + format_text(typed.shown(f.name + ": requires " + codegen.etext(cx.data, es[k])), 0) + "\");\n")
   }
 }
 
 // The public function: its contracts as documentation, then what is cheap to check of its requires,
 // then the call of the implementation.
 fn public_fn(cx: Cx, p: Pos, d: typed.TFn, f: typed.TFn) -> Out {
+  if typed.is_promise(d.name) && len(d.params) > 0 { method_end(rs_type(cx, d.params[0].ty), public_part(cx, p, d, f, method_head(cx, d))) }
+  else { public_part(cx, p, d, f, "pub " + signature(cx, f, rs_name(f.name)) + " {\n") }
+}
+
+// A function of an interface is a method of its type.
+fn method_head(cx: Cx, d: typed.TFn) -> string {
+  if len(d.params) == 0 { "" }
+  else {
+    "pub fn " + method_name(typed.method_of(d.name)) + "(&self" + (if len(d.params) == 1 { "" } else { ", " }) + param_list(cx, d.params[1..], 0)
+    + ") -> " + rs_type(cx, d.ret) + " {\n    let " + rs_name(d.params[0].name) + " = self;\n"
+  }
+}
+
+// A method of this name would be taken for the one of a trait that the generated code uses.
+fn method_name(n: string) -> string {
+  if n in set_of(["clone", "eq", "ne", "cmp", "partial_cmp", "hash", "fmt", "into", "from", "to_owned", "borrow", "max", "min", "lt", "le", "gt", "ge"]) { n + "__q" } else { rs_name(n) }
+}
+
+fn method_end(t: string, o: Out) -> Out {
+  Out("impl " + t + " {\n    " + strings.join(strings.split(strings.trim(o.text), '\n'), "\n    ") + "\n}\n\n", o.sc, o.p)
+}
+
+fn public_part(cx: Cx, p: Pos, d: typed.TFn, f: typed.TFn, head: string) -> Out {
   public_end(f, doc_text(doc(cx, d) + (if len(doc(cx, d)) > 0 { ["(proved by quod)"] } else { [] }), 0)
-                + "pub " + signature(cx, f, rs_name(f.name)) + " {\n" + nat_asserts(cx, d, 0),
+                + head + nat_asserts(cx, d, 0),
              requires_asserts(cx, Sc(ref_params(cx, d.params, set_of([]), 0), map_of([]), false, set_of([])), p, d, boundary(d.pre, true, 0), 0, ""))
 }
 
 fn public_end(f: typed.TFn, head: string, o: Out) -> Out {
-  Out(head + o.text + "    quod_f_" + f.name + "(" + arg_list(f.params, 0) + ")\n}\n\n", o.sc, o.p)
+  Out(head + o.text + "    quod_f_" + codegen.dunder(f.name) + "(" + arg_list(f.params, 0) + ")\n}\n\n", o.sc, o.p)
 }
 
 // A parameter the body changes (a tail call made a loop) becomes a local of its own.
@@ -1531,7 +1581,7 @@ fn impl_fn(cx: Cx, p: Pos, f: typed.TFn, checked: bool) -> Out {
   body_text(cx, f,
             with_text(checks_if(cx, Sc(ref_params(cx, f.params, assigned(f), 0), put(param_types(f.params, 0, map_of([])), "quod result", f.ret), checked, set_of([])), p,
                                 f, "    ", f.pre, "precondition"),
-                      (if memo(cx, f, checked) { signature(cx, f, "quod_v_" + f.name) } else { "pub(super) " + signature(cx, f, "quod_f_" + f.name) })
+                      (if memo(cx, f, checked) { signature(cx, f, "quod_v_" + f.name) } else { "pub(super) " + signature(cx, f, "quod_f_" + codegen.dunder(f.name)) })
                       + " {\n" + param_copies(cx, f.params, assigned(f), 0)))
 }
 
@@ -1544,7 +1594,7 @@ fn memo(cx: Cx, f: typed.TFn, checked: bool) -> bool {
 fn memo_text(cx: Cx, f: typed.TFn, checked: bool) -> string {
   if !memo(cx, f, checked) { "" }
   else {
-    "pub(super) " + signature(cx, f, "quod_f_" + f.name) + " {\n"
+    "pub(super) " + signature(cx, f, "quod_f_" + codegen.dunder(f.name)) + " {\n"
     + "    thread_local! { static QUOD_ONCE: ::std::cell::OnceCell<" + rs_type(cx, f.ret) + "> = ::std::cell::OnceCell::new(); }\n"
     + "    QUOD_ONCE.with(|c| c.get_or_init(quod_v_" + f.name + ").clone())\n}\n"
   }
@@ -1557,7 +1607,7 @@ fn with_text(o: Out, head: string) -> Out {
 // A function of the module: for a public one, `name`, which checks what is cheap to check of its
 // requires, then calls the implementation; the implementation, which the other modules call too.
 fn function(cx: Cx, p: Pos, d: typed.TFn, checks: set<string>) -> Out {
-  if d.is_private { fn_end(impl_fn(cx, p, runs_as(cx, d, checks), d.name in checks), memo_text(cx, runs_as(cx, d, checks), d.name in checks)) }
+  if d.is_private || typed.is_implementation(d.name) { fn_end(impl_fn(cx, p, runs_as(cx, d, checks), d.name in checks), memo_text(cx, runs_as(cx, d, checks), d.name in checks)) }
   else { fn_rest(cx, d, checks, public_fn(cx, p, d, runs_as(cx, d, checks))) }
 }
 
@@ -1696,7 +1746,42 @@ fn functions_next(cx: Cx, fs: seq<typed.TFn>, checks: set<string>, k: nat, acc: 
 // The Rust module of one Quod module (`m`, "" for the root file, whose Rust module is `root`) from its
 // view (codegen.module_view) in the whole program, or the refusal.
 fn generate_in(file: string, prog: typed.TProgram, whole: typed.TProgram, checks: set<string>, m: string, root: string, big: bool, version: string) -> option.Result<string, string> {
-  module_text(file, prog, checks, version, Cx(m, root, big, plain_std(prog), codegen.data_map(whole.types, 0, map_of([])), sig_map(whole.fns, 0, map_of([]))))
+  module_text(file, typed.TProgram(prog.types, choices(prog.fns, whole.fns, m, 0)), checks, version, Cx(m, root, big, plain_std(prog), codegen.data_map(whole.types, 0, map_of([])), sig_map(whole.fns, 0, map_of([]))))
+}
+
+// The functions of interfaces with the calls of the whole program: in a module seen alone, a function of
+// the root file and one of its own could have the same name. `.f` is the f of the root file.
+fn choices(fs: seq<typed.TFn>, whole: seq<typed.TFn>, m: string, k: nat) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else { [if typed.is_promise(fs[k].name) && m != "" { choice(fs[k], whole, m, 0) } else { fs[k] }] + choices(fs, whole, m, k + 1) }
+}
+
+fn choice(f: typed.TFn, whole: seq<typed.TFn>, m: string, k: nat) -> typed.TFn
+  decreases len(whole) - k
+{
+  if k >= len(whole) { f }
+  else if whole[k].name == m + "." + f.name {
+    match whole[k].body {
+      TExprBody(e) => match e.kind { KMatch(s, xs) => codegen.with_body(f, typed.TExprBody(e with { kind: typed.KMatch(s, arms_seen(xs, m, 0)) })), _ => f },
+      TStmtBody(_) => f,
+    }
+  }
+  else { choice(f, whole, m, k + 1) }
+}
+
+fn arms_seen(xs: seq<typed.TArm>, m: string, k: nat) -> seq<typed.TArm>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else {
+    [xs[k] with { body: match xs[k].body.kind {
+                          KCall(f, args) => xs[k].body with { kind: typed.KCall(if !codegen.has_module(f) { "." + f } else if codegen.module_of(f) == m { codegen.short_name(f) } else { f }, args) },
+                          _ => xs[k].body,
+                        } }]
+    + arms_seen(xs, m, k + 1)
+  }
 }
 
 fn module_text(file: string, prog: typed.TProgram, checks: set<string>, version: string, cx: Cx) -> option.Result<string, string> {

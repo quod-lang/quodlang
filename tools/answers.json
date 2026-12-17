@@ -239,6 +239,10 @@
   0,
   "verified: 5 proof obligation(s) proved; 0 of 0 contract(s) determine their result; loose: Rate.price (self = any Rate, base = 1: 1 or 0)\n"
  ],
+ "tests/interfaces/names.quod": [
+  0,
+  "verified: 8 proof obligation(s) proved; 0 of 0 contract(s) determine their result; loose: Named.name, Counted.count (self = One, more = 1: 1 or 2)\n"
+ ],
  "tests/interfaces/raises_the_price.quod": [
   1,
   "tests/interfaces/raises_the_price.quod(12,3): error: in half: cannot prove: property #1: it fails when the function runs on the inputs below\n    counterexample: rate = Fee(0), base = 6\ntests/interfaces/raises_the_price.quod(7,38): error: in Fee.price: cannot prove: property #1, promised by the interface 'Rate': it fails when the function runs on the inputs below\n    counterexample: self = Fee(6), base = 4\nrejected: 2 proof obligation(s) proved, 2 failed; 0 of 0 contract(s) determine their result; loose: Rate.price (self = Fee(1), base = 4: 4 or 0)\n"
@@ -250,6 +254,10 @@
  "tests/interfaces/relies_on_the_only_one.quod": [
   1,
   "tests/interfaces/relies_on_the_only_one.quod(10,3): error: in nothing: cannot prove: property #1. Of 'Rate', this function knows only what the interface promises: if the fact is true of every implementation, promise it there\n    counterexample: r = Free, base = 1\nrejected: 3 proof obligation(s) proved, 1 failed; 0 of 0 contract(s) determine their result; loose: Rate.price (self = Free, base = 1: 1 or 0)\n"
+ ],
+ "tests/interfaces/same_name.quod": [
+  1,
+  "tests/interfaces/same_name.quod(10,1): error: 'Both' already implements another interface named 'Rate': rename one of the two\n"
  ],
  "tests/interfaces/shop.quod": [
   0,
@@ -266,6 +274,10 @@
  "tests/interfaces/uses_lib.quod": [
   1,
   "tests/interfaces/uses_lib.quod(5,66): error: in Plus.price: cannot prove: property #1, promised by the interface 'lib.Rate': it fails when the function runs on the inputs below\n    counterexample: self = Plus(1001), base = 5\ntests/interfaces/uses_lib.quod(6,1): error: in f: the contract accepts two different results for the same input: add ensures clauses until only the intended result is allowed, or declare the freedom with 'loose'\n    witness: b = 1, result_a = 1, result_b = 0\nrejected: 10 proof obligation(s) proved, 1 failed; 0 of 1 contract(s) determine their result, 1 underspecified; contracts: 1 by properties; loose: lib.Rate.price (self = Free, base = 1: 1 or 0)\n"
+ ],
+ "tests/interfaces/uses_rate.quod": [
+  0,
+  "verified: 28 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 restating the body; loose: rate.Rate.price (self = rate.Capped(1, 4), base = 3: 3 or 0); to review with the contracts: rate.Rate.price (rate.saved), rate.Reduced.price (rate.saved), rate.Capped.price (rate.saved), Reduced.price (rate.saved)\ntests/interfaces/rate.quod(34,1): warning: in rate.saved: the ensures restates what the body returns: the proof shows little more than the absence of errors. State properties of the result, or define it by a simpler model (a small formula that is its own specification can stay as it is)\n"
  ],
  "tests/interfaces/weak_find.quod": [
   1,
