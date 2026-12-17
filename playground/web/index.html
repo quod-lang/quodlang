@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Quod playground: prove a program in your browser</title>
-<meta name="description" content="Write a Quod program and check it in your browser: the compiler, written in Quod, and the Z3 solver run as WebAssembly, with nothing to install and nothing sent to a server.">
+<meta name="description" content="Write a Quod program and check it in your browser: the compiler, written in Quod, and the Z3 solver run as WebAssembly, with nothing to install. The program you write is not sent to a server.">
 <link rel="canonical" href="https://quod-lang.github.io/quodlang/playground/">
 <link rel="stylesheet" href="../style.css">
 <style>
@@ -63,7 +63,9 @@ Everything runs in your browser: the compiler, written in Quod, and the Z3 solve
 </div>
 
 <p class="note">Ctrl+Enter checks. Each proof obligation gets 10 seconds; the command line (<code>quod check</code>) is faster
-and runs the program's tests too. The program stays in this browser (it is kept for your next visit; Share link puts it in the link itself); the
+and runs the program's tests too. The program stays in this browser (it is kept for your next visit; Share link puts it in the link itself).
+Visits are counted with GoatCounter, without cookies, and so is the fact that a check ran, on an example or on another program: never
+the program or its result. The
 standard library (<code>option</code>, <code>strings</code>, <code>maps</code>…) can be imported, other files cannot.</p>
 
 <section id="examples">
@@ -167,6 +169,13 @@ function check() {
   status.textContent = "Checking…";
   timer = setInterval(() => status.textContent = "Checking… " + Math.round((Date.now() - t) / 1000) + " s", 1000);
   worker.postMessage({ source: src.value, timeout: 10000 });
+  tried(menu.value === "" ? "a program" : "an example");
+}
+
+// Someone tried the playground: that a check ran, and whether it was one of the examples. The program,
+// its name and its result are not sent. Without the counter (blocked, or not loaded), nothing happens.
+function tried(what) {
+  try { window.goatcounter.count({ path: "playground-check: " + what, title: "Check of " + what, event: true }); } catch { }
 }
 button.addEventListener("click", check);
 
@@ -195,5 +204,6 @@ function go(line, col) {
   src.scrollTop = Math.max(0, (line - 4) * parseFloat(getComputedStyle(src).lineHeight));
 }
 </script>
+<script data-goatcounter="https://quodlang.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
 </body>
 </html>
