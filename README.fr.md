@@ -1,8 +1,8 @@
-# Quod (quodlang)
+# Quodlang, un langage vérifié pour les agents IA
 
 *[English](README.md) · Français*
 
-Pour le trouver, cherchez **quodlang** : *quod* seul est un mot courant. Site : [quod-lang.github.io/quodlang](https://quod-lang.github.io/quodlang/) (en anglais).
+Quodlang est son nom complet, **Quod** pour faire court ; la commande est `quod`. Site : [quod-lang.github.io/quodlang](https://quod-lang.github.io/quodlang/) (en anglais).
 
 *Quod erat demonstrandum* : un langage de programmation conçu pour être **écrit par des agents IA**
 et **vérifié par la machine**. Le programme arrive avec sa démonstration.

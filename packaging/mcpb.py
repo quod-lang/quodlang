@@ -21,10 +21,10 @@ for tag, plat, kind, exe, bins in plats:
     manifest = {
       "manifest_version": "0.3",
       "name": "quod",
-      "display_name": "Quod (quodlang)",
+      "display_name": "Quodlang",
       "version": V,
       "description": "Write proved functions: Quod checks each contract with Z3 and refuses contracts that do not determine their result.",
-      "long_description": "Quod (quodlang) is a programming language written by AI agents and checked by machines. Every function carries a contract that the compiler proves with Z3, and a contract that does not determine the result is refused. Verified programs compile to Python, C# or Rust. Z3 4.12.1 is included.",
+      "long_description": "Quodlang (Quod for short) is a programming language written by AI agents and checked by machines. Every function carries a contract that the compiler proves with Z3, and a contract that does not determine the result is refused. Verified programs compile to Python, C# or Rust. Z3 4.12.1 is included.",
       "author": {"name": "Malek Aït Ouaret", "url": "https://github.com/quod-lang"},
       "repository": {"type": "git", "url": "https://github.com/quod-lang/quodlang"},
       "homepage": "https://quod-lang.github.io/quodlang/",
@@ -60,7 +60,7 @@ assert len(description) <= 100
 server = {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.quod-lang/quodlang",
-  "title": "Quod (quodlang)",
+  "title": "Quodlang",
   "description": description,
   "version": V,
   "websiteUrl": "https://quod-lang.github.io/quodlang/",

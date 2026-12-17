@@ -1,4 +1,4 @@
-# Quod (quodlang) as a tool for AI agents (MCP)
+# Quodlang as a tool for AI agents (MCP)
 
 *English · [Français](mcp.fr.md)*
 

@@ -1,6 +1,6 @@
 {
   "name": "quodlang",
-  "description": "Quod, a programming language written by AI agents and checked by machines",
+  "description": "Quodlang, a verified programming language written by AI agents and checked by machines",
   "owner": { "name": "Quod", "url": "https://github.com/quod-lang/quodlang" },
   "plugins": [
     {

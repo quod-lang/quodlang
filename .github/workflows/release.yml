@@ -267,4 +267,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           notes="docs/releases/${GITHUB_REF_NAME}.md"
-          gh release create "$GITHUB_REF_NAME" dist/* --title "Quod ${GITHUB_REF_NAME#v}" --notes-file "$notes"
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Quodlang ${GITHUB_REF_NAME#v}" --notes-file "$notes"
