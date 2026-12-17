@@ -3483,7 +3483,8 @@ fn exists_hint() -> string {
 }
 
 fn time_limit(timeout: nat) -> string {
-  " within the time limit of " + strings.int_to_string(timeout / 1000) + " s (--timeout N gives each obligation N seconds)"
+  " within the limit of --timeout " + strings.int_to_string(timeout / 1000) + " (a count of solver operations: about "
+  + strings.int_to_string(timeout / 1000) + " s a try as a rule, " + strings.int_to_string(timeout * 16 / 1000) + " s at most)"
 }
 
 fn last_quote(s: string, i: nat) -> int

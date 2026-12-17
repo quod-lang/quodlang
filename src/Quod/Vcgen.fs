@@ -1627,8 +1627,12 @@ type private Verifier(file: string, prog: TProgram, z3: Session, budgetMs: int) 
     /// No counterexample on small inputs does not show that the property holds (a bug at
     /// n == 1000, an input that a quantified requires makes rare), and an agent told "it may
     /// hold" adds asserts to prove a false property (external counter-review).
-    /// " within the time limit of 10 s": the limit an obligation had (--timeout, or 'timeout' in quod mcp)
-    member _.TimeLimit() = " within the time limit of " + string (z3.DefaultTimeout / 1000) + " s (--timeout N gives each obligation N seconds)"
+    /// " within the limit of --timeout 10 (...)": the limit an obligation had (--timeout, or 'timeout' in quod mcp).
+    /// It counts operations; the time itself is cut 16 times later (Smt.fs), so both are said.
+    member _.TimeLimit() =
+        let ms = int64 z3.DefaultTimeout
+        " within the limit of --timeout " + string (ms / 1000L) + " (a count of solver operations: about " + string (ms / 1000L)
+        + " s a try as a rule, " + string (ms * 16L / 1000L) + " s at most)"
 
     member _.NoCounterexample() =
         if concreteTries = 0 then ""
