@@ -71,11 +71,11 @@ and the contract**, and a person must be able to trust the result without readin
   and the playground runs it in the browser. It rebuilds itself to the same code; the translation to Python, C# and Rust is validated
   by tests.
 
-**Whole programs, or proved functions in existing code.** A Quod program's input and output go
-through capabilities, so a whole program can be written in Quod: the largest one is its own
-compiler. Quod is also built
-to drop proved functions into an existing Python, C# or Rust code base, written by agents and
-approved by people.
+**A core of proved rules in an ordinary application.** A desktop application, a site, a game or a
+service keeps its usual technology. Quod holds the rules that must be right in every case (prices,
+rights, quotas, dates), and the application calls the generated Python, C# or Rust like any other
+code. A whole program can be written in Quod too, since its input and output go through
+capabilities: the largest one is its own compiler.
 
 **Who does what.** The person decides what is wanted; Quod makes sure that it is said without
 ambiguity, then that it is kept. What is left to review is a contract, not the code.
@@ -186,7 +186,8 @@ A Quod function is pure unless it receives a capability. Since 0.6 the console i
 ## Good to know
 
 - **Composition instead of class inheritance:** structs, enums, `match`, generics, and interfaces whose contracts every implementation is proved to keep ([why](#what-quod-adds)).
-- **In doubt, the verifier says no:** some correct programs (nonlinear arithmetic, deep quantifiers) need a lemma or an `assert` to be accepted. Checking takes seconds to a minute on programs of a few hundred lines.
+- **A proof that fails does not block a delivery.** Some correct programs (nonlinear arithmetic, deep quantifiers) need a lemma or an `assert` to be proved, which is the agent's work. Until then, `quod build --runtime-checks` still builds the program: it names the functions that are not proved, and their contracts are checked at run time, so a broken promise raises an error instead of returning a wrong result. Without that option, only a proved program is built. A contract that says too little is refused either way.
+- **Time:** checking takes seconds to a minute on programs of a few hundred lines.
 - **Platforms:** Windows x64, Linux x64 and macOS on Apple silicon. Every release is built and its tests run on all three by CI; most use by hand has been on Windows, so tell us if something does not work elsewhere.
 
 ## What is here

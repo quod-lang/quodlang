@@ -75,10 +75,11 @@ le code et le contrat**, et qu'une personne doit pouvoir se fier au résultat sa
   lui-même à l'identique ; la
   traduction vers Python, C# et Rust est validée par des tests.
 
-**Des programmes entiers, ou des fonctions prouvées dans du code existant.** Les entrées et sorties
-d'un programme Quod passent par les capacités : un programme entier peut donc être écrit en Quod, et
-le plus grand est son propre compilateur. Quod est aussi fait pour insérer des fonctions prouvées dans un code Python, C# ou Rust
-existant, écrites par des agents et approuvées par des personnes.
+**Un noyau de règles prouvées dans une application ordinaire.** Une application de bureau, un site,
+un jeu ou un service garde sa technologie habituelle. Quod porte les règles qui doivent être justes
+dans tous les cas (prix, droits, quotas, dates), et l'application appelle le Python, le C# ou le Rust
+généré comme n'importe quel code. Un programme entier peut aussi s'écrire en Quod, puisque ses
+entrées et sorties passent par les capacités : le plus grand est son propre compilateur.
 
 **Qui fait quoi.** La personne décide de ce qui est voulu ; Quod garantit que c'est dit sans
 ambiguïté, puis que c'est tenu. Ce qui reste à relire est un contrat, pas le code.
@@ -193,7 +194,8 @@ Une fonction Quod est pure tant qu'elle ne reçoit pas de capacité. Depuis la 0
 ## Bon à savoir
 
 - **La composition plutôt que l'héritage de classes :** structures, énumérations, `match`, génériques, et des interfaces dont chaque implémentation prouve qu'elle tient les contrats ([pourquoi](#ce-que-quod-apporte)).
-- **Dans le doute, le vérificateur dit non :** certains programmes corrects (arithmétique non linéaire, quantificateurs profonds) demandent un lemme ou un `assert` pour être acceptés. La vérification prend de quelques secondes à une minute sur des programmes de quelques centaines de lignes.
+- **Une preuve qui échoue ne bloque pas une livraison.** Certains programmes corrects (arithmétique non linéaire, quantificateurs profonds) demandent un lemme ou un `assert` pour être prouvés, et c'est le travail de l'agent. En attendant, `quod build --runtime-checks` construit quand même le programme : il nomme les fonctions qui ne sont pas prouvées, et leurs contrats sont vérifiés à l'exécution, donc une promesse rompue lève une erreur au lieu de rendre un résultat faux. Sans cette option, seul un programme prouvé est construit. Un contrat qui en dit trop peu est refusé dans les deux cas.
+- **Durée :** la vérification prend de quelques secondes à une minute sur des programmes de quelques centaines de lignes.
 - **Plateformes :** Windows x64, Linux x64 et macOS sur puce Apple. Chaque release est construite et ses tests passés sur les trois par la CI ; l'usage à la main s'est surtout fait sous Windows, donc dites-nous si quelque chose ne marche pas ailleurs.
 
 ## Contenu
