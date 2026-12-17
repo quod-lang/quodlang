@@ -355,7 +355,7 @@ fn refinement_gap(p: seal.Proposal, d: report.Diagnostic) -> string {
   let n = clause_number(d.property_text);
   let shown = d.evidence == "run" || d.evidence == "solver";
   if d.fn_name == p.ensures_lemma && n >= 1 && n <= len(p.sealed_ensures) {
-    "sealed ensures #" + strings.int_to_string(n) + " (`" + p.sealed_ensures[n - 1] + "`) does not follow from the proposed contract"
+    "sealed " + (if n <= p.ensures_count { "ensures #" + strings.int_to_string(n) } else { "property #" + strings.int_to_string(n - p.ensures_count) }) + " (`" + p.sealed_ensures[n - 1] + "`) does not follow from the proposed contract"
       + (if shown { ": the proposed contract accepts the result below, which the sealed one refuses" } else { "" })
   }
   else if d.fn_name != p.ensures_lemma && strings.find(d.property_text, "ensures #") >= 0 {

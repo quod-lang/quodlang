@@ -42,8 +42,8 @@
 <strong>checked by machines</strong>. Every function carries a contract, the Z3 solver proves it,
 and the compiler checks that the contract determines the result. Proved code compiles to Python, C# or Rust.</p>
 
-<p class="status"><strong>Status:</strong> actively developed. Latest release: <strong>1.3.2</strong>, 16 December 2026: the whole <code>quod</code> is written in Quod, from the command line to the exit code, proved, and compiled to native code through its own Rust generator; the <a href="playground/">playground</a> runs it in the browser. It is built by itself: the <code>quod</code> of the latest release writes it as Rust, and the result writes the same Rust again.
-A Quod program can now run other programs, those that the person who runs it allows, and take arguments. Next: interfaces that carry contracts.</p>
+<p class="status"><strong>Status:</strong> actively developed. Latest release: <strong>1.4.0</strong>, 17 December 2026: interfaces that carry contracts. Each implementation is proved to keep them, and a caller is proved once, for all of them. The whole <code>quod</code> is written in Quod, from the command line to the exit code, proved, and compiled to native code through its own Rust generator; the <a href="playground/">playground</a> runs it in the browser. It is built by itself: the <code>quod</code> of the latest release writes it as Rust, and the result writes the same Rust again.
+Next: laws, a promise that links several calls of an interface.</p>
 
 <div class="buttons">
   <a class="primary" href="https://github.com/quod-lang/quodlang/releases/latest">Download Quod 1.3</a>
@@ -137,7 +137,7 @@ and <a href="https://dev.to/malek_aitouaret_f026758c/green-proofs-empty-promises
 <ul>
   <li>The network is HTTP, in text only; nothing is known of a reply but its status, and an authentication token is kept by whoever runs the program, not by the program (<code>--header host "Authorization: Bearer ${TOKEN}"</code>, read from the environment).</li>
   <li>In doubt, the verifier says no: some correct programs (nonlinear arithmetic, deep quantifiers) need a lemma or an <code>assert</code> to be accepted. Checking takes seconds to a minute on a few hundred lines.</li>
-  <li>Composition instead of class inheritance: with inheritance, a proof about a caller has to hold for every override, even one written later. Quod builds with functions, structs, enums and generics; interfaces that carry contracts, which each implementation is proved to keep, are planned for a coming version.</li>
+  <li>Composition instead of class inheritance: with inheritance, a proof about a caller has to hold for every override, even one written later. Quod builds with functions, structs, enums, generics, and interfaces that carry contracts, which each implementation is proved to keep.</li>
 </ul>
 <p>Every release is built and tested on Windows, Linux and macOS by CI. <a href="https://github.com/quod-lang/quodlang/issues">Feedback and bug reports</a> are what helps it most.</p>
 </main>

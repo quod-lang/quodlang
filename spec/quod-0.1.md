@@ -2,7 +2,7 @@
 
 *English · [Français](quod-0.1.fr.md)*
 
-> This is the reference of Quod as it is today (1.3.2, and what has been added since and is marked
+> This is the reference of Quod as it is today (1.4.0, and what has been added since and is marked
 > as such). `quod reference` prints its language part, from [The language](#the-language) to the
 > backends, and `quod mcp` serves the same text to agents. The file keeps the name it had at 0.1 so
 > that links to it keep working. The principles are in the [kernel draft](kernel.md).
@@ -223,7 +223,7 @@ implement Rate for Capped {
 }
 
 fn saved(rate: Rate, base: nat) -> nat
-  ensures result == base - rate.price(base)
+  ensures result + rate.price(base) == base
 {
   base - rate.price(base)
 }

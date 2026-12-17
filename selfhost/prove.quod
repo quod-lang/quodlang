@@ -483,6 +483,22 @@ fn with_runs(ps: smt.Ps, f: typed.TFn, st: concrete.Runs, source: string, n: nat
   smt.with_runs(ps, st.hits, concrete.no_counterexample(st, concrete.untaken(f, st, source)), n)
 }
 
+// What z3 answers to one step of the search, and the values when there is a model.
+fn answered(p: process.Process, c: clock.Clock, z3: solver.Session, check: bool, asks: seq<string>) -> (process.Process, clock.Clock, solver.Session, string, string)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  if !check {
+    return (p, c, z3, "unsat", "");
+  }
+  let a = solver.check(p, c, z3);
+  if a.3 == "unsat" {
+    return (a.0, a.1, a.2, a.3, "");
+  }
+  let v = asked(a.0, a.2, asks, "");
+  return (v.0, a.1, v.1, a.3, v.2);
+}
+
 fn searched(p: process.Process, c: clock.Clock, z3: solver.Session, first: concrete.Step) -> (process.Process, clock.Clock, solver.Session, concrete.Search)
   ensures process.ran(result.0) == process.ran(p)
   loose (a, b) => true
@@ -496,23 +512,11 @@ fn searched(p: process.Process, c: clock.Clock, z3: solver.Session, first: concr
     invariant process.ran(q) == process.ran(p)
     decreases left
   {
-    let mut word = "unsat";
-    let mut vals = "";
-    if step.check {
-      let a = solver.check(q, d, s);
-      q = a.0;
-      d = a.1;
-      s = a.2;
-      word = a.3;
-    }
-    if word != "unsat" {
-      let v = asked(q, s, step.asks, "");
-      q = v.0;
-      s = v.1;
-      vals = v.2;
-    }
-    step = concrete.search_answer(step.search, word, vals);
-    s = say(s, step.lines);
+    let a = answered(q, d, s, step.check, step.asks);
+    q = a.0;
+    d = a.1;
+    step = concrete.search_answer(step.search, a.3, a.4);
+    s = say(a.2, step.lines);
     left = left - 1;
   }
   return (q, d, s, step.search);

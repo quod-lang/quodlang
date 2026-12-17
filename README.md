@@ -12,7 +12,7 @@ Search for it as **quodlang**: *quod* alone is a common word. Site: [quod-lang.g
 *A real session, 2 min 18: the agent writes the code and its proof, a person seals the contract, and a later request that
 contradicts it stops there.*
 
-> **Status: Quod 1.3.2, a young language that is moving.**
+> **Status: Quod 1.4.0, a young language that is moving.**
 > [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS; z3 is included), or
 > [try it in the browser](https://quod-lang.github.io/quodlang/playground/).
 > **Feedback and bug reports are what helps it most.**
@@ -21,7 +21,7 @@ contradicts it stops there.*
 
 - **Proofs.** The compiler checks types, proves contracts with Z3, and checks that every contract determines its result.
 - **Three targets.** Proved code compiles to Python, C# and Rust.
-- **The language.** Maps and sets, recursive types, `match`, modules. Functions are pure, except those that receive a
+- **The language.** Maps and sets, recursive types, `match`, modules, interfaces that carry contracts. Functions are pure, except those that receive a
   capability: the console, files, the clock, random numbers, the network or other programs.
 - **Its own compiler.** It is written in Quod and verified ([selfhost/](selfhost/)): the `quod` you download is that
   compiler, compiled to native code.
@@ -65,16 +65,15 @@ and the contract**, and a person must be able to trust the result without readin
   that had never seen Quod wrote verified programs of up to 300 lines from it alone.
 - **One source, three targets.** The same proved functions compile to Python, C# (with an
   MSBuild package for .NET projects) and Rust.
-- **The compiler is written in Quod, and verified by Quod.** About 34,500 lines in 35 modules,
+- **The compiler is written in Quod, and verified by Quod.** About 36,400 lines in 36 modules,
   from the command line to the verifier and the three generators: every function keeps its contract,
   proved like any Quod program. The `quod` you download is that compiler, compiled to native code,
-  and the playground runs it in the browser. It rebuilds itself to the same code, and gives the
-  same results as the first compiler, in F#; the translation to Python, C# and Rust is validated
+  and the playground runs it in the browser. It rebuilds itself to the same code; the translation to Python, C# and Rust is validated
   by tests.
 
 **Whole programs, or proved functions in existing code.** A Quod program's input and output go
 through capabilities, so a whole program can be written in Quod: the largest one is its own
-compiler (only its driver is still hand-written, and is being moved into Quod). Quod is also built
+compiler. Quod is also built
 to drop proved functions into an existing Python, C# or Rust code base, written by agents and
 approved by people.
 
@@ -83,9 +82,33 @@ ambiguity, then that it is kept. What is left to review is a contract, not the c
 
 **Composition, not inheritance.** With inheritance, the method a call runs depends on a class
 that may be written later, and a proof about the caller has to hold for every override. Quod
-builds with functions, structs, enums and generics, so that a contract holds wherever it is used.
-Interfaces are the next step, planned for a coming version: an interface will carry contracts,
-each implementation will be proved to keep them, and a caller will be proved once, for all of them.
+builds with functions, structs, enums, generics and interfaces. An interface carries contracts, each
+implementation is proved to keep them, and a caller is proved once, for all of them, those written
+later included:
+
+```rust
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base                  // no discount raises a price
+}
+
+struct Reduced { percent: nat }
+
+implement Rate for Reduced {                 // proved to keep it
+  fn price(self, base: nat) -> nat {
+    if self.percent >= 100 { 0 } else { base - base * self.percent / 100 }
+  }
+}
+
+fn saved(rate: Rate, base: nat) -> nat       // proved once, for every discount
+  ensures result + rate.price(base) == base
+{
+  base - rate.price(base)
+}
+```
+
+It becomes an interface in C#, a class in Python and an enum with methods in Rust
+([reference](spec/quod-0.1.md#interfaces)).
 
 ## Quod in one program
 
@@ -162,7 +185,7 @@ A Quod function is pure unless it receives a capability. Since 0.6 the console i
 
 ## Good to know
 
-- **Composition instead of class inheritance:** structs, enums, `match` and generics today, interfaces with contracts in a coming version ([why](#what-quod-adds)).
+- **Composition instead of class inheritance:** structs, enums, `match`, generics, and interfaces whose contracts every implementation is proved to keep ([why](#what-quod-adds)).
 - **In doubt, the verifier says no:** some correct programs (nonlinear arithmetic, deep quantifiers) need a lemma or an `assert` to be accepted. Checking takes seconds to a minute on programs of a few hundred lines.
 - **Platforms:** Windows x64, Linux x64 and macOS on Apple silicon. Every release is built and its tests run on all three by CI; most use by hand has been on Windows, so tell us if something does not work elsewhere.
 
@@ -171,7 +194,7 @@ A Quod function is pure unless it receives a capability. Since 0.6 the console i
 | Folder of this repository | Content |
 |---|---|
 | [selfhost/](selfhost/) | The compiler **written in Quod** and verified, which is the `quod` you download: from the lexer to the verifier, and the Python, C# and Rust generators; compiled to native code through its own Rust generator ([notes](selfhost/NOTES.md)) |
-| [src/Quod/](src/Quod/) | The first compiler, in **F#**, still tested and giving the same results: parser, type checker, verifier (Z3 through SMT-LIB), completeness check, Python, C# and Rust backends, MCP server |
+| [src/Quod/](src/Quod/) | The first compiler, in **F#**, kept as it was at 1.3 and still tested: parser, type checker, verifier (Z3 through SMT-LIB), completeness check, Python, C# and Rust backends, MCP server |
 | [tests/](tests/) | The compiler's tests (xUnit), among them differential tests of the generated Python and Rust against the evaluator |
 | [spec/](spec/) | The language: [reference](spec/quod-0.1.md) (what exists, kept up to date although the file name says 0.1), [kernel draft](spec/kernel.md) (where it is going) |
 | [examples/](examples/) | Programs that verify, and [programs that must be rejected](examples/bugs/) |
@@ -282,7 +305,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
    **Quod 1.1** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.1.0)): a Rust backend, towards native code and WASM: modules, the capabilities (the network through rustls), `--int big` and `--runtime-checks`.
    **Quod 1.2** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.2.0)): the `quod` you download is the compiler written in Quod, compiled to native code through its own Rust generator (written in Quod too); the [playground](https://quod-lang.github.io/quodlang/playground/) runs the same compiler and Z3 in the browser, as WebAssembly.
    **Quod 1.3** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.3.0)): the whole `quod` is written in Quod, from the command line to the exit code; about 200 lines of Rust give it its capabilities. The compiler is built by itself: the `quod` of the latest release writes it as Rust, the result writes it again, and the Rust must not change. The capability `process` (run a program allowed by whoever runs yours, or hold a dialogue with it), the arguments of the command line and the exit code; a time budget that z3 cannot exceed.
-11. **Next**: interfaces that carry contracts, with composition rather than inheritance.
+   **Quod 1.4** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.4.0)): interfaces that carry contracts: each implementation is proved to keep them, a caller is proved once, and a person can seal them. In C#, Python and Rust.
+11. **Next**: laws, a promise that links several calls (a discount keeps the order of prices), and interfaces that contain others.
 
 Development happens in the open. If you write Dafny, or let agents write code you need to trust,
 issues and discussions are very welcome.

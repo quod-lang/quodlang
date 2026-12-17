@@ -740,7 +740,9 @@ struct Proposal {
   requires_lemma: string,
   ensures_lemma: string,
   sealed_requires: seq<string>,
+  // the ensures, then, for a function of an interface, its properties
   sealed_ensures: seq<string>,
+  ensures_count: nat,
   lemmas: seq<tree.FnDecl>,
 }
 
@@ -866,7 +868,7 @@ fn proposal_from(sealed: seq<string>, now: seq<string>, f: tree.FnDecl, old_requ
       [refinement(f, "ensures", f.params + [tree.Param(result_name(), f.ret, f.start, f.stop)], old_requires + f.pre + results_of(promised(f)), results_of(old_ensures))]
     };
   Proposal(typed.shown(f.name), describe(sealed, now), if len(rl) == 0 { "" } else { rl[0].name }, if len(el) == 0 { "" } else { el[0].name },
-    clauses_of("requires", contract_part(sealed, 0), 0), promised_text(f, sealed), rl + el)
+    clauses_of("requires", contract_part(sealed, 0), 0), promised_text(f, sealed), len(clauses_of("ensures", contract_part(sealed, 0), 0)), rl + el)
 }
 
 // The proposal a changed sealed function makes, or None when the change is not one a proposal can

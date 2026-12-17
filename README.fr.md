@@ -12,7 +12,7 @@ et **vérifié par la machine**. Le programme arrive avec sa démonstration.
 *Une vraie session, 2 min 18, en anglais : l'agent écrit le code et sa preuve, une personne scelle le contrat, et une
 demande qui le contredit plus tard s'arrête là.*
 
-> **État : Quod 1.3.2, un langage jeune, qui avance.**
+> **État : Quod 1.4.0, un langage jeune, qui avance.**
 > [Le télécharger](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS ; z3 est inclus), ou
 > [l'essayer dans le navigateur](https://quod-lang.github.io/quodlang/playground/).
 > **Les retours et les rapports de bogues sont ce qui l'aide le plus.**
@@ -22,7 +22,8 @@ demande qui le contredit plus tard s'arrête là.*
 - **Les preuves.** Le compilateur vérifie les types, prouve les contrats avec Z3, et contrôle que chaque contrat détermine
   son résultat.
 - **Trois cibles.** Le code prouvé est compilé vers Python, C# et Rust.
-- **Le langage.** Des dictionnaires et des ensembles, des types récursifs, `match`, des modules. Les fonctions sont pures,
+- **Le langage.** Des dictionnaires et des ensembles, des types récursifs, `match`, des modules, des interfaces qui
+  portent des contrats. Les fonctions sont pures,
   sauf celles qui reçoivent une capacité : la console, les fichiers, l'horloge, le hasard, le réseau ou d'autres programmes.
 - **Son propre compilateur.** Il est écrit en Quod et vérifié ([selfhost/](selfhost/)) : le `quod` que vous téléchargez est
   ce compilateur, compilé en code natif.
@@ -67,17 +68,16 @@ le code et le contrat**, et qu'une personne doit pouvoir se fier au résultat sa
   écrit des programmes vérifiés de 300 lignes à partir de ce seul document.
 - **Une source, trois cibles.** Les mêmes fonctions prouvées se compilent en Python, en C# (avec un
   paquet MSBuild pour les projets .NET) et en Rust.
-- **Le compilateur est écrit en Quod, et vérifié par Quod.** Environ 34 500 lignes en 35 modules,
+- **Le compilateur est écrit en Quod, et vérifié par Quod.** Environ 36 400 lignes en 36 modules,
   de la ligne de commande à la vérification et aux trois générateurs : chaque fonction tient son
   contrat, prouvé comme pour tout programme Quod. Le `quod` que vous téléchargez est ce compilateur,
   compilé en code natif, et le bac à sable l'exécute dans le navigateur. Il se recompile
-  lui-même à l'identique et donne les mêmes résultats que le premier compilateur, en F# ; la
+  lui-même à l'identique ; la
   traduction vers Python, C# et Rust est validée par des tests.
 
 **Des programmes entiers, ou des fonctions prouvées dans du code existant.** Les entrées et sorties
 d'un programme Quod passent par les capacités : un programme entier peut donc être écrit en Quod, et
-le plus grand est son propre compilateur (seul son pilote est encore écrit à la main, et il passe en
-Quod). Quod est aussi fait pour insérer des fonctions prouvées dans un code Python, C# ou Rust
+le plus grand est son propre compilateur. Quod est aussi fait pour insérer des fonctions prouvées dans un code Python, C# ou Rust
 existant, écrites par des agents et approuvées par des personnes.
 
 **Qui fait quoi.** La personne décide de ce qui est voulu ; Quod garantit que c'est dit sans
@@ -85,10 +85,34 @@ ambiguïté, puis que c'est tenu. Ce qui reste à relire est un contrat, pas le 
 
 **La composition plutôt que l'héritage.** Avec l'héritage, la méthode qu'un appel exécute dépend
 d'une classe qui sera peut-être écrite plus tard, et une preuve sur l'appelant doit tenir pour toutes
-les redéfinitions. Quod se construit avec des fonctions, des structures, des énumérations et des
-génériques : un contrat vaut partout où il est utilisé. Les interfaces sont l'étape suivante, prévue
-pour une prochaine version : une interface portera des contrats, chaque implémentation devra prouver
-qu'elle les tient, et l'appelant sera prouvé une seule fois, pour toutes.
+les redéfinitions. Quod se construit avec des fonctions, des structures, des énumérations, des
+génériques et des interfaces. Une interface porte des contrats, chaque implémentation prouve qu'elle
+les tient, et l'appelant est prouvé une seule fois, pour toutes, y compris celles qui seront écrites
+plus tard :
+
+```rust
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base                  // aucune remise n'augmente un prix
+}
+
+struct Reduced { percent: nat }
+
+implement Rate for Reduced {                 // prouvée : elle tient la promesse
+  fn price(self, base: nat) -> nat {
+    if self.percent >= 100 { 0 } else { base - base * self.percent / 100 }
+  }
+}
+
+fn saved(rate: Rate, base: nat) -> nat       // prouvée une fois, pour toutes les remises
+  ensures result + rate.price(base) == base
+{
+  base - rate.price(base)
+}
+```
+
+Elle devient une interface en C#, une classe en Python et une énumération avec des méthodes en Rust
+([référence](spec/quod-0.1.fr.md#interfaces)).
 
 ## Quod en un programme
 
@@ -168,7 +192,7 @@ Une fonction Quod est pure tant qu'elle ne reçoit pas de capacité. Depuis la 0
 
 ## Bon à savoir
 
-- **La composition plutôt que l'héritage de classes :** structures, énumérations, `match` et génériques aujourd'hui, interfaces à contrats dans une prochaine version ([pourquoi](#ce-que-quod-apporte)).
+- **La composition plutôt que l'héritage de classes :** structures, énumérations, `match`, génériques, et des interfaces dont chaque implémentation prouve qu'elle tient les contrats ([pourquoi](#ce-que-quod-apporte)).
 - **Dans le doute, le vérificateur dit non :** certains programmes corrects (arithmétique non linéaire, quantificateurs profonds) demandent un lemme ou un `assert` pour être acceptés. La vérification prend de quelques secondes à une minute sur des programmes de quelques centaines de lignes.
 - **Plateformes :** Windows x64, Linux x64 et macOS sur puce Apple. Chaque release est construite et ses tests passés sur les trois par la CI ; l'usage à la main s'est surtout fait sous Windows, donc dites-nous si quelque chose ne marche pas ailleurs.
 
@@ -177,7 +201,7 @@ Une fonction Quod est pure tant qu'elle ne reçoit pas de capacité. Depuis la 0
 | Dossier de ce dépôt | Contenu |
 |---|---|
 | [selfhost/](selfhost/) | Le compilateur **écrit en Quod** et vérifié, qui est le `quod` que vous téléchargez : de l'analyse lexicale à la vérification, et les générateurs Python, C# et Rust ; compilé en code natif par son propre générateur Rust ([notes](selfhost/NOTES.md)) |
-| [src/Quod/](src/Quod/) | Le premier compilateur, en **F#**, toujours testé et donnant les mêmes résultats : analyse, typage, vérification (Z3 en SMT-LIB), contrôle de complétude, génération Python, C# et Rust, serveur MCP |
+| [src/Quod/](src/Quod/) | Le premier compilateur, en **F#**, gardé tel qu'il était à la 1.3 et toujours testé : analyse, typage, vérification (Z3 en SMT-LIB), contrôle de complétude, génération Python, C# et Rust, serveur MCP |
 | [tests/](tests/) | Les tests du compilateur (xUnit), dont des tests différentiels du Python et du Rust générés contre l'évaluateur |
 | [spec/](spec/) | Le langage : [référence](spec/quod-0.1.fr.md) (ce qui existe, tenue à jour bien que le nom du fichier dise 0.1), [brouillon du noyau](spec/kernel.fr.md) (où il va) |
 | [examples/](examples/) | Des programmes qui se vérifient, et [des programmes qui doivent être rejetés](examples/bugs/) |
@@ -294,7 +318,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
    **Quod 1.1** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.1.0)) : une génération Rust, vers le code natif et WASM : modules, capacités (le réseau par rustls), `--int big` et `--runtime-checks`.
    **Quod 1.2** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.2.0)) : le `quod` téléchargé est le compilateur écrit en Quod, compilé en code natif par son propre générateur Rust (écrit en Quod lui aussi) ; le [bac à sable](https://quod-lang.github.io/quodlang/playground/) fait tourner le même compilateur et Z3 dans le navigateur, en WebAssembly.
    **Quod 1.3** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.3.0)) : tout `quod` est écrit en Quod, de la ligne de commande au code de sortie ; environ 200 lignes de Rust lui donnent ses capacités. Le compilateur se construit lui-même : le `quod` de la dernière version l'écrit en Rust, le résultat l'écrit à nouveau, et le Rust ne doit pas changer. La capacité `process` (lancer un programme autorisé par celui qui lance le vôtre, ou dialoguer avec lui), les arguments de la ligne de commande et le code de sortie ; un budget de temps que z3 ne peut pas dépasser.
-11. **Ensuite** : des interfaces qui portent des contrats, avec la composition plutôt que l'héritage.
+   **Quod 1.4** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.4.0)) : des interfaces qui portent des contrats : chaque implémentation prouve qu'elle les tient, l'appelant est prouvé une seule fois, et une personne peut les sceller. En C#, en Python et en Rust.
+11. **Ensuite** : les lois, une promesse qui lie plusieurs appels (une remise garde l'ordre des prix), et les interfaces qui en contiennent d'autres.
 
 Le développement se fait en public. Si vous écrivez du Dafny, ou laissez des agents écrire du code
 auquel vous devez faire confiance, issues et discussions sont les bienvenues.
