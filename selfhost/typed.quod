@@ -3,6 +3,7 @@
 // `int` used as a `nat` made explicit (`ToNat`), an obligation for the verifier. Types only.
 
 import option
+import strings
 
 // A struct or an enum is known by its name; its cases are in the table of the checker.
 enum Ty {
@@ -159,4 +160,87 @@ struct Diag {
 struct TProgram {
   types: seq<Data>,
   fns: seq<TFn>,
+}
+
+// --- the names of interfaces.quod -----------------------------------------------------------------
+
+// Those of an interface have one `$` (`Rate$price`), those of an implementation two (`Reduced$price$Rate`).
+fn dollars(n: string, k: nat) -> nat
+  decreases len(n) - k
+{
+  if k >= len(n) { 0 } else if n[k] == '$' { 1 + dollars(n, k + 1) } else { dollars(n, k + 1) }
+}
+
+fn is_promise(n: string) -> bool {
+  dollars(n, 0) == 1
+}
+
+fn is_implementation(n: string) -> bool {
+  dollars(n, 0) == 2
+}
+
+// The function these names are about: `price`.
+fn method_of(n: string) -> string {
+  second(strings.split(n, '$'))
+}
+
+fn second(parts: seq<string>) -> string {
+  if len(parts) > 1 { parts[1] } else { "" }
+}
+
+// What the function of an implementation answers for, without its module: `Rate$price` for `Reduced$price$Rate`.
+fn promise_of(n: string) -> string {
+  if is_implementation(n) { third(strings.split(n, '$')) + "$" + method_of(n) } else { "" }
+}
+
+fn third(parts: seq<string>) -> string {
+  if len(parts) > 2 { parts[2] } else { "" }
+}
+
+// Is n the function `of`, without its module?
+fn is_named(n: string, of: string) -> bool {
+  of != "" && (n == of || strings.ends_with(n, "." + of))
+}
+
+// The interface of one of its functions: `Rate` for `Rate$price`.
+fn interface_of(n: string) -> string {
+  first(strings.split(n, '$'))
+}
+
+fn first(parts: seq<string>) -> string {
+  if len(parts) > 0 { parts[0] } else { "" }
+}
+
+// The names as they are written in a program, in a text: `Rate.price`, `Reduced.price`, `Reduced`.
+fn shown(s: string) -> string {
+  if dollars(s, 0) == 0 { s } else { shown_from(s, 0, 0) }
+}
+
+fn in_name(c: char) -> bool {
+  strings.is_letter(c) || strings.is_digit(c) || c == '_' || c == '.' || c == '$'
+}
+
+fn shown_from(s: string, start: nat, i: nat) -> string
+  requires start <= i && i <= len(s)
+  decreases len(s) - i
+{
+  if i >= len(s) { shown_name(s[start..]) }
+  else if in_name(s[i]) { shown_from(s, start, i + 1) }
+  else { shown_name(s[start..i]) + [s[i]] + shown_from(s, i + 1, i + 1) }
+}
+
+fn shown_name(n: string) -> string {
+  if dollars(n, 0) == 0 { n } else { shown_parts(n, strings.split(n, '$')) }
+}
+
+// A case without a value, as a person reads it: the hidden case of an interface that nothing implements
+// (`Rate$as$`) stands for whatever may implement it.
+fn case_text(name: string) -> string {
+  if is_implementation(name) { "any " + interface_of(name) } else { name }
+}
+
+fn shown_parts(n: string, parts: seq<string>) -> string {
+  if len(parts) == 3 && parts[1] == "as" { parts[2] }
+  else if len(parts) == 2 || len(parts) == 3 { if parts[1] == "" { parts[0] } else { parts[0] + "." + parts[1] } }
+  else { n }
 }

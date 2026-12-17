@@ -1,0 +1,11 @@
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base
+}
+struct Free {}
+implement Rate for Free { fn price(self, base: nat) -> nat { 0 } }
+fn nothing(r: Rate, base: nat) -> nat
+  property result == 0
+{
+  r.price(base)
+}

@@ -1,0 +1,13 @@
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base
+}
+struct Fee { amount: nat }
+implement Rate for Fee {
+  fn price(self, base: nat) -> nat { base + self.amount }
+}
+fn half(rate: Rate, base: nat) -> nat
+  property result * 2 <= base
+{
+  rate.price(base)
+}

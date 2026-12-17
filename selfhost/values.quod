@@ -272,7 +272,9 @@ fn write(fuel: nat, v: eval.Value) -> json.Json
 fn write_data(fuel: nat, name: string, xs: seq<eval.Value>) -> json.Json
   decreases fuel, 3, 0
 {
-  if name == "files.Files" && len(xs) == 1 { json.JObj(files_written(xs[0])) }
+  // the case of an interface is the value that implements it
+  if typed.dollars(name, 0) > 0 && len(xs) == 1 { write(fuel, xs[0]) }
+  else if name == "files.Files" && len(xs) == 1 { json.JObj(files_written(xs[0])) }
   else if (name == "console.Console" || name == "net.Net") && len(xs) == 2 { write(fuel, xs[0]) }
   else if name == "process.Process" && len(xs) == 5 {
     json.JObj([("runs", write(fuel, xs[0])), ("started", write(fuel, xs[1])), ("sent", write(fuel, xs[2]))])

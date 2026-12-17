@@ -151,8 +151,34 @@ struct Import {
   stop: nat,
 }
 
+// A function that an interface promises: a declaration whose body means nothing, and whether each
+// implementation chooses its result (`open fn`). It is named `Rate$price`.
+struct Promise {
+  decl: FnDecl,
+  is_open: bool,
+}
+
+struct Interface {
+  name: string,
+  fns: seq<Promise>,
+  start: nat,
+  stop: nat,
+}
+
+// `implement Rate for Reduced { ... }`: its functions are named `Reduced$price$Rate`.
+struct Implementation {
+  iface: string,
+  target: string,
+  fns: seq<FnDecl>,
+  start: nat,
+  stop: nat,
+}
+
+// Once the interfaces are translated (interfaces.quod), the last two lists are empty.
 struct Program {
   imports: seq<Import>,
   types: seq<TypeDecl>,
   fns: seq<FnDecl>,
+  interfaces: seq<Interface>,
+  impls: seq<Implementation>,
 }

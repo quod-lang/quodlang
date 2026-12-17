@@ -9,6 +9,7 @@ import concrete
 import files
 import habits
 import modules
+import interfaces
 import option
 import parser
 import process
@@ -111,7 +112,7 @@ struct Gathered {
 fn read_source(path: string, text: string, local: bool) -> modules.Source {
   match parser.parse(text) {
     Done(p) => modules.Source(path, local, !local, true, p, "", 0),
-    Rejected(why, at) => modules.Source(path, local, !local, false, tree.Program([], [], []), why, at),
+    Rejected(why, at) => modules.Source(path, local, !local, false, tree.Program([], [], [], [], []), why, at),
   }
 }
 
@@ -200,7 +201,11 @@ fn load(src: Sources) -> Loading {
 fn linked(src: Sources, root: tree.Program, g: Gathered) -> Loading {
   let ts = Texts(g.texts, (src.path, src.text));
   let ld = modules.load(src.path, stem(src.path), root, g.mods);
-  if ld.ok { Loads(Loaded(src.path, stem(src.path), root, g.mods, ld.program, ts, keys(src.library))) } else { Fails(load_errors(ts, ld.errors, 0)) }
+  if !ld.ok { Fails(load_errors(ts, ld.errors, 0)) }
+  else {
+    let w = interfaces.lower(ld.program);
+    if len(w.errs) > 0 { Fails(of_types(ts, w.errs, 0)) } else { Loads(Loaded(src.path, stem(src.path), root, g.mods, w.program, ts, keys(src.library))) }
+  }
 }
 
 // --- the diagnostics ---------------------------------------------------------------------------
@@ -210,11 +215,11 @@ fn about(ts: Texts, name: string, start: nat, stop: nat, kind: string, status: s
   let f = file_of(ts, name);
   let a = habits.place_of(f.1, start);
   let b = habits.place_of(f.1, stop);
-  report.Diagnostic(f.0, name, a.line, a.col, kind, status, severity, "", [], false, "", message, "", b.line, b.col, false)
+  report.Diagnostic(f.0, typed.shown(name), a.line, a.col, kind, status, severity, "", [], false, "", typed.shown(message), "", b.line, b.col, false)
 }
 
 fn of_note(ts: Texts, n: style.Note) -> report.Diagnostic {
-  about(ts, n.fn_name, n.start, n.stop, n.kind, n.status, n.severity, n.message) with { property_text: n.property }
+  about(ts, n.fn_name, n.start, n.stop, n.kind, n.status, n.severity, n.message) with { property_text: typed.shown(n.property) }
 }
 
 fn of_notes(ts: Texts, ns: seq<style.Note>, k: nat, acc: seq<report.Diagnostic>) -> seq<report.Diagnostic>
@@ -265,7 +270,7 @@ fn of_types(ts: Texts, es: seq<typed.Diag>, k: nat) -> seq<report.Diagnostic>
   if k >= len(es) { [] }
   else {
     let f = named_file(ts, module_of(es[k].owner));
-    [habits.error_at(f.0, f.1, es[k].start, "type", es[k].message, es[k].fn_name)] + of_types(ts, es, k + 1)
+    [habits.error_at(f.0, f.1, es[k].start, "type", typed.shown(es[k].message), typed.shown(es[k].fn_name))] + of_types(ts, es, k + 1)
   }
 }
 
@@ -653,9 +658,24 @@ fn is_skipped(s: Settings, cached: set<string>, f: typed.TFn) -> bool {
   f.name in cached || is_omitted(s, f.name)
 }
 
-// Is it asked whether the contract of f determines its result?
-fn has_contract(f: typed.TFn) -> bool {
-  len(f.post) > 0 && !f.is_lemma
+// The function of the interface that f answers for, when f is one of an implementation
+fn promise_kept(fs: seq<typed.TFn>, f: string, k: nat) -> option.Option<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) || !typed.is_implementation(f) { option.None }
+  else if typed.is_promise(fs[k].name) && typed.is_named(fs[k].name, typed.promise_of(f)) { option.Some(fs[k]) }
+  else { promise_kept(fs, f, k + 1) }
+}
+
+// Is it asked whether the contract of f determines its result? When an interface says the result, it is asked
+// there, once for all its implementations.
+fn has_contract(fs: seq<typed.TFn>, f: typed.TFn) -> bool {
+  len(f.post) > 0 && !f.is_lemma && match promise_kept(fs, f.name, 0) { None => true, Some(m) => len(m.post) == 0 }
+}
+
+// A function of an interface that leaves its result to each implementation, within what it promises
+fn is_open(f: typed.TFn) -> bool {
+  typed.is_promise(f.name) && len(f.post) == 0
 }
 
 // Is f counted among the functions with a contract? Those of the capabilities and of these modules are not.
@@ -681,7 +701,11 @@ fn completenesses(s: Settings, cached: set<string>, fs: seq<typed.TFn>, k: nat, 
   decreases len(fs) - k
 {
   if k >= len(fs) { acc }
-  else { completenesses(s, cached, fs, k + 1, if has_contract(fs[k]) && !is_skipped(s, cached, fs[k]) { acc + [Completeness(fs[k])] } else { acc }) }
+  else { completenesses(s, cached, fs, k + 1, if is_skipped(s, cached, fs[k]) { acc }
+      else if has_contract(fs, fs[k]) { acc + [Completeness(fs[k])] }
+      // two results that the promise accepts, to show what it leaves free
+      else if is_open(fs[k]) && len(fs[k].props) > 0 { acc + [Completeness(fs[k] with { post: fs[k].props, props: [] })] }
+      else { acc }) }
 }
 
 fn pinnings(s: Settings, cached: set<string>, fs: seq<typed.TFn>, k: nat, acc: seq<Task>) -> seq<Task>
@@ -697,7 +721,7 @@ fn contracts(s: Settings, cached: set<string>, earlier: bool, fs: seq<typed.TFn>
 {
   if k >= len(fs) { 0 }
   else {
-    (if has_contract(fs[k]) && is_counted(fs[k]) && !is_omitted(s, fs[k].name) && (fs[k].name in cached || !earlier) { 1 } else { 0 })
+    (if has_contract(fs, fs[k]) && is_counted(fs[k]) && !is_omitted(s, fs[k].name) && (fs[k].name in cached || !earlier) { 1 } else { 0 })
       + contracts(s, cached, earlier, fs, k + 1)
   }
 }
@@ -839,7 +863,7 @@ fn done(p: process.Process, c: clock.Clock, j: Job, t: Task, stopped: bool) -> (
     Prelude => { return drained(p, c, j, j.v); }
     Ending(f) => { return proved(p, c, j, f, true, stopped); }
     Definitions => { return drained(p, c, j, smt.recursive_defs(j.cx, j.v, j.base.prog.fns, 0)); }
-    Obligations(f) => { return proved(p, c, j, f, false, stopped); }
+    Obligations(f) => { return proved(p, c, j, smt.promised(f), false, stopped); }
     Completeness(f) => { return completed(p, c, j, f, stopped); }
     Pinned(f) => {
       let o = prove.over_budget(c, j.r);
@@ -908,7 +932,7 @@ fn completed(p: process.Process, c: clock.Clock, j: Job, f: typed.TFn, stopped: 
     return (p, o.0, j with { r: prove.completeness_skipped(j.r, f) });
   }
   let d = prove.completeness(p, o.0, j.r, j.cx, j.v, f);
-  let more: nat = if d.4 && is_counted(f) { 1 } else { 0 };
+  let more: nat = if d.4 && is_counted(f) && has_contract(j.base.prog.fns, f) && !is_left_open(j.base.prog.fns, f.name) { 1 } else { 0 };
   return (d.0, d.1, credited(j with { r: d.2, v: d.3, determined: j.determined + more }, f, j.r.proved));
 }
 
@@ -996,10 +1020,66 @@ fn lemma_count(b: Base, fs: seq<typed.TFn>, k: nat) -> nat
   else { (if fs[k].is_lemma && !is_omitted(b.settings, fs[k].name) && !(fs[k].name in lemma_names(b.sealing)) { 1 } else { 0 }) + lemma_count(b, fs, k + 1) }
 }
 
+fn is_left_open(fs: seq<typed.TFn>, name: string) -> bool {
+  position(fs, name, 0) >= 0 && position(fs, name, 0) < len(fs) && is_open(fs[position(fs, name, 0)])
+}
+
+// The interfaces whose functions f calls, each once
+fn interfaces_called(calls: seq<string>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(calls) - k
+{
+  if k >= len(calls) { acc }
+  else if typed.is_promise(calls[k]) && !cache.listed(acc, "'" + typed.interface_of(calls[k]) + "'", 0) { interfaces_called(calls, k + 1, acc + ["'" + typed.interface_of(calls[k]) + "'"]) }
+  else { interfaces_called(calls, k + 1, acc) }
+}
+
+// After the first `what` of the text
+fn inserted(text: string, what: string, more: string) -> string {
+  let k = strings.find(text, what);
+  if k < 0 || k + len(what) > len(text) { text } else { text[..k + len(what)] + more + text[k + len(what)..] }
+}
+
+// What a proof says, in the words of the interfaces of the program
+fn of_interfaces(fs: seq<typed.TFn>, d: smt.Diag) -> seq<smt.Diag> {
+  let i = position(fs, d.fn_name, 0);
+  if i < 0 || i >= len(fs) { [d] }
+  else if is_open(fs[i]) && of_completeness(d.label) {
+    if len(d.cex) == 0 { [] }
+    else {
+      [d with { label: "what 'open' leaves free", status: "witness",
+                message: "'open' accepts these two results for this input: an implementation may give either, and a caller may rely on neither. If one of them is not acceptable, promise more" }]
+    }
+  }
+  else {
+    match promise_kept(fs, d.fn_name, 0) {
+      Some(m) =>
+        if clause_of(d.label) >= 1 && clause_of(d.label) <= len(m.post) + len(m.props) { [d with { message: inserted(d.message, d.label, ", promised by the interface '" + typed.interface_of(m.name) + "'") }] }
+        else { [d] },
+      None =>
+        if d.evidence == "run" || d.status == "error" || of_completeness(d.label) || len(interfaces_called(style.uses(fs[i]), 0, [])) == 0 { [d] }
+        else {
+          [d with { message: d.message + ". Of " + strings.join(interfaces_called(style.uses(fs[i]), 0, []), ", ") + ", this function knows only what the interface promises: if the fact is true of every implementation, promise it there" }]
+        },
+    }
+  }
+}
+
+// The number of the clause that a label is about, 0 if none: `property #1`, `postcondition (ensures #1)`
+fn clause_of(label: string) -> int {
+  if strings.starts_with(label, "property #") && strings.is_int(label[10..]) { strings.parse_int(label[10..]) }
+  else { clause_number(label) }
+}
+
+fn all_of_interfaces(fs: seq<typed.TFn>, ds: seq<smt.Diag>, k: nat, acc: seq<smt.Diag>) -> seq<smt.Diag>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc } else { all_of_interfaces(fs, ds, k + 1, acc + of_interfaces(fs, ds[k])) }
+}
+
 fn all_said(j: Job) -> seq<report.Diagnostic> {
   let ts = j.base.loaded.texts;
   let one: seq<report.Diagnostic> = match j.base.settings.only { None => [], Some(only) => partial(j, only) };
-  settled(ts, j.base.sealing, of_notes(ts, contract_notes(j), 0, of_proofs(ts, j.r.diags, 0, []) + one))
+  settled(ts, j.base.sealing, of_notes(ts, contract_notes(j), 0, of_proofs(ts, all_of_interfaces(j.base.prog.fns, j.r.diags, 0, []), 0, []) + one))
 }
 
 fn checked(j: Job) -> Checked {

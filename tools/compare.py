@@ -20,14 +20,19 @@ def programs():
     examples = [os.path.relpath(f, ROOT).replace("\\", "/") for f in glob.glob(os.path.join(ROOT, "examples", "**", "*.quod"), recursive=True)]
     # three programs of one or two minutes each: with the F# compiler or to record only
     everything = "--fsharp" in sys.argv or "--record" in sys.argv
-    return sorted(f for f in examples if ".quod-cache" not in f) + [f for f in tracked[:44] if everything or "/rotate__quod-mcp" not in f]
+    tests = sorted("tests/interfaces/" + f for f in os.listdir(os.path.join(ROOT, "tests", "interfaces")) if f.endswith(".quod"))
+    # python tools/compare.py tests/interfaces: these programs only
+    if "tests/interfaces" in sys.argv:
+        return tests
+    return tests + sorted(f for f in examples if ".quod-cache" not in f) + [f for f in tracked[:44] if everything or "/rotate__quod-mcp" not in f]
 
 
 def answer(exe, f):
     start = time.time()
     try:
         r = subprocess.run(exe + ["check", f, "--reverify", "--budget", "120"], cwd=ROOT, capture_output=True, timeout=400)
-        said = [r.returncode, r.stdout.decode("utf-8", "replace").replace("\r", "")]
+        text = (r.stdout + r.stderr).decode("utf-8", "replace").replace("\r", "").replace("\\", "/")
+        said = [r.returncode, text]
     except subprocess.TimeoutExpired:
         said = ["too long", ""]
     return said, time.time() - start
@@ -39,8 +44,10 @@ def main():
         native = list(pool.map(lambda f: answer(NATIVE, f), fs))
         others = {"F#": [a for a, _ in pool.map(lambda f: answer(FSHARP, f), fs)]} if "--fsharp" in sys.argv else {}
     if "--record" in sys.argv:
+        with open(ANSWERS, encoding="utf-8") as known:
+            before = json.load(known)
         with open(ANSWERS, "w", encoding="utf-8", newline="\n") as out:
-            json.dump({f: a for f, (a, _) in zip(fs, native)}, out, indent=1, sort_keys=True)
+            json.dump(before | {f: a for f, (a, _) in zip(fs, native)}, out, indent=1, sort_keys=True)
             out.write("\n")
     else:
         with open(ANSWERS, encoding="utf-8") as known:

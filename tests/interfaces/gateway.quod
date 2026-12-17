@@ -1,0 +1,39 @@
+import option
+
+interface Gateway {
+  open fn rows(self) -> seq<int>
+
+  fn find(self, id: nat) -> option.Option<int>
+    ensures id < len(self.rows()) ==> result == option.Some(self.rows()[id])
+    ensures id >= len(self.rows()) ==> result == option.None
+}
+
+struct Framework { table: seq<int> }
+struct Core { first: seq<int>, second: seq<int> }
+
+implement Gateway for Framework {
+  fn rows(self) -> seq<int> { self.table }
+  fn find(self, id: nat) -> option.Option<int> {
+    if id < len(self.table) { option.Some(self.table[id]) } else { option.None }
+  }
+}
+
+implement Gateway for Core {
+  fn rows(self) -> seq<int> { self.first + self.second }
+  fn find(self, id: nat) -> option.Option<int> {
+    if id < len(self.first) {
+      return option.Some(self.first[id]);
+    }
+    let k = id - len(self.first);
+    if k < len(self.second) {
+      return option.Some(self.second[k]);
+    }
+    return option.None;
+  }
+}
+
+fn has(g: Gateway, id: nat) -> bool
+  property result <==> id < len(g.rows())
+{
+  match g.find(id) { Some(_) => true, None => false }
+}

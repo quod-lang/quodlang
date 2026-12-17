@@ -133,7 +133,7 @@ fn expr_text(fuel: nat, e: tree.Expr) -> string
       EField(a, n) => wrap(f, 10, a) + "." + n,
       EWith(a, names, values) => wrap(f, 10, a) + " with { " + fields_text(f, names, values, 0) + " }",
       EMatch(s, arms) => "match " + expr_text(f, s) + " { " + arms_text(f, arms, 0) + " }",
-      ECall(g, args) => g + "(" + exprs_text(f, args, 0) + ")",
+      ECall(g, args) => if strings.starts_with(g, ".") && len(args) > 0 { wrap(f, 10, args[0]) + g + "(" + exprs_text(f, args[1..], 0) + ")" } else { g + "(" + exprs_text(f, args, 0) + ")" },
       EUnary(op, x) => op + wrap(f, 8, x),
       EBinary(op, l, r) => binary_text(f, op, l, r),
       EIf(c, a, b) => "if " + expr_text(f, c) + " { " + expr_text(f, a) + " } else { " + expr_text(f, b) + " }",

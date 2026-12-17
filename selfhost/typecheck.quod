@@ -455,9 +455,39 @@ fn coerce(st: St, e: typed.TExpr, expected: typed.Ty, fn_name: string, what: str
   if expected == typed.TSeq(typed.TChar) && is_empty_seq(e) { R(retyped(e, expected), st) }
   else if is_lit(e) && is_bounded(expected) { literal(st, e, expected, fn_name) }
   else if fits(e.ty, expected) { R(e, st) }
+  else if implements(st.g.data, e.ty, expected) { R(widened(st.g.data, e, expected), st) }
   else if (is_bounded(e.ty) && expected == typed.TInt) || (e.ty == typed.TI32 && expected == typed.TI64) { R(e, st) }
   else if (e.ty == typed.TInt || is_bounded(e.ty)) && expected == typed.TNat { R(typed.TExpr(typed.KToNat(e), typed.TNat, e.start, e.stop), st) }
   else { coerce_parts(st, e, expected, fn_name, what) }
+}
+
+// The name of a struct or an enum, "" for another type.
+fn named_type(t: typed.Ty) -> string {
+  match t { TData(n) => n, _ => "" }
+}
+
+// The interfaces are translated to hidden enums (interfaces.quod): is it one?
+fn is_interface(data: map<string, typed.Data>, n: string) -> bool {
+  n in data && len(data[n].cases) > 0 && strings.starts_with(data[n].cases[0].name, n + "$as$")
+}
+
+fn implements(data: map<string, typed.Data>, actual: typed.Ty, expected: typed.Ty) -> bool {
+  actual != expected && named_type(actual) != "" && named_type(expected) in data
+  && exact_case(data[named_type(expected)].cases, named_type(expected) + "$as$" + named_type(actual), 0) < len(data[named_type(expected)].cases)
+}
+
+fn exact_case(cases: seq<typed.DCase>, name: string, k: nat) -> nat
+  requires k <= len(cases)
+  property k <= result && result <= len(cases)
+  decreases len(cases) - k
+{
+  if k == len(cases) || cases[k].name == name { k } else { exact_case(cases, name, k + 1) }
+}
+
+// A value used where an interface it implements is expected.
+fn widened(data: map<string, typed.Data>, e: typed.TExpr, expected: typed.Ty) -> typed.TExpr {
+  if !implements(data, e.ty, expected) { e }
+  else { typed.TExpr(typed.KCons(exact_case(data[named_type(expected)].cases, named_type(expected) + "$as$" + named_type(e.ty), 0), [e]), expected, e.start, e.stop) }
 }
 
 fn coerce_parts(st: St, e: typed.TExpr, expected: typed.Ty, fn_name: string, what: string) -> R
@@ -1133,6 +1163,14 @@ fn name_less(a: string, b: string, k: nat) -> bool
 fn check_expr(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<typed.Ty>) -> R
   decreases e
 {
+  match check_kind(env, st, ctx, e, expected) {
+    R(x, st2) => match expected { Some(t) => R(widened(st2.g.data, x, t), st2), None => R(x, st2) },
+  }
+}
+
+fn check_kind(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<typed.Ty>) -> R
+  decreases e, 20
+{
   match e.kind {
     EInt(v) => R(mk(e, typed.KInt(v), typed.TInt), st),
     EBool(b) => R(mk(e, typed.KBool(b), typed.TBool), st),
@@ -1147,7 +1185,8 @@ fn check_expr(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<
       if is_constructor(env, st, name, ctx.fn_name) { check_cons(env, st, ctx, e, cons_key(env, name, ctx.fn_name), expected) }
       else { check_var(env, st, ctx, e, name) },
     ECall(name, _) =>
-      if !(name in env.fns) && is_constructor(env, st, name, ctx.fn_name) { check_cons(env, st, ctx, e, cons_key(env, name, ctx.fn_name), expected) }
+      if strings.starts_with(name, ".") { check_method(env, st, ctx, e, after_first(name)) }
+      else if !(name in env.fns) && is_constructor(env, st, name, ctx.fn_name) { check_cons(env, st, ctx, e, cons_key(env, name, ctx.fn_name), expected) }
       else { check_call(env, st, ctx, e, expected) },
     EResult =>
       match ctx.result_ty {
@@ -1220,6 +1259,7 @@ fn field_of(env: Env, st: St, ctx: Ctx, e: tree.Expr, ta: typed.TExpr, name: str
         }
         else { R(fail(e), errs(st, e, ctx, "'" + n + "' has no field '" + name + "'")) }
       }
+      else if is_interface(st.g.data, n) { R(fail(e), errs(st, e, ctx, "'" + n + "' is an interface: it has functions, not fields; '." + name + "' is not one that is called")) }
       else { R(fail(e), errs(st, e, ctx, "'." + name + "' needs a struct, this is " + n + ": an enum is read with 'match'")) },
     TError => R(fail(e), st),
     _ => R(fail(e), errs(st, e, ctx, "'." + name + "' needs a struct, this is " + ty_text(ta.ty))),
@@ -1678,6 +1718,86 @@ fn check_call(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<
   }
 }
 
+// `price` for `.price`
+fn after_first(s: string) -> string {
+  if len(s) == 0 { "" } else { s[1..] }
+}
+
+// A call through an interface, `rate.price(x)`: what it is called on says which function it is.
+fn check_method(env: Env, st: St, ctx: Ctx, e: tree.Expr, method: string) -> R
+  decreases e, 6
+{
+  match e.kind {
+    ECall(_, args) =>
+      if len(args) == 0 { R(fail(e), st) }
+      else {
+        match check_expr(env, st, ctx, args[0], option.None) {
+          R(on, st2) =>
+            if on.ty == typed.TError { R(fail(e), st2) }
+            else { called_on(env, st, ctx, e, method, on.ty, best_target(ctx.fn_name, targets(env, st2.g.decls, named_type(on.ty), method, 0))) },
+        }
+      },
+    _ => R(fail(e), st),
+  }
+}
+
+fn called_on(env: Env, st: St, ctx: Ctx, e: tree.Expr, method: string, on: typed.Ty, found: seq<string>) -> R
+  decreases e, 5, 1
+{
+  if len(found) == 1 && found[0] in env.fns { call_fn(env, st, ctx, e, env.fns[found[0]]) }
+  else if len(found) > 1 { R(fail(e), errs(st, e, ctx, "'" + ty_text(on) + "' has '" + method + "' from more than one interface: give the value the type of the one meant, 'let x: ... = ...'")) }
+  else { R(fail(e), errs(st, e, ctx, "'" + ty_text(on) + "' has no function '" + method + "': it is neither an interface that promises it nor a type that implements one")) }
+}
+
+// What '.method(...)' may call on a value of the type named: the function of the interface, or those of the implementations.
+fn targets(env: Env, decls: seq<tree.TypeDecl>, on: string, method: string, k: nat) -> seq<string>
+  decreases len(decls) - k
+{
+  if k >= len(decls) || on == "" { [] }
+  else if (decls[k].name + "$" + method) in env.fns {
+    (if decls[k].name == on { [on + "$" + method] } else { target_in(env.fns[decls[k].name + "$" + method], decls[k].name + "$as$" + on) }) + targets(env, decls, on, method, k + 1)
+  }
+  else { targets(env, decls, on, method, k + 1) }
+}
+
+// The function that the one of the interface calls in this case.
+fn target_in(f: tree.FnDecl, case: string) -> seq<string> {
+  match f.body {
+    ExprBody(b) => match b.kind { EMatch(_, arms) => target_arm(arms, case, 0), _ => [] },
+    StmtBody(_) => [],
+  }
+}
+
+fn target_arm(arms: seq<tree.Arm>, case: string, k: nat) -> seq<string>
+  decreases len(arms) - k
+{
+  if k >= len(arms) { [] }
+  else if arms[k].case == case { [call_name(arms[k].body)] }
+  else { target_arm(arms, case, k + 1) }
+}
+
+// In an implementation, the functions of the same one come first.
+fn best_target(fn_name: string, found: seq<string>) -> seq<string> {
+  if len(found) > 1 && typed.is_implementation(fn_name) && len(same_impl(fn_name, found, 0)) == 1 { same_impl(fn_name, found, 0) } else { found }
+}
+
+fn same_impl(fn_name: string, found: seq<string>, k: nat) -> seq<string>
+  decreases len(found) - k
+{
+  if k >= len(found) { [] }
+  else if sibling(fn_name, typed.method_of(found[k])) == found[k] { [found[k]] + same_impl(fn_name, found, k + 1) }
+  else { same_impl(fn_name, found, k + 1) }
+}
+
+// The function `method` of the implementation that fn_name is in: `Reduced$name$Rate` from `Reduced$price$Rate`.
+fn sibling(fn_name: string, method: string) -> string {
+  sibling_of(strings.split(fn_name, '$'), method)
+}
+
+fn sibling_of(parts: seq<string>, method: string) -> string {
+  if len(parts) == 3 { parts[0] + "$" + method + "$" + parts[2] } else { "" }
+}
+
 fn check_len(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
   decreases e, 1
 {
@@ -1959,7 +2079,7 @@ fn user_args(env: Env, st: St, ctx: Ctx, e: tree.Expr, f: tree.FnDecl) -> R
   decreases e, 4
 {
   if len(f.params) != arg_count(e) {
-    R(fail(e), errs(st, e, ctx, "'" + f.name + "' takes " + strings.int_to_string(len(f.params)) + " argument(s), " + strings.int_to_string(arg_count(e)) + " given"))
+    R(fail(e), errs(st, e, ctx, "'" + f.name + "' takes " + strings.int_to_string(len(f.params) - on_count(e)) + " argument(s), " + strings.int_to_string(arg_count(e) - on_count(e)) + " given"))
   }
   else {
     match args_from(env, st, ctx, e, f, 0, []) {
@@ -1969,6 +2089,11 @@ fn user_args(env: Env, st: St, ctx: Ctx, e: tree.Expr, f: tree.FnDecl) -> R
         },
     }
   }
+}
+
+// What the call is made on is not one of the arguments it is given.
+fn on_count(e: tree.Expr) -> nat {
+  if strings.starts_with(call_name(e), ".") { 1 } else { 0 }
 }
 
 fn args_from(env: Env, st: St, ctx: Ctx, e: tree.Expr, f: tree.FnDecl, i: nat, acc: seq<typed.TExpr>) -> RL
@@ -2124,9 +2249,12 @@ fn check_match(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option
       match check_expr(env, st, ctx, scr, option.None) {
         R(ts, st1) =>
           match ts.ty {
-            TData(_) =>
+            TData(n) =>
+              if is_interface(st1.g.data, n) && !typed.is_promise(ctx.fn_name) { R(fail(e), errs(st1, scr, ctx, no_match_text(n))) }
+              else {
               match arms_from(refresh(env, st1), MS(map_of([]), false, 0, expected, st1), ctx, e, ts.ty, 0, expected) {
                 MS(seen, has, others, joined, st2) => match_end(refresh(env, st1), ctx, e, ts, expected, match_missing(refresh(env, st1), MS(seen, has, others, joined, st2), ctx, e, ts.ty, 0, expected)),
+              }
               },
             TError => R(fail(e), st1),
             _ => R(fail(e), errs(st1, scr, ctx, "'match' needs an enum, this is " + ty_text(ts.ty))),
@@ -2134,6 +2262,10 @@ fn check_match(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option
       },
     _ => R(fail(e), st),
   }
+}
+
+fn no_match_text(n: string) -> string {
+  "'" + n + "' is an interface: a 'match' on what implements it is refused, since another implementation may be added; call one of its functions, and add one if none says what is needed"
 }
 
 fn arms_from(env: Env, ms: MS, ctx: Ctx, e: tree.Expr, t: typed.Ty, i: nat, expected: option.Option<typed.Ty>) -> MS
@@ -2600,8 +2732,9 @@ fn check_match_stmt(env: Env, st: St, f: FnInfo, s: tree.Stmt, last: bool) -> RB
       match check_expr(env, st, code_ctx(f.name), scr, option.None) {
         R(ts, st1) =>
           match ts.ty {
-            TData(_) =>
-              if is_var(ts) { match_chain(refresh(env, st1), st1, f, s, last, ts, []) }
+            TData(n) =>
+              if is_interface(st1.g.data, n) { RB([], err(st1, scr.start, scr.stop, f.name, no_match_text(n))) }
+              else if is_var(ts) { match_chain(refresh(env, st1), st1, f, s, last, ts, []) }
               else {
                 match_chain(refresh(env, st1), bump_temps(st1), f, s, last,
                             typed.TExpr(typed.KVar("match__" + strings.int_to_string(st1.temps + 1)), ts.ty, ts.start, ts.stop),
@@ -2870,12 +3003,24 @@ fn fn_loose(env: Env, st: St, f: tree.FnDecl, ret: typed.Ty, ps: seq<typed.TPara
                        f) {
         RM(measure, st2) =>
           fn_body(env,
-                  if len(cycle) > 0 && !option.is_some(f.measure)
-                  { err(st2, f.start, f.stop, f.name, "'" + f.name + "' is recursive, so it needs a 'decreases' clause: an int that gets smaller at each recursive call and stays >= 0") }
+                  // said once, of the implementation: not of the interface, nor of what is called on the way
+                  if promise_in(cycle, 0) != "" {
+                    if typed.is_implementation(f.name) { err(st2, f.start, f.stop, f.name, "'" + f.name + "' calls '" + promise_in(cycle, 0) + "', directly or not, which may run it again: an implementation that uses its own interface is not supported yet") }
+                    else { st2 }
+                  }
+                  else if len(cycle) > 0 && !option.is_some(f.measure)
+                  { err(st2, f.start, f.stop, f.name,  "'" + f.name + "' is recursive, so it needs a 'decreases' clause: an int that gets smaller at each recursive call and stays >= 0") }
                   else { st2 },
                   f, ret, ps, pre, post, props, relax, measure, cycle, outer),
       },
   }
+}
+
+// The function of an interface among these names, "" when there is none
+fn promise_in(names: seq<string>, k: nat) -> string
+  decreases len(names) - k
+{
+  if k >= len(names) { "" } else if typed.is_promise(names[k]) { names[k] } else { promise_in(names, k + 1) }
 }
 
 fn fn_body(env: Env, st: St, f: tree.FnDecl, ret: typed.Ty, ps: seq<typed.TParam>, pre: seq<typed.TExpr>, post: seq<typed.TExpr>, props: seq<typed.TExpr>,
@@ -3023,7 +3168,7 @@ fn calls_expr(e: tree.Expr) -> set<string>
   decreases e
 {
   match e.kind {
-    ECall(n, _) => add(calls_items(e, 0), n),
+    ECall(n, xs) => add(calls_items(e, 0), if strings.starts_with(n, ".") && len(xs) > 0 && is_self(xs[0]) { "self" + n } else { n }),
     ESeq(_) => calls_items(e, 0),
     ETuple(_) => calls_items(e, 0),
     EIndex(a, b) => union(calls_expr(a), calls_expr(b)),
@@ -3152,7 +3297,37 @@ fn direct_calls(fs: seq<tree.FnDecl>, names: set<string>, k: nat, acc: map<strin
   decreases len(fs) - k
 {
   if k >= len(fs) { acc }
-  else { direct_calls(fs, names, k + 1, put(acc, fs[k].name, inter(calls_fn(fs[k]), names))) }
+  else { direct_calls(fs, names, k + 1, put(acc, fs[k].name, known_calls(calls_fn(fs[k]), fs[k].name, names))) }
+}
+
+fn is_self(e: tree.Expr) -> bool {
+  match e.kind { EVar(n) => n == "self", _ => false }
+}
+
+fn known_calls(calls: set<string>, f: string, names: set<string>) -> set<string> {
+  if typed.is_promise(f) { remove(inter(calls, names), f) }
+  else { union(inter(calls, names), through_interfaces(sorted(diff(calls, names)), f, names, 0)) }
+}
+
+// The functions that the calls through interfaces may run: every one of this name, but for a call on
+// `self` in an implementation, which is one of its own.
+fn through_interfaces(calls: seq<string>, f: string, names: set<string>, k: nat) -> set<string>
+  decreases len(calls) - k
+{
+  if k >= len(calls) { set_of([]) }
+  else if strings.starts_with(calls[k], "self.") && sibling(f, calls[k][5..]) in names { add(through_interfaces(calls, f, names, k + 1), sibling(f, calls[k][5..])) }
+  else if strings.find(calls[k], ".") >= 0 && (calls[k][0] == '.' || strings.starts_with(calls[k], "self.")) {
+    union(all_named(sorted(names), calls[k][strings.find(calls[k], ".") + 1..], 0), through_interfaces(calls, f, names, k + 1))
+  }
+  else { through_interfaces(calls, f, names, k + 1) }
+}
+
+fn all_named(names: seq<string>, method: string, k: nat) -> set<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { set_of([]) }
+  else if typed.method_of(names[k]) == method { add(all_named(names, method, k + 1), names[k]) }
+  else { all_named(names, method, k + 1) }
 }
 
 fn fn_names(fs: seq<tree.FnDecl>, k: nat) -> seq<string>
@@ -3886,7 +4061,7 @@ fn check_generic(env: Env, st: St, ctx: Ctx, e: tree.Expr, f: tree.FnDecl, expec
   decreases e, 5, 1
 {
   if len(f.params) != arg_count(e) {
-    R(fail(e), errs(st, e, ctx, "'" + f.name + "' takes " + strings.int_to_string(len(f.params)) + " argument(s), " + strings.int_to_string(arg_count(e)) + " given"))
+    R(fail(e), errs(st, e, ctx, "'" + f.name + "' takes " + strings.int_to_string(len(f.params) - on_count(e)) + " argument(s), " + strings.int_to_string(arg_count(e) - on_count(e)) + " given"))
   }
   else {
     match quiet_types(env, st, ctx, e) {

@@ -1,0 +1,11 @@
+import lib
+struct Free {}
+struct Plus { more: nat }
+implement lib.Rate for Free { fn price(self, base: nat) -> nat { 0 } }
+implement lib.Rate for Plus { fn price(self, base: nat) -> nat { base + self.more } }
+fn f(b: nat) -> nat
+  requires b < 1000
+  ensures result <= b
+{
+  lib.twice(Free(), b)
+}

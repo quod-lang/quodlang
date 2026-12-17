@@ -1,0 +1,327 @@
+// The interfaces of a program, translated before the types are checked (docs/design/interfaces.fr.md).
+// The program is flattened (modules.quod). What an interface becomes:
+//
+// - a hidden enum of its name, with a case for each type that implements it: `Rate$as$Reduced`;
+// - for each function it promises, a function that calls the one of the implementation: `Rate$price`.
+//   Its proof does not read its body (smt.quod): a caller knows what the interface promises, and
+//   nothing of the implementations;
+// - each function of an implementation, `Reduced$price$Rate`, with what the interface promises added
+//   to its contract. This is where the promise is proved.
+//
+// No name written in a program has a `$`.
+
+import tree
+import typed
+import strings
+import option
+
+struct Lowered {
+  program: tree.Program,
+  errs: seq<typed.Diag>,
+}
+
+fn lower(p: tree.Program) -> Lowered {
+  if len(p.interfaces) == 0 && len(p.impls) == 0 { Lowered(p, []) }
+  else {
+    Lowered(p with { types: p.types + hidden_enums(p, 0), fns: p.fns + dispatchers(p, 0) + implementations(p, 0), interfaces: [], impls: [] },
+            interface_errors(p, 0) + impl_errors(p, 0))
+  }
+}
+
+// --- names -------------------------------------------------------------------------------------
+
+// The module of a name, "" for the program itself.
+fn owner_of(n: string) -> string {
+  if strings.find(n, ".") >= 0 { n[..strings.find(n, ".")] } else { "" }
+}
+
+fn case_name(iface: string, target: string) -> string {
+  iface + "$as$" + target
+}
+
+fn interface_named(xs: seq<tree.Interface>, n: string, k: nat) -> option.Option<tree.Interface>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { option.None } else if xs[k].name == n { option.Some(xs[k]) } else { interface_named(xs, n, k + 1) }
+}
+
+fn fn_for(fs: seq<tree.FnDecl>, method: string, k: nat) -> option.Option<tree.FnDecl>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { option.None } else if typed.method_of(fs[k].name) == method { option.Some(fs[k]) } else { fn_for(fs, method, k + 1) }
+}
+
+fn promise_for(fs: seq<tree.Promise>, method: string, k: nat) -> option.Option<tree.Promise>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { option.None } else if typed.method_of(fs[k].decl.name) == method { option.Some(fs[k]) } else { promise_for(fs, method, k + 1) }
+}
+
+// --- the hidden enum ---------------------------------------------------------------------------
+
+fn hidden_enums(p: tree.Program, k: nat) -> seq<tree.TypeDecl>
+  decreases len(p.interfaces) - k
+{
+  if k >= len(p.interfaces) { [] }
+  else {
+    let i = p.interfaces[k];
+    let cs = cases_for(p.impls, i.name, 0);
+    // an interface without an implementation still needs a value to speak of
+    [tree.TypeDecl(i.name, [], false, if len(cs) == 0 { [tree.Case(case_name(i.name, ""), [])] } else { cs }, i.start, i.stop)] + hidden_enums(p, k + 1)
+  }
+}
+
+fn cases_for(xs: seq<tree.Implementation>, iface: string, k: nat) -> seq<tree.Case>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else if xs[k].iface == iface { [tree.Case(case_name(iface, xs[k].target), [tree.Field("value", tree.TyNamed(xs[k].target, []))])] + cases_for(xs, iface, k + 1) }
+  else { cases_for(xs, iface, k + 1) }
+}
+
+// --- the functions of the interface ------------------------------------------------------------
+
+fn dispatchers(p: tree.Program, k: nat) -> seq<tree.FnDecl>
+  decreases len(p.interfaces) - k
+{
+  if k >= len(p.interfaces) { [] } else { dispatched(p, p.interfaces[k], 0) + dispatchers(p, k + 1) }
+}
+
+fn dispatched(p: tree.Program, i: tree.Interface, k: nat) -> seq<tree.FnDecl>
+  decreases len(i.fns) - k
+{
+  if k >= len(i.fns) { [] } else { [dispatcher(p, i, i.fns[k].decl)] + dispatched(p, i, k + 1) }
+}
+
+fn expr_at(f: tree.FnDecl, kind: tree.ExprKind) -> tree.Expr {
+  tree.Expr(kind, f.start, f.stop)
+}
+
+fn dispatcher(p: tree.Program, i: tree.Interface, f: tree.FnDecl) -> tree.FnDecl {
+  let arms = arms_for(p.impls, i.name, f, 0);
+  // without an implementation, nothing runs it: it calls itself
+  let nobody = [tree.Arm(case_name(i.name, ""), [], expr_at(f, tree.ECall(f.name, arguments(f, 0))), f.start, f.stop)];
+  f with { body: tree.ExprBody(expr_at(f, tree.EMatch(expr_at(f, tree.EVar("self")), if len(arms) == 0 { nobody } else { arms }))) }
+}
+
+fn arms_for(xs: seq<tree.Implementation>, iface: string, f: tree.FnDecl, k: nat) -> seq<tree.Arm>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else if xs[k].iface == iface { arm_for(xs[k], iface, f) + arms_for(xs, iface, f, k + 1) }
+  else { arms_for(xs, iface, f, k + 1) }
+}
+
+fn arm_for(x: tree.Implementation, iface: string, f: tree.FnDecl) -> seq<tree.Arm> {
+  match fn_for(x.fns, typed.method_of(f.name), 0) {
+    None => [],
+    Some(g) => [tree.Arm(case_name(iface, x.target), ["self$"], expr_at(f, tree.ECall(g.name, [expr_at(f, tree.EVar("self$"))] + arguments(f, 1))), f.start, f.stop)],
+  }
+}
+
+// The parameters of f as arguments, from the one at k.
+fn arguments(f: tree.FnDecl, k: nat) -> seq<tree.Expr>
+  decreases len(f.params) - k
+{
+  if k >= len(f.params) { [] } else { [expr_at(f, tree.EVar(f.params[k].name))] + arguments(f, k + 1) }
+}
+
+// --- the functions of the implementations ------------------------------------------------------
+
+fn implementations(p: tree.Program, k: nat) -> seq<tree.FnDecl>
+  decreases len(p.impls) - k
+{
+  if k >= len(p.impls) { [] }
+  else {
+    (match interface_named(p.interfaces, p.impls[k].iface, 0) { None => [], Some(i) => implemented(i, p.impls[k].fns, 0) }) + implementations(p, k + 1)
+  }
+}
+
+fn implemented(i: tree.Interface, fs: seq<tree.FnDecl>, k: nat) -> seq<tree.FnDecl>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else {
+    (match promise_for(i.fns, typed.method_of(fs[k].name), 0) { None => [fs[k]], Some(m) => [bound(fs[k], m.decl)] }) + implemented(i, fs, k + 1)
+  }
+}
+
+// f with what the interface promises. The function of another module has its promises placed at f:
+// the place of an error is read in the file of the function it is about. They come first, with the
+// numbers they have in the interface.
+fn bound(f: tree.FnDecl, m: tree.FnDecl) -> tree.FnDecl {
+  let far = owner_of(f.name) != owner_of(m.name);
+  let pre = if far { moved_list(f.start, f.stop, m.pre, 0) } else { m.pre };
+  let post = if far { moved_list(f.start, f.stop, m.post, 0) } else { m.post };
+  let props = if far { moved_list(f.start, f.stop, m.props, 0) } else { m.props };
+  match f.body {
+    ExprBody(_) => f with { pre: pre, post: post + f.post, props: props + f.props },
+    // a function with statements has no property: an ensures says as much
+    StmtBody(_) => f with { pre: pre, post: post + props + f.post },
+  }
+}
+
+fn moved_list(start: nat, stop: nat, xs: seq<tree.Expr>, k: nat) -> seq<tree.Expr>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [moved(start, stop, xs[k])] + moved_list(start, stop, xs, k + 1) }
+}
+
+fn moved(start: nat, stop: nat, e: tree.Expr) -> tree.Expr
+  decreases e
+{
+  tree.Expr(
+    match e.kind {
+      ESeq(_) => tree.ESeq(moved_parts(start, stop, e, 0)),
+      ETuple(_) => tree.ETuple(moved_parts(start, stop, e, 0)),
+      EIndex(a, b) => tree.EIndex(moved(start, stop, a), moved(start, stop, b)),
+      ESlice(a, lo, hi) => tree.ESlice(moved(start, stop, a), match lo { Some(x) => option.Some(moved(start, stop, x)), None => lo },
+                                       match hi { Some(x) => option.Some(moved(start, stop, x)), None => hi }),
+      EProj(a, k) => tree.EProj(moved(start, stop, a), k),
+      EField(a, n) => tree.EField(moved(start, stop, a), n),
+      EWith(a, ns, _) => tree.EWith(moved(start, stop, a), ns, moved_parts(start, stop, e, 0)),
+      EMatch(a, _) => tree.EMatch(moved(start, stop, a), moved_arms(start, stop, e, 0)),
+      ECall(f, _) => tree.ECall(f, moved_parts(start, stop, e, 0)),
+      EUnary(o, a) => tree.EUnary(o, moved(start, stop, a)),
+      EBinary(o, a, b) => tree.EBinary(o, moved(start, stop, a), moved(start, stop, b)),
+      EIf(a, b, c) => tree.EIf(moved(start, stop, a), moved(start, stop, b), moved(start, stop, c)),
+      EQuant(q, v, a, b, c) => tree.EQuant(q, v, moved(start, stop, a), moved(start, stop, b), moved(start, stop, c)),
+      EMember(a, b) => tree.EMember(moved(start, stop, a), moved(start, stop, b)),
+      EQuantIn(q, v, a, b) => tree.EQuantIn(q, v, moved(start, stop, a), moved(start, stop, b)),
+      _ => e.kind,
+    },
+    start, stop)
+}
+
+fn part_count(e: tree.Expr) -> nat {
+  match e.kind { ESeq(xs) => len(xs), ETuple(xs) => len(xs), ECall(_, xs) => len(xs), EWith(_, _, xs) => len(xs), EMatch(_, arms) => len(arms), _ => 0 }
+}
+
+fn moved_parts(start: nat, stop: nat, e: tree.Expr, k: nat) -> seq<tree.Expr>
+  decreases e, 1, part_count(e) - k
+{
+  match e.kind {
+    ESeq(xs) => if k >= len(xs) { [] } else { [moved(start, stop, xs[k])] + moved_parts(start, stop, e, k + 1) },
+    ETuple(xs) => if k >= len(xs) { [] } else { [moved(start, stop, xs[k])] + moved_parts(start, stop, e, k + 1) },
+    ECall(_, xs) => if k >= len(xs) { [] } else { [moved(start, stop, xs[k])] + moved_parts(start, stop, e, k + 1) },
+    EWith(_, _, xs) => if k >= len(xs) { [] } else { [moved(start, stop, xs[k])] + moved_parts(start, stop, e, k + 1) },
+    _ => [],
+  }
+}
+
+fn moved_arms(start: nat, stop: nat, e: tree.Expr, k: nat) -> seq<tree.Arm>
+  decreases e, 1, part_count(e) - k
+{
+  match e.kind {
+    EMatch(_, arms) =>
+      if k >= len(arms) { [] }
+      else { [tree.Arm(arms[k].case, arms[k].binders, moved(start, stop, arms[k].body), start, stop)] + moved_arms(start, stop, e, k + 1) },
+    _ => [],
+  }
+}
+
+// --- the errors --------------------------------------------------------------------------------
+
+fn error(f: tree.FnDecl, message: string) -> seq<typed.Diag> {
+  [typed.Diag(f.start, f.stop, f.name, message, f.name)]
+}
+
+fn interface_errors(p: tree.Program, k: nat) -> seq<typed.Diag>
+  decreases len(p.interfaces) - k
+{
+  if k >= len(p.interfaces) { [] }
+  else {
+    let i = p.interfaces[k];
+    (if len(i.fns) == 0 { [typed.Diag(i.start, i.stop, "", "the interface '" + i.name + "' promises nothing: write its functions", i.name)] } else { [] })
+      + promise_errors(i, 0) + interface_errors(p, k + 1)
+  }
+}
+
+fn promise_errors(i: tree.Interface, k: nat) -> seq<typed.Diag>
+  decreases len(i.fns) - k
+{
+  if k >= len(i.fns) { [] } else { promise_error(i.fns[k].decl, i.fns[k].is_open) + promise_errors(i, k + 1) }
+}
+
+fn promise_error(f: tree.FnDecl, is_open: bool) -> seq<typed.Diag> {
+  if option.is_some(f.measure) || option.is_some(f.run_by) || option.is_some(f.relax) {
+    error(f, "a function of an interface has 'requires', 'ensures' and 'property' only")
+  }
+  else if is_open && len(f.post) > 0 {
+    error(f, "'open' leaves the result to each implementation: what they all promise is written 'property'. An 'ensures' is for a function without 'open', whose result is the same for all")
+  }
+  else if !is_open && len(f.post) == 0 {
+    error(f, "nothing says what '" + f.name + "' returns: write its result with 'ensures', the same for every implementation, or 'open fn' to let each one choose")
+  }
+  else { [] }
+}
+
+fn impl_errors(p: tree.Program, k: nat) -> seq<typed.Diag>
+  decreases len(p.impls) - k
+{
+  if k >= len(p.impls) { [] } else { impl_error(p, p.impls[k], k) + impl_errors(p, k + 1) }
+}
+
+// The place of an implementation is read in the file of its functions, when it has one.
+fn about_impl(x: tree.Implementation, message: string) -> seq<typed.Diag> {
+  [typed.Diag(x.start, x.stop, "", message, if len(x.fns) > 0 { x.fns[0].name } else { "" })]
+}
+
+fn impl_error(p: tree.Program, x: tree.Implementation, k: nat) -> seq<typed.Diag> {
+  if implemented_before(p.impls, x, k, 0) { about_impl(x, "'" + x.target + "' already implements '" + x.iface + "'") }
+  else if !is_type(p.types, x.target, 0) { about_impl(x, "'" + x.target + "' is not a struct or an enum of the program: an interface is implemented by one, which is not generic") }
+  else {
+    match interface_named(p.interfaces, x.iface, 0) {
+      None => about_impl(x, "unknown interface '" + x.iface + "'"),
+      Some(i) => missing(i, x, 0) + method_errors(i, x, 0),
+    }
+  }
+}
+
+fn implemented_before(xs: seq<tree.Implementation>, x: tree.Implementation, k: nat, j: nat) -> bool
+  decreases len(xs) - j
+{
+  j < k && j < len(xs) && ((xs[j].iface == x.iface && xs[j].target == x.target) || implemented_before(xs, x, k, j + 1))
+}
+
+fn is_type(ts: seq<tree.TypeDecl>, n: string, k: nat) -> bool
+  decreases len(ts) - k
+{
+  k < len(ts) && ((ts[k].name == n && len(ts[k].generics) == 0) || is_type(ts, n, k + 1))
+}
+
+fn missing(i: tree.Interface, x: tree.Implementation, k: nat) -> seq<typed.Diag>
+  decreases len(i.fns) - k
+{
+  if k >= len(i.fns) { [] }
+  else {
+    let m = typed.method_of(i.fns[k].decl.name);
+    (match fn_for(x.fns, m, 0) { None => about_impl(x, "'" + x.target + "' does not say how it does '" + m + "', which '" + x.iface + "' promises"), Some(_) => [] }) + missing(i, x, k + 1)
+  }
+}
+
+fn method_errors(i: tree.Interface, x: tree.Implementation, k: nat) -> seq<typed.Diag>
+  decreases len(x.fns) - k
+{
+  if k >= len(x.fns) { [] }
+  else {
+    (match promise_for(i.fns, typed.method_of(x.fns[k].name), 0) {
+      None => error(x.fns[k], "the interface '" + i.name + "' has no function '" + typed.method_of(x.fns[k].name) + "'"),
+      Some(m) => signature_error(i, x.fns[k], m.decl),
+    }) + method_errors(i, x, k + 1)
+  }
+}
+
+fn signature_error(i: tree.Interface, f: tree.FnDecl, m: tree.FnDecl) -> seq<typed.Diag> {
+  if len(f.pre) > 0 { error(f, "an implementation asks for no more than the interface '" + i.name + "': its 'requires' are written there") }
+  else if f.ret != m.ret || !same_params(f.params, m.params, 1) { error(f, "this function has not the parameters (names and types) and the result that the interface '" + i.name + "' gives it") }
+  else { [] }
+}
+
+fn same_params(a: seq<tree.Param>, b: seq<tree.Param>, k: nat) -> bool
+  decreases len(a) - k
+{
+  if len(a) != len(b) { false }
+  else if k >= len(a) { true }
+  else { a[k].name == b[k].name && a[k].ty == b[k].ty && same_params(a, b, k + 1) }
+}

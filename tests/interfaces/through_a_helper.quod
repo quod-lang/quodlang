@@ -1,0 +1,14 @@
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base
+}
+struct Plain { off: nat }
+struct Both { first: Rate, second: Rate }
+implement Rate for Plain {
+  fn price(self, base: nat) -> nat { if base < self.off { 0 } else { base - self.off } }
+}
+// refused: it runs the interface again, by way of 'apply'
+implement Rate for Both {
+  fn price(self, base: nat) -> nat { apply(self.second, apply(self.first, base)) }
+}
+fn apply(r: Rate, base: nat) -> nat { r.price(base) }

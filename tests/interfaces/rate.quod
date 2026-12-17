@@ -1,0 +1,48 @@
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base
+}
+
+struct Reduced { percent: nat }
+struct Capped { off: nat, floor: nat }
+
+implement Rate for Reduced {
+  fn price(self, base: nat) -> nat {
+    if self.percent >= 100 { 0 } else { base - base * self.percent / 100 }
+  }
+}
+
+implement Rate for Capped {
+  fn price(self, base: nat) -> nat {
+    if base <= self.floor { base } else if base - self.off < self.floor { self.floor } else { base - self.off }
+  }
+}
+
+fn sum(xs: seq<nat>) -> nat
+  decreases len(xs)
+{
+  if len(xs) == 0 { 0 } else { xs[0] + sum(xs[1..]) }
+}
+
+fn total(rate: Rate, prices: seq<nat>) -> nat
+  property result <= sum(prices)
+  decreases len(prices)
+{
+  if len(prices) == 0 { 0 } else { rate.price(prices[0]) + total(rate, prices[1..]) }
+}
+
+fn saved(rate: Rate, base: nat) -> nat
+  ensures result == base - rate.price(base)
+{
+  base - rate.price(base)
+}
+
+fn best(rates: seq<Rate>, base: nat) -> nat
+  property result <= base
+  decreases len(rates)
+{
+  if len(rates) == 0 { base }
+  else if rates[0].price(base) < best(rates[1..], base) { rates[0].price(base) }
+  else { best(rates[1..], base) }
+}
+

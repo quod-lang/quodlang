@@ -1,0 +1,14 @@
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base
+}
+struct Reduced { percent: nat }
+struct Both { first: Rate, second: Rate }
+implement Rate for Reduced { fn price(self, base: nat) -> nat { 0 } }
+implement Rate for Both { fn price(self, base: nat) -> nat { self.second.price(self.first.price(base)) } }
+fn cheat(r: Rate) -> bool { match r { Reduced(x) => true, _ => false } }
+fn arity(r: Rate) -> nat { r.price() }
+fn field(r: Rate) -> nat { r.percent }
+fn on_int(n: nat) -> nat { n.price(3) }
+fn not_one(x: Rate) -> nat { x.price(3) }
+fn give(s: string) -> nat { not_one(s) }

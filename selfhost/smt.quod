@@ -2446,6 +2446,20 @@ fn ctx_of(data: map<string, typed.Data>, fns: map<string, typed.TFn>, literals: 
   Ctx(data, fns, literals, option.None)
 }
 
+// A function of an interface as its proof reads it: its result is any that it promises. Each
+// implementation is proved to keep the promise (interfaces.quod); what is checked here is that the
+// promise has a meaning for all of them.
+fn promised(f: typed.TFn) -> typed.TFn {
+  if !typed.is_promise(f.name) { f }
+  else { f with { body: typed.TExprBody(typed.TExpr(typed.KCall(f.name, as_arguments(f.params, 0)), f.ret, f.start, f.stop)) } }
+}
+
+fn as_arguments(ps: seq<typed.TParam>, k: nat) -> seq<typed.TExpr>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [typed.TExpr(typed.KVar(ps[k].name), ps[k].ty, ps[k].start, ps[k].stop)] + as_arguments(ps, k + 1) }
+}
+
 // --- definitions -------------------------------------------------------------------------------
 
 // An expression function is also known by its definition, as an axiom guarded by its parameter
@@ -2467,7 +2481,9 @@ fn define(cx: Ctx, v: V, f: typed.TFn) -> V {
 }
 
 fn definition(v: V, f: typed.TFn, d: string) -> V {
-  if len(f.params) == 0 { said(v, ["(assert " + d + ")"]) }
+  // a function of an interface is known by what it promises: its definition says who implements it
+  if typed.is_promise(f.name) { v }
+  else if len(f.params) == 0 { said(v, ["(assert " + d + ")"]) }
   else {
     said(v, ["(assert (forall (" + strings.join(p_binders(f.params, 0), " ") + ") (! " + d + " :pattern (" + app(fn_sym(f.name), p_names(f.params, 0)) + "))))"])
   }
@@ -3362,7 +3378,9 @@ fn capability_fields(name: string) -> seq<string> {
 fn data_text(name: string, g: Got) -> Got {
   match g {
     Known(xs) =>
-      if len(xs) == 0 { Known([name]) }
+      // the case of an interface is the value that implements it
+      if typed.dollars(name, 0) > 0 && len(xs) == 1 { g }
+      else if len(xs) == 0 { Known([typed.case_text(name)]) }
       else if len(capability_fields(name)) == len(xs) { Known([name + "(" + strings.join(named_fields(capability_fields(name), xs, 0), ", ") + ")"]) }
       else { Known([name + "(" + strings.join(xs, ", ") + ")"]) },
     _ => g,
@@ -3818,7 +3836,8 @@ fn comp_verdict(f: typed.TFn, answer: string, witness: seq<Pair>, timeout: nat) 
         Some(l) =>
           "the contract accepts two results that the 'loose' relation does not allow (" + l.left + " and " + l.right
           + " below): strengthen the ensures clauses, or widen 'loose' if that freedom is intended",
-        None => "the contract accepts two different results for the same input: add ensures clauses until only the intended result is allowed, or declare the freedom with 'loose'",
+        None => "the contract accepts two different results for the same input: add ensures clauses until only the intended result is allowed, or "
+          + (if typed.is_promise(f.name) { "write 'open fn' and 'property' if each implementation may choose" } else { "declare the freedom with 'loose'" }),
       },
       witness, "", ""))
   }

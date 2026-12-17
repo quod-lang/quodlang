@@ -216,7 +216,9 @@ fn value_text(fuel: nat, v: Value) -> string
       VBool(b) => if b { "true" } else { "false" },
       VChar(c) => "'" + char_text(c) + "'",
       VData(name, xs) =>
-        if len(xs) == 0 { name }
+        if len(xs) == 0 { typed.case_text(name) }
+        // the case of an interface is the value that implements it
+        else if typed.dollars(name, 0) > 0 && len(xs) == 1 { value_text(fuel - 1, xs[0]) }
         else if len(capability_fields(name)) == len(xs) { name + "(" + strings.join(named(fuel - 1, capability_fields(name), xs, 0), ", ") + ")" }
         else { name + "(" + strings.join(texts(fuel - 1, xs, 0), ", ") + ")" },
       VSeq(xs) =>

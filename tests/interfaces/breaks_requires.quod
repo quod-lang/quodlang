@@ -1,0 +1,8 @@
+import lib
+
+// the caller owes what the interface requires
+fn any_price(r: lib.Rate, base: nat) -> nat
+  property result <= base
+{
+  r.price(base)
+}

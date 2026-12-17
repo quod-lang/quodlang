@@ -1,0 +1,10 @@
+import console
+import strings
+import rate
+
+fn main(c: console.Console) -> console.Console
+  ensures len(console.written(result)) == len(console.written(c)) + 2
+{
+  let d = console.say(c, strings.int_to_string(rate.total(rate.Reduced(10), [100, 200])));
+  return console.say(d, strings.int_to_string(rate.best([rate.Reduced(10), rate.Capped(30, 50)], 100)));
+}

@@ -689,6 +689,13 @@ fn dot(ts: seq<lexer.Token>, j: nat, e: tree.Expr, s: nat) -> Parsed<tree.Expr>
   decreases len(ts) - j, 19
 {
   if is_number(ts, j + 1) && number(ts, j + 1) < 1000 { Got(tree.Expr(tree.EProj(e, number(ts, j + 1)), s, end_at(ts, j + 2)), j + 2) }
+  else if is_ident(ts, j + 1) && sym(ts, j + 2, "(") {
+    // a call through an interface: what it is called on comes first
+    match exprs(ts, j + 3, ")") {
+      Stuck(m, p) => Stuck(m, p),
+      Got(args, n) => Got(tree.Expr(tree.ECall("." + ident(ts, j + 1), [e] + args), s, end_at(ts, n)), n),
+    }
+  }
   else if is_ident(ts, j + 1) { Got(tree.Expr(tree.EField(e, ident(ts, j + 1)), s, end_at(ts, j + 2)), j + 2) }
   else { Stuck(here(ts, j + 1, "a tuple component number or a field name after '.' (as in 't.0', 'f.name')"), at(ts, j + 1)) }
 }
@@ -1491,6 +1498,8 @@ struct Head {
   is_lemma: bool,
   is_private: bool,
   start: nat,
+  // a function of an interface: no body
+  bare: bool,
 }
 
 // The contract of a function, as it is read.
@@ -1516,13 +1525,13 @@ fn fn_decl(ts: seq<lexer.Token>, i: nat, private: bool) -> Parsed<tree.FnDecl>
       Stuck(m, p) => Stuck(m, p),
       Got(gs, j) =>
         if kw(ts, i, "lemma") && len(gs) > 0 { Stuck("a lemma cannot be generic: write a generic function that returns a bool", at(ts, i + 2)) }
-        else { fn_params(ts, j, Head(ident(ts, i + 1), gs, [], tree.TyBool, kw(ts, i, "lemma"), private, at(ts, i))) },
+        else { fn_params(ts, j, Head(ident(ts, i + 1), gs, [], tree.TyBool, kw(ts, i, "lemma"), private, at(ts, i), false)) },
     }
   }
 }
 
 fn fn_params(ts: seq<lexer.Token>, j: nat, h: Head) -> Parsed<tree.FnDecl>
-  requires ok(ts) && j < len(ts)
+  requires ok(ts) && j < len(ts) && !h.bare
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
 {
   if !sym(ts, j, "(") { Stuck(here(ts, j, "'('"), at(ts, j)) }
@@ -1539,7 +1548,7 @@ fn no_clauses() -> Clauses {
 }
 
 fn fn_ret(ts: seq<lexer.Token>, k: nat, h: Head) -> Parsed<tree.FnDecl>
-  requires ok(ts) && k < len(ts)
+  requires ok(ts) && k < len(ts) && (h.bare ==> !h.is_lemma)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
 {
   if h.is_lemma {
@@ -1562,8 +1571,8 @@ fn is_clause(ts: seq<lexer.Token>, j: nat) -> bool
 }
 
 fn fn_clauses(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<tree.FnDecl>
-  requires ok(ts) && j < len(ts)
-  property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
+  requires ok(ts) && j < len(ts) && (h.bare ==> !h.is_lemma)
+  property match result { Got(_, n) => j <= n && (j < n || h.bare) && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j
 {
   if is_clause(ts, j) {
@@ -1653,9 +1662,13 @@ fn decreases_clause(ts: seq<lexer.Token>, j: nat, c: Clauses) -> Parsed<Clauses>
 
 fn fn_body(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<tree.FnDecl>
   requires ok(ts) && j < len(ts)
-  property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
+  property match result { Got(_, n) => j <= n && (j < n || h.bare) && n < len(ts), Stuck(_, _) => true }
 {
   if sym(ts, j, ";") { Stuck("no ';' after a contract clause: write the next clause, or the body '{', directly", at(ts, j)) }
+  else if h.bare {
+    Got(tree.FnDecl(h.name, h.params, h.ret, c.pre, c.post, c.props, c.relax, c.measure, tree.ExprBody(tree.Expr(tree.EBool(true), h.start, h.start)),
+                    false, c.run_by, [], false, h.start, if j > 0 { end_at(ts, j) } else { h.start }), j)
+  }
   else if !sym(ts, j, "{") { Stuck(here(ts, j, "a contract clause ('requires', 'ensures', 'property', 'loose', 'decreases') or the body '{'"), at(ts, j)) }
   else {
     match block(ts, j) {
@@ -1826,11 +1839,163 @@ fn case_field_next(ts: seq<lexer.Token>, n: nat, acc: seq<tree.Field>) -> Parsed
   if sym(ts, n, ",") { case_fields(ts, n + 1, acc) } else { case_fields(ts, n, acc) }
 }
 
+// --- interfaces ------------------------------------------------------------------------------
+
+// A function of an interface or of an implementation, at `fn`: its first parameter is `self`, of the
+// type named, and its name is between a prefix and a suffix. `bare`: it has no body.
+fn method(ts: seq<lexer.Token>, i: nat, owner: string, prefix: string, suffix: string, bare: bool) -> Parsed<tree.FnDecl>
+  requires ok(ts) && kw(ts, i, "fn")
+  property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
+{
+  if !is_ident(ts, i + 1) { Stuck(here(ts, i + 1, "a function name after 'fn'"), at(ts, i + 1)) }
+  else if !sym(ts, i + 2, "(") { Stuck(here(ts, i + 2, "'('"), at(ts, i + 2)) }
+  else if !word(ts, i + 3, "self") { Stuck(here(ts, i + 3, "'self', the first parameter of a function of an interface"), at(ts, i + 3)) }
+  else {
+    method_params(ts, i + 4, method_head(ts, i, owner, prefix + ident(ts, i + 1) + suffix, bare))
+  }
+}
+
+fn method_head(ts: seq<lexer.Token>, i: nat, owner: string, name: string, bare: bool) -> Head
+  requires i + 4 < len(ts)
+  property len(result.params) == 1 && !result.is_lemma
+{
+  Head(name, [], [tree.Param("self", tree.TyNamed(owner, []), at(ts, i + 3), end_at(ts, i + 4))], tree.TyBool, false, false, at(ts, i), bare)
+}
+
+// What follows `self`: `)`, or a comma and the other parameters.
+fn method_params(ts: seq<lexer.Token>, k: nat, h: Head) -> Parsed<tree.FnDecl>
+  requires ok(ts) && k < len(ts) && len(h.params) > 0 && !h.is_lemma
+  property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
+{
+  match param_next(ts, k, h.params) {
+    Stuck(m, p) => Stuck(m, p),
+    Got(ps, n) => fn_ret(ts, n, h with { params: ps }),
+  }
+}
+
+fn promises(ts: seq<lexer.Token>, k: nat, name: string, acc: seq<tree.Promise>) -> Parsed<seq<tree.Promise>>
+  requires ok(ts) && k < len(ts)
+  property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
+  decreases len(ts) - k
+{
+  if sym(ts, k, "}") { Got(acc, k + 1) }
+  else {
+    match promise(ts, k, name) {
+      Stuck(m, p) => Stuck(m, p),
+      Got(f, n) => promises(ts, n, name, acc + [f]),
+    }
+  }
+}
+
+fn promise(ts: seq<lexer.Token>, k: nat, name: string) -> Parsed<tree.Promise>
+  requires ok(ts) && k < len(ts)
+  property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
+{
+  if word(ts, k, "open") && kw(ts, k + 1, "fn") { as_promise(method(ts, k + 1, name, name + "$", "", true), true) }
+  else if kw(ts, k, "fn") { as_promise(method(ts, k, name, name + "$", "", true), false) }
+  else if sym(ts, k, "{") { Stuck("a function of an interface has no body: it says what it promises, and each implementation how", at(ts, k)) }
+  else { Stuck(here(ts, k, "'fn', 'open fn' or '}'"), at(ts, k)) }
+}
+
+fn as_promise(f: Parsed<tree.FnDecl>, is_open: bool) -> Parsed<tree.Promise> {
+  match f { Stuck(m, p) => Stuck(m, p), Got(d, n) => Got(tree.Promise(d, is_open), n) }
+}
+
+// `interface Rate { ... }`, at `interface`.
+fn interface_decl(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Interface>
+  requires ok(ts) && is_ident(ts, i + 1)
+  property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
+{
+  if sym(ts, i + 2, "<") { Stuck("an interface cannot be generic", at(ts, i + 2)) }
+  else if !sym(ts, i + 2, "{") { Stuck(here(ts, i + 2, "'{'"), at(ts, i + 2)) }
+  else {
+    match promises(ts, i + 3, ident(ts, i + 1), []) {
+      Stuck(m, p) => Stuck(m, p),
+      Got(fs, n) => Got(tree.Interface(ident(ts, i + 1), fs, at(ts, i), end_at(ts, i + 2)), n),
+    }
+  }
+}
+
+// The name of a type, `Rate` or `rate.Rate`.
+fn type_name(ts: seq<lexer.Token>, i: nat, what: string) -> Parsed<string>
+  requires ok(ts) && i < len(ts)
+  property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
+{
+  if !is_ident(ts, i) { Stuck(here(ts, i, what), at(ts, i)) }
+  else if sym(ts, i + 1, ".") && is_ident(ts, i + 2) { Got(ident(ts, i) + "." + ident(ts, i + 2), i + 3) }
+  else { Got(ident(ts, i), i + 1) }
+}
+
+// The name of a type without its module.
+fn without_module(n: string) -> string {
+  if strings.find(n, ".") >= 0 { n[strings.find(n, ".") + 1..] } else { n }
+}
+
+fn methods(ts: seq<lexer.Token>, k: nat, iface: string, target: string, acc: seq<tree.FnDecl>) -> Parsed<seq<tree.FnDecl>>
+  requires ok(ts) && k < len(ts)
+  property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
+  decreases len(ts) - k
+{
+  if sym(ts, k, "}") { Got(acc, k + 1) }
+  else if kw(ts, k, "fn") {
+    match method(ts, k, target, without_module(target) + "$", "$" + without_module(iface), false) {
+      Stuck(m, p) => Stuck(m, p),
+      Got(f, n) => methods(ts, n, iface, target, acc + [f]),
+    }
+  }
+  else if word(ts, k, "open") { Stuck("'open' is written in the interface, not in an implementation", at(ts, k)) }
+  else { Stuck(here(ts, k, "'fn' or '}'"), at(ts, k)) }
+}
+
+// `implement Rate for Reduced { ... }`, at `implement`.
+fn implementation(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Implementation>
+  requires ok(ts) && i + 1 < len(ts)
+  property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
+{
+  match type_name(ts, i + 1, "the name of an interface after 'implement'") {
+    Stuck(m, p) => Stuck(m, p),
+    Got(iface, j) => implementation_for(ts, j, iface, at(ts, i)),
+  }
+}
+
+// From `for`: the type, and its functions.
+fn implementation_for(ts: seq<lexer.Token>, j: nat, iface: string, start: nat) -> Parsed<tree.Implementation>
+  requires ok(ts) && j < len(ts)
+  property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
+{
+  if !word(ts, j, "for") { Stuck(here(ts, j, "'for' and the type that implements it"), at(ts, j)) }
+  else { implementation_of(ts, j + 1, iface, start) }
+}
+
+fn implementation_of(ts: seq<lexer.Token>, j: nat, iface: string, start: nat) -> Parsed<tree.Implementation>
+  requires ok(ts) && j < len(ts)
+  property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
+{
+  match type_name(ts, j, "the name of a struct or an enum after 'for'") {
+    Stuck(m, p) => Stuck(m, p),
+    Got(target, k) => implementation_body(ts, k, iface, target, start),
+  }
+}
+
+fn implementation_body(ts: seq<lexer.Token>, k: nat, iface: string, target: string, start: nat) -> Parsed<tree.Implementation>
+  requires ok(ts) && k < len(ts)
+  property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
+{
+  if !sym(ts, k, "{") { Stuck(here(ts, k, "'{'"), at(ts, k)) }
+  else { as_implementation(methods(ts, k + 1, iface, target, []), iface, target, start, at(ts, k)) }
+}
+
+fn as_implementation(fs: Parsed<seq<tree.FnDecl>>, iface: string, target: string, start: nat, stop: nat) -> Parsed<tree.Implementation> {
+  match fs { Stuck(m, p) => Stuck(m, p), Got(ds, n) => Got(tree.Implementation(iface, target, ds, start, stop), n) }
+}
+
 // --- the program -----------------------------------------------------------------------------
 
 enum Item {
   IFn(tree.FnDecl),
   IType(tree.TypeDecl),
+  IInterface(tree.Interface),
+  IImplementation(tree.Implementation),
 }
 
 fn item(ts: seq<lexer.Token>, k: nat) -> Parsed<Item>
@@ -1842,6 +2007,18 @@ fn item(ts: seq<lexer.Token>, k: nat) -> Parsed<Item>
     match type_decl(ts, k) {
       Stuck(m, p) => Stuck(m, p),
       Got(t, n) => Got(IType(t), n),
+    }
+  }
+  else if word(ts, k, "interface") && is_ident(ts, k + 1) {
+    match interface_decl(ts, k) {
+      Stuck(m, p) => Stuck(m, p),
+      Got(x, n) => Got(IInterface(x), n),
+    }
+  }
+  else if word(ts, k, "implement") && is_ident(ts, k + 1) {
+    match implementation(ts, k) {
+      Stuck(m, p) => Stuck(m, p),
+      Got(x, n) => Got(IImplementation(x), n),
     }
   }
   else if kw(ts, k, "fn") || kw(ts, k, "lemma") { fn_item(ts, k, false) }
@@ -1861,8 +2038,10 @@ fn fn_item(ts: seq<lexer.Token>, k: nat, private: bool) -> Parsed<Item>
 
 fn with_item(p: tree.Program, it: Item) -> tree.Program {
   match it {
-    IFn(f) => tree.Program(p.imports, p.types, p.fns + [f]),
-    IType(t) => tree.Program(p.imports, p.types + [t], p.fns),
+    IFn(f) => p with { fns: p.fns + [f] },
+    IType(t) => p with { types: p.types + [t] },
+    IInterface(x) => p with { interfaces: p.interfaces + [x] },
+    IImplementation(x) => p with { impls: p.impls + [x] },
   }
 }
 
@@ -1927,7 +2106,7 @@ fn parse_all(ts: seq<lexer.Token>) -> Outcome
     Rejected(here(ts, imports_end(ts, 0) + 1, "a module name after 'import', the name of a file without '.quod'"), at(ts, imports_end(ts, 0) + 1))
   }
   else {
-    match items_from(ts, imports_end(ts, 0), tree.Program(imports_list(ts, 0, imports_end(ts, 0)), [], [])) {
+    match items_from(ts, imports_end(ts, 0), tree.Program(imports_list(ts, 0, imports_end(ts, 0)), [], [], [], [])) {
       Stuck(m, p) => Rejected(m, p),
       Got(prog, _) => Done(prog),
     }

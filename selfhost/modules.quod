@@ -63,6 +63,8 @@ struct Ren {
   locals: set<string>,
   cons: set<string>,
   types: set<string>,
+  // the functions that the interfaces of the program promise, by their short names
+  methods: set<string>,
 }
 
 // A call, where it is written.
@@ -118,7 +120,7 @@ fn index_of(xs: seq<string>, x: string, k: nat) -> nat
 // The program and everything it imports, flattened. `file` is the program's file, `root_name` its
 // name without `.quod`, and `mods` every module it may import, by name.
 fn load(file: string, root_name: string, root: tree.Program, mods: map<string, Source>) -> Loaded {
-  if len(root.imports) == 0 { Loaded(true, root, map_of([]), [], []) }
+  if len(root.imports) == 0 && len(root.interfaces) == 0 && len(root.impls) == 0 { Loaded(true, root, map_of([]), [], []) }
   else { walked(file, root_name, root, mods, visit(mods, root_name, file, [root_name], root, 0, Walk([], [], set_of([]), []), len(keys(mods)) + 1)) }
 }
 
@@ -176,17 +178,74 @@ fn with_order(w: Walk, name: string) -> Walk {
 // Once the graph is read: the calls each module may not make, then the flattened program.
 fn walked(file: string, root_name: string, root: tree.Program, mods: map<string, Source>, w: Walk) -> Loaded {
   if len(w.errors) > 0 { Loaded(false, root, map_of([]), [], w.errors) }
-  else if len(module_errors(mods, root_name, w.order, 0) + fns_errors(ren_of(root_name, "", root), mods, file, root.fns, 0)) > 0 {
-    Loaded(false, root, map_of([]), [], module_errors(mods, root_name, w.order, 0) + fns_errors(ren_of(root_name, "", root), mods, file, root.fns, 0))
+  else if len(module_errors(mods, root_name, w.order, 0) + fns_errors(ren_of(mods, root_name, "", root), mods, file, every_fn(root), 0)) > 0 {
+    Loaded(false, root, map_of([]), [], module_errors(mods, root_name, w.order, 0) + fns_errors(ren_of(mods, root_name, "", root), mods, file, every_fn(root), 0))
   }
   else {
-    Loaded(true, tree.Program([], flat_types(mods, root_name, w.order, 0) + root.types, flat_fns(mods, root_name, w.order, 0) + root.fns),
+    Loaded(true, tree.Program([], flat_types(mods, root_name, w.order, 0) + root.types, flat_fns(mods, root_name, w.order, 0) + ren_fns(ren_of(mods, root_name, "", root), root.fns, 0),
+                              flat_interfaces(mods, root_name, w.order, 0) + ren_interfaces(ren_of(mods, root_name, "", root), root.interfaces, 0),
+                              flat_impls(mods, root_name, w.order, 0) + ren_impls(ren_of(mods, root_name, "", root), root.impls, 0)),
            files_of(mods, w.order, 0), w.warnings, [])
   }
 }
 
-fn ren_of(root_name: string, owner: string, p: tree.Program) -> Ren {
-  Ren(owner, root_name, p.imports, fn_names(p.fns, 0), case_names(p.types, 0), type_names(p.types, 0))
+fn ren_of(mods: map<string, Source>, root_name: string, owner: string, p: tree.Program) -> Ren {
+  Ren(owner, root_name, p.imports, fn_names(p.fns, 0), case_names(p.types, 0), union(type_names(p.types, 0), interface_names(p.interfaces, 0)),
+      all_methods(mods, sorted_keys(mods), 0, methods_of(p.interfaces, 0, set_of([]))))
+}
+
+fn interface_names(xs: seq<tree.Interface>, k: nat) -> set<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { set_of([]) } else { add(interface_names(xs, k + 1), xs[k].name) }
+}
+
+fn all_methods(mods: map<string, Source>, names: seq<string>, k: nat, acc: set<string>) -> set<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { acc }
+  else if names[k] in mods { all_methods(mods, names, k + 1, methods_of(mods[names[k]].program.interfaces, 0, acc)) }
+  else { all_methods(mods, names, k + 1, acc) }
+}
+
+fn methods_of(xs: seq<tree.Interface>, k: nat, acc: set<string>) -> set<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { methods_of(xs, k + 1, promised(xs[k].fns, 0, acc)) }
+}
+
+fn promised(fs: seq<tree.Promise>, k: nat, acc: set<string>) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { promised(fs, k + 1, add(acc, after_dollar(fs[k].decl.name))) }
+}
+
+// `price` in `Rate$price`.
+fn after_dollar(n: string) -> string {
+  if strings.find(n, "$") >= 0 { n[strings.find(n, "$") + 1..] } else { n }
+}
+
+// The functions of a module, those of its interfaces and those of its implementations.
+fn every_fn(p: tree.Program) -> seq<tree.FnDecl> {
+  p.fns + promise_fns(p.interfaces, 0) + impl_fns(p.impls, 0)
+}
+
+fn promise_fns(xs: seq<tree.Interface>, k: nat) -> seq<tree.FnDecl>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { decls_of(xs[k].fns, 0) + promise_fns(xs, k + 1) }
+}
+
+fn decls_of(fs: seq<tree.Promise>, k: nat) -> seq<tree.FnDecl>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k].decl] + decls_of(fs, k + 1) }
+}
+
+fn impl_fns(xs: seq<tree.Implementation>, k: nat) -> seq<tree.FnDecl>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { xs[k].fns + impl_fns(xs, k + 1) }
 }
 
 fn fn_names(fns: seq<tree.FnDecl>, k: nat) -> set<string>
@@ -228,7 +287,7 @@ fn module_errors(mods: map<string, Source>, root_name: string, order: seq<string
 {
   if k >= len(order) { [] }
   else if order[k] in mods {
-    fns_errors(ren_of(root_name, order[k], mods[order[k]].program), mods, mods[order[k]].path, mods[order[k]].program.fns, 0)
+    fns_errors(ren_of(mods, root_name, order[k], mods[order[k]].program), mods, mods[order[k]].path, every_fn(mods[order[k]].program), 0)
     + module_errors(mods, root_name, order, k + 1)
   }
   else { module_errors(mods, root_name, order, k + 1) }
@@ -251,7 +310,9 @@ fn call_errors(r: Ren, mods: map<string, Source>, path: string, f: string, cs: s
 
 // What is wrong with a call written in a module ("" if nothing).
 fn call_error(r: Ren, mods: map<string, Source>, callee: string) -> string {
-  if dot_at(callee, 0) < len(callee) { dotted_error(r, mods, callee, module_part(callee), name_part(callee)) }
+  if is_method(r, callee) { "" }
+  else if strings.starts_with(callee, ".") { "no interface has a function '" + name_part(callee) + "'" }
+  else if dot_at(callee, 0) < len(callee) { dotted_error(r, mods, callee, module_part(callee), name_part(callee)) }
   else if callee in r.locals || callee in r.cons || is_builtin(callee) { "" }
   else if elsewhere_fn(r.imports, mods, callee, 0) != "" {
     "unknown function '" + callee + "': a function of another module is called by its full name, '" + elsewhere_fn(r.imports, mods, callee, 0) + "." + callee + "'"
@@ -266,13 +327,20 @@ fn dotted_error(r: Ren, mods: map<string, Source>, callee: string, m: string, g:
   if m == r.owner || (r.owner == "" && m == r.root_name) {
     "a function of this module is called by its short name: '" + g + "', not '" + callee + "'"
   }
-  else if !imports_module(r.imports, m, 0) { "'" + callee + "': add 'import " + m + "' at the top of this file" }
+  else if !imports_module(r.imports, m, 0) { "'" + callee + "': add 'import " + m + "' at the top of this file" + (if len(r.methods) > 0 { ", or, if '" + m + "' is a value, no interface has a function '" + g + "'" } else { "" }) }
   else if !(m in mods) { "" }
   else if fn_index(mods[m].program.fns, g, 0) >= len(mods[m].program.fns) {
     if g in case_names(mods[m].program.types, 0) { "" } else { "module '" + m + "' has no function '" + g + "'" }
   }
   else if mods[m].program.fns[fn_index(mods[m].program.fns, g, 0)].is_private { "'" + g + "' is private to module '" + m + "'" }
   else { "" }
+}
+
+// Is it a call through an interface, `rate.price(x)` or `rates[0].price(x)`? The name of a module that
+// is imported comes first, as it does for the other calls.
+fn is_method(r: Ren, callee: string) -> bool {
+  dot_at(callee, 0) < len(callee) && name_part(callee) in r.methods && !imports_module(r.imports, module_part(callee), 0)
+  && !((module_part(callee) == r.owner || (r.owner == "" && module_part(callee) == r.root_name)) && name_part(callee) in r.locals)
 }
 
 // The functions every module may call without defining them.
@@ -460,7 +528,7 @@ fn flat_types(mods: map<string, Source>, root_name: string, order: seq<string>, 
   decreases len(order) - k
 {
   if k >= len(order) { [] }
-  else if order[k] in mods { ren_types(ren_of(root_name, order[k], mods[order[k]].program), mods[order[k]].program.types, 0) + flat_types(mods, root_name, order, k + 1) }
+  else if order[k] in mods { ren_types(ren_of(mods, root_name, order[k], mods[order[k]].program), mods[order[k]].program.types, 0) + flat_types(mods, root_name, order, k + 1) }
   else { flat_types(mods, root_name, order, k + 1) }
 }
 
@@ -468,8 +536,47 @@ fn flat_fns(mods: map<string, Source>, root_name: string, order: seq<string>, k:
   decreases len(order) - k
 {
   if k >= len(order) { [] }
-  else if order[k] in mods { ren_fns(ren_of(root_name, order[k], mods[order[k]].program), mods[order[k]].program.fns, 0) + flat_fns(mods, root_name, order, k + 1) }
+  else if order[k] in mods { ren_fns(ren_of(mods, root_name, order[k], mods[order[k]].program), mods[order[k]].program.fns, 0) + flat_fns(mods, root_name, order, k + 1) }
   else { flat_fns(mods, root_name, order, k + 1) }
+}
+
+fn flat_interfaces(mods: map<string, Source>, root_name: string, order: seq<string>, k: nat) -> seq<tree.Interface>
+  decreases len(order) - k
+{
+  if k >= len(order) { [] }
+  else if order[k] in mods { ren_interfaces(ren_of(mods, root_name, order[k], mods[order[k]].program), mods[order[k]].program.interfaces, 0) + flat_interfaces(mods, root_name, order, k + 1) }
+  else { flat_interfaces(mods, root_name, order, k + 1) }
+}
+
+fn flat_impls(mods: map<string, Source>, root_name: string, order: seq<string>, k: nat) -> seq<tree.Implementation>
+  decreases len(order) - k
+{
+  if k >= len(order) { [] }
+  else if order[k] in mods { ren_impls(ren_of(mods, root_name, order[k], mods[order[k]].program), mods[order[k]].program.impls, 0) + flat_impls(mods, root_name, order, k + 1) }
+  else { flat_impls(mods, root_name, order, k + 1) }
+}
+
+fn ren_interfaces(r: Ren, xs: seq<tree.Interface>, k: nat) -> seq<tree.Interface>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [xs[k] with { name: flat(r, xs[k].name), fns: ren_promises(r, xs[k].fns, 0) }] + ren_interfaces(r, xs, k + 1) }
+}
+
+fn ren_promises(r: Ren, fs: seq<tree.Promise>, k: nat) -> seq<tree.Promise>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k] with { decl: ren_fn(r, fs[k].decl) }] + ren_promises(r, fs, k + 1) }
+}
+
+fn ren_impls(r: Ren, xs: seq<tree.Implementation>, k: nat) -> seq<tree.Implementation>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else { [xs[k] with { iface: ren_type_name(r, xs[k].iface), target: ren_type_name(r, xs[k].target), fns: ren_fns(r, xs[k].fns, 0) }] + ren_impls(r, xs, k + 1) }
+}
+
+fn ren_type_name(r: Ren, n: string) -> string {
+  if n in r.types { flat(r, n) } else { n }
 }
 
 fn ren_types(r: Ren, ts: seq<tree.TypeDecl>, k: nat) -> seq<tree.TypeDecl>
@@ -568,7 +675,11 @@ fn ren_expr(r: Ren, e: tree.Expr) -> tree.Expr
       EField(a, n) => tree.EField(ren_expr(r, a), n),
       EWith(a, ns, _) => tree.EWith(ren_expr(r, a), ns, ren_parts(r, e, 0)),
       EMatch(a, _) => tree.EMatch(ren_expr(r, a), ren_arms(r, e, 0)),
-      ECall(f, _) => tree.ECall(if f == "len" { f } else { ren_call(r, f) }, ren_parts(r, e, 0)),
+      ECall(f, _) =>
+        if is_method(r, f) && module_part(f) != "" {
+          tree.ECall("." + name_part(f), [tree.Expr(tree.EVar(module_part(f)), e.start, e.start + len(module_part(f)))] + ren_parts(r, e, 0))
+        }
+        else { tree.ECall(if f == "len" { f } else { ren_call(r, f) }, ren_parts(r, e, 0)) },
       EUnary(o, a) => tree.EUnary(o, ren_expr(r, a)),
       EBinary(o, a, b) => tree.EBinary(o, ren_expr(r, a), ren_expr(r, b)),
       EIf(a, b, c) => tree.EIf(ren_expr(r, a), ren_expr(r, b), ren_expr(r, c)),

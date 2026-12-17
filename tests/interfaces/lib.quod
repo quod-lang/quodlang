@@ -1,0 +1,12 @@
+// an interface without an implementation, in a library
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    requires base < 1000
+    property result <= base && result < 1000
+}
+fn twice(rate: Rate, base: nat) -> nat
+  requires base < 1000
+  property result <= base
+{
+  rate.price(rate.price(base))
+}

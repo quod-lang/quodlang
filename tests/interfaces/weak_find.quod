@@ -1,0 +1,11 @@
+import option
+interface Gateway {
+  open fn rows(self) -> seq<int>
+  fn find(self, id: nat) -> option.Option<int>
+    ensures id < len(self.rows()) ==> result == option.Some(self.rows()[id])
+}
+struct Table { rows: seq<int> }
+implement Gateway for Table {
+  fn rows(self) -> seq<int> { self.rows }
+  fn find(self, id: nat) -> option.Option<int> { if id < len(self.rows) { option.Some(self.rows[0]) } else { option.None } }
+}

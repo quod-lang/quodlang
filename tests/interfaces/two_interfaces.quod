@@ -1,0 +1,14 @@
+interface Named { open fn name(self) -> string }
+interface Shape {
+  open fn name(self) -> string
+  fn twice(self, k: nat) -> nat
+    requires k < 10
+    ensures result == 2 * k
+}
+struct Square { side: nat }
+implement Named for Square { fn name(self) -> string { "named" } }
+implement Shape for Square {
+  fn name(self) -> string { "shape" }
+  fn twice(self, k: nat) -> nat { let n = self.name(); return k + k; }
+}
+fn f(s: Square) -> string { s.name() }

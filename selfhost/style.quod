@@ -475,7 +475,8 @@ fn style_notes(data: map<string, typed.Data>, fns: map<string, typed.TFn>, used:
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
-  else if style_of(data, fns, used, fs[k]) == "" { style_notes(data, fns, used, fs, k + 1) }
+  // what an interface promises is read in the interface, and each implementation restates it
+  else if style_of(data, fns, used, fs[k]) == "" || typed.is_promise(fs[k].name) || (typed.is_implementation(fs[k].name) && style_of(data, fns, used, fs[k]) == "restated") { style_notes(data, fns, used, fs, k + 1) }
   else { [style_note(fs[k], style_of(data, fns, used, fs[k]))] + style_notes(data, fns, used, fs, k + 1) }
 }
 
@@ -676,7 +677,12 @@ fn loose_notes(data: map<string, typed.Data>, fs: seq<typed.TFn>, k: nat) -> seq
          [Note(fs[k].start, fs[k].stop, fs[k].name, "loose", "declared", "info", "declared freedom",
                "the contract accepts any two results related by 'loose (" + l.left + ", " + l.right + ") => "
                + typecheck.etext(data, l.relation) + "': check that this freedom is intended")],
-       None => [],
+       None =>
+         if typed.is_promise(fs[k].name) && len(fs[k].post) == 0 {
+           [Note(fs[k].start, fs[k].stop, fs[k].name, "loose", "declared", "info", "declared freedom",
+                 "'open': each implementation chooses this result" + (if len(fs[k].props) == 0 { ", and promises nothing of it" } else { " within what is promised" }) + ": check that this freedom is intended")]
+         }
+         else { [] },
      }) + loose_notes(data, fs, k + 1)
   }
 }

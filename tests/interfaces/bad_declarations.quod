@@ -1,0 +1,15 @@
+interface Shape {
+  fn area(self) -> nat
+  open fn name(self) -> string
+    ensures result == "x"
+  open fn sides(self, k: nat) -> nat
+}
+struct Square { side: nat }
+struct Disc { r: nat }
+struct Box { s: Shape }
+implement Shape for Square {
+  fn area(self) -> nat { self.side * self.side }
+  fn sides(self, j: nat) -> nat { 4 }
+  fn color(self) -> nat { 1 }
+}
+implement Shape for Nothing { fn area(self) -> nat { 0 } }

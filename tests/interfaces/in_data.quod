@@ -1,0 +1,27 @@
+// values of an interface held in a struct, a sequence and an option
+import option
+
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base
+}
+struct Plain { off: nat }
+struct Order { base: nat, rate: option.Option<Rate> }
+
+implement Rate for Plain {
+  fn price(self, base: nat) -> nat { if base < self.off { 0 } else { base - self.off } }
+}
+
+fn due(o: Order) -> nat
+  property result <= o.base
+{
+  match o.rate { None => o.base, Some(r) => r.price(o.base) }
+}
+
+fn orders() -> seq<Order> {
+  [Order(10, option.None), Order(10, option.Some(Plain(3)))]
+}
+
+fn main() -> seq<nat> {
+  [due(orders()[0]), due(orders()[1])]
+}
