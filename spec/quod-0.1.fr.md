@@ -596,6 +596,29 @@ dans le JSON (`"kind": "contract"`) :
 
 Les lemmes ne sont pas classés : leur `ensures` est ce qu'ils prouvent.
 
+## Exemples d'un contrat
+
+Un contrat peut être complet, prouvé, et dire quand même la mauvaise règle. `quod examples fichier.quod` (`quod_examples` par MCP) montre ce que dit chaque contrat sur quelques entrées, pour la personne qui l'approuve :
+
+```
+fn refund(paid: nat, hours: nat) -> nat
+  ensures hours > 48 ==> result == paid
+  ensures 24 <= hours && hours <= 48 ==> result == paid / 2
+  ensures hours < 24 ==> result == 0
+    paid = 100, hours = 24  ->  50     at the edge of 24 <= hours
+    paid = 100, hours = 48  ->  50     at the edge of hours > 48
+    paid = 100, hours = 49  ->  100
+    paid = 100, hours = 23  ->  0
+    paid = 100, hours = 27  ->  50
+```
+
+Un remboursement demandé 48 heures avant devait-il être total ? La deuxième ligne répond.
+
+- **Les entrées sont aux bords** des comparaisons du contrat, là où les deux côtés sont égaux (`hours == 48`, ou le dernier jour d'un séjour égal au premier d'un autre), puis de chaque côté, puis d'autres combinaisons de ce que le contrat teste. Les définitions des fonctions du programme que le contrat appelle sont regardées aussi.
+- **Le programme est d'abord vérifié**, et un programme qui ne l'est pas n'a pas d'exemples : ce seraient les résultats du code, pas ceux du contrat. Un contrat complet n'accepte aucun autre résultat ; sous un `loose`, la page dit qu'il en accepte d'autres.
+- **Cinq exemples au plus par fonction**, pour celles du fichier qui ont un `ensures` et ne sont pas privées ; `--function NOM` en montre jusqu'à 20 pour l'une d'elles. Ce qui manque est dit : des bords ou des cas non montrés, un `ensures` dont aucun exemple ne remplit la condition (`no example for ensures #1`), une fonction qui utilise une capacité.
+- **Le choix est une recherche, pas une preuve :** les exemples montrent ce que dit le contrat sur ces entrées, et une règle que personne n'a écrite n'y apparaît pas.
+
 ## Contrats scellés
 
 Quand un agent écrit une fonction et son contrat, le chemin le plus court vers un « verified » est d'affaiblir le contrat. Un contrat peut être **scellé** : l'agent peut le lire, et un programme dont le contrat diffère est refusé avant que rien ne soit prouvé.
@@ -653,7 +676,8 @@ quod check fichier.quod [--json] [--z3 CHEMIN] [--timeout SECONDES] [--budget SE
 quod build fichier.quod [--target python|csharp|rust] [--int 64|big] [--namespace NOM] [--check-requires all] [-o DOSSIER] [--runtime-checks] [--require-contracts] [--skip-proofs] [--json]
 quod run fichier.quod [--function NOM] [--files DOSSIER] [--allow-program NOM=CHEMIN] [-- ARGS]   # vérifie, puis exécute main(c: console.Console) (--allow-program : un programme qu'il peut lancer sous NOM, aucun par défaut ; ARGS : donnés à un main qui prend args: seq<string> ; un int rendu en dernier est le code de sortie) et affiche ce qu'il écrit
 quod seal fichier.quod [--fn NOM]... [--remove NOM]... [--lock FICHIER] [--accept]   # une personne enregistre les contrats dans contracts.lock (voir Contrats scellés) ; check, build, run et mcp refusent alors un contrat qui n'est ni le contrat scellé ni un raffinement prouvé ; --accept ne scelle que les propositions prouvées ; --lock FICHIER nomme le fichier de scellé
-quod mcp [--require-contracts] [--lock FICHIER]  # vérification, compilation, exécution et référence, servies à un agent IA (MCP, stdio)
+quod examples fichier.quod [--function NOM] [--json]   # vérifie, puis montre ce que dit chaque contrat, sur des entrées aux bords de ses comparaisons
+quod mcp [--require-contracts] [--lock FICHIER]  # vérification, compilation, exécution, exemples et référence, servies à un agent IA (MCP, stdio)
 quod reference [SECTION]   # la référence du langage, ou l'une de ses sections
 quod contract fichier.quod cas.json --function NOM   # évalue un contrat sur des arguments et des résultats donnés
 ```

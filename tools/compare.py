@@ -4,6 +4,7 @@
     python tools/compare.py --fsharp   ... and against the F# compiler, run now
     python tools/compare.py --record   record the answers of the native, once they are judged right
 
+tests/examples holds the programs whose `quod examples` is compared too (the native only: F# has no such command).
 The programs run several at a time; QUOD_Z3 names z3. The answers are in tools/answers.json.
 """
 import concurrent.futures, glob, json, os, random, subprocess, sys, time
@@ -24,13 +25,21 @@ def programs():
     # python tools/compare.py tests/interfaces: these programs only
     if "tests/interfaces" in sys.argv:
         return tests
+    if "tests/examples" in sys.argv:
+        return shown()
+    tests += [] if "--fsharp" in sys.argv else shown()
     return tests + sorted(f for f in examples if ".quod-cache" not in f) + [f for f in tracked[:44] if everything or "/rotate__quod-mcp" not in f]
+
+
+def shown():
+    return ["examples tests/examples/" + f for f in sorted(os.listdir(os.path.join(ROOT, "tests", "examples"))) if f.endswith(".quod")]
 
 
 def answer(exe, f):
     start = time.time()
+    command = f.split(" ") if f.startswith("examples ") else ["check", f]
     try:
-        r = subprocess.run(exe + ["check", f, "--reverify", "--budget", "120"], cwd=ROOT, capture_output=True, timeout=400)
+        r = subprocess.run(exe + command + ["--reverify", "--budget", "120"], cwd=ROOT, capture_output=True, timeout=400)
         text = (r.stdout + r.stderr).decode("utf-8", "replace").replace("\r", "").replace("\\", "/")
         said = [r.returncode, text]
     except subprocess.TimeoutExpired:

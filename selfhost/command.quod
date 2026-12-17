@@ -7,6 +7,7 @@ import clock
 import codegen
 import console
 import csharp
+import examples
 import files
 import generate
 import json
@@ -774,6 +775,45 @@ fn run_command(n: console.Console, f: files.Files, tools: process.Process, guest
   }
 }
 
+// --- examples ----------------------------------------------------------------------------------
+
+// `quod examples FILE`: what the contracts of a verified program say, on a few inputs. A program that is not verified has
+// none: its results would be those of the code, and not what the contracts accept.
+fn examples_command(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, path: string) -> (files.Files, Out) {
+  if bad_limits(o) != "" {
+    return (f, failed(bad_limits(o), 2));
+  }
+  let t = read_program(f, w, path);
+  match t.1 {
+    Err(why) => { return (t.0, failed(why, 2)); }
+    Ok(text) => {
+      let x = proved_program(p, c, t.0, w, o, path, text);
+      return (x.2, examples_said(w, o, x.3));
+    }
+  }
+}
+
+fn no_examples(r: check.Checked) -> string {
+  "no examples: the program is not verified" + (if r.loaded { " (" + report.summary(r.report) + ")" } else { "" })
+    + ", and an example is sure only when the code keeps its contract"
+}
+
+fn examples_said(w: World, o: cli.Opts, r: check.Checked) -> Out {
+  let out = shown(w, o, r.report.diags, 1);
+  if option.is_some(r.failure) { failed("error: " + option.value_or(r.failure, ""), 2) }
+  else if !is_verified(r) { if o.json { out } else { with_error(out, no_examples(r), 1) } }
+  else { match r.program { None => with_error(out, no_examples(r), 1), Some(x) => examples_out(w, o, examples.pages(x, o.function)) } }
+}
+
+fn examples_out(w: World, o: cli.Opts, ps: option.Result<seq<examples.Page>, string>) -> Out {
+  match ps {
+    Err(why) => failed("error: " + why, 2),
+    Ok(xs) =>
+      if o.json { Out([json.pretty(json.JArr(examples.pages_json(xs, 0)), line_end(w) + "\n") + line_end(w)], [], 0) }
+      else { Out(examples.lines(xs, 0), [], 0) },
+  }
+}
+
 // --- the command line --------------------------------------------------------------------------
 
 fn out_of(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, what: cli.Command) -> (files.Files, Out) {
@@ -784,6 +824,7 @@ fn out_of(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.O
     Contract(path, cases) => { return contract_command(f, w, path, cases, option.value_or(o.function, "")); }
     Reference(title) => { return (f, reference_command(w, title)); }
     Seal(path) => { return seal_command(p, c, f, w, o, path); }
+    Examples(path) => { return examples_command(p, c, f, w, o, path); }
     Version => { return (f, Out(["quod " + w.version], [], 0)); }
     Refused(why, exit) => { return (f, failed(why, exit)); }
     _ => { return (f, failed(cli.usage(), 2)); }

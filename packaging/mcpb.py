@@ -38,6 +38,7 @@ for tag, plat, kind, exe, bins in plats:
         {"name":"quod_check","description":"Types, proofs (z3) and completeness of a Quod program; diagnostics with counterexamples."},
         {"name":"quod_build","description":"Checks, then returns the generated Python module."},
         {"name":"quod_run","description":"Runs one function on given arguments, checking every contract on the way."},
+        {"name":"quod_examples","description":"Shows what each contract says, on inputs at the edges of its comparisons, for the person who approves it."},
         {"name":"quod_reference","description":"The language reference, or one section of it."}],
       "compatibility": {"platforms": [plat]}
     }

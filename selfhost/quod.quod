@@ -8,6 +8,7 @@ import typecheck
 import codegen
 import smt
 import concrete
+import examples
 import style
 import capabilities
 import json

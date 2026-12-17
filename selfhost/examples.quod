@@ -1,0 +1,684 @@
+// Examples of a contract, for the person who approves it (`quod examples`): inputs of a proved function, and its
+// result on each. They are chosen at the edges of the comparisons of the contract, where the two sides are equal: it is
+// there that two readings of a rule differ (`hours > 48` or `hours >= 48`). The program is verified first, so a result
+// is one that the contract accepts, and the only one unless the contract is `loose`.
+import codegen
+import concrete
+import eval
+import json
+import option
+import strings
+import typecheck
+import typed
+import values
+
+// --- what an input shows of a contract ---------------------------------------------------------
+
+// A comparison of the contract and how its sides compare (`hours > 48|=`), or another fact of it. An edge is a comparison
+// whose sides are equal numbers; gap is how far they are, -1 when this says nothing.
+struct Seen {
+  key: string,
+  label: string,
+  is_edge: bool,
+  gap: int,
+}
+
+fn value_at(cx: eval.Cx, e: typed.TExpr, env: map<string, eval.Value>) -> option.Option<eval.Value> {
+  match eval.expr(cx, 1000000000, e, env, eval.fresh()) {
+    Ok(v, _) => option.Some(v),
+    _ => option.None,
+  }
+}
+
+fn number(v: option.Option<eval.Value>) -> option.Option<int> {
+  match v {
+    Some(x) => match x { VInt(n) => option.Some(n), _ => option.None },
+    None => option.None,
+  }
+}
+
+fn absolute(n: int) -> nat {
+  if n < 0 { -n } else { n }
+}
+
+// What a comparison shows; nothing when a side cannot be computed (the result is not given)
+fn compared(text: string, is_equality: bool, a: option.Option<eval.Value>, b: option.Option<eval.Value>) -> seq<Seen> {
+  if !option.is_some(a) || !option.is_some(b) { [] }
+  else if option.is_some(number(a)) && option.is_some(number(b)) {
+    measured(text, is_equality, option.value_or(number(a), 0) - option.value_or(number(b), 0))
+  }
+  else { [Seen(text + (if a == b { "|=" } else { "|!=" }), "", false, -1)] }
+}
+
+fn measured(text: string, is_equality: bool, d: int) -> seq<Seen> {
+  if d == 0 { [Seen(text + "|=", (if is_equality { "where " } else { "at the edge of " }) + text, true, 0)] }
+  else { [Seen(text + (if d < 0 { "|<" } else { "|>" }), "", false, absolute(d))] }
+}
+
+fn truth(text: string, v: option.Option<eval.Value>) -> seq<Seen> {
+  match v {
+    Some(x) => match x { VBool(b) => [Seen(text + (if b { "|true" } else { "|false" }), "", false, -1)], _ => [] },
+    None => [],
+  }
+}
+
+fn case_of(text: string, v: option.Option<eval.Value>) -> seq<Seen> {
+  match v {
+    Some(x) => match x { VData(name, _) => [Seen(text + "|" + name, "", false, -1)], _ => [] },
+    None => [],
+  }
+}
+
+// The comparisons, the conditions and the cases of an expression, on an input; in the functions it calls too, `fuel` deep.
+// Not under a quantifier, nor in the arms of a match: they speak of values that the input does not give.
+fn seen(cx: eval.Cx, fuel: nat, e: typed.TExpr, env: map<string, eval.Value>, place: string) -> seq<Seen>
+  decreases fuel, e, 1, 0
+{
+  let text = typecheck.etext(cx.data, e) + place;
+  match e.kind {
+    KQuant(_, _, _, _, _) => [],
+    KQuantIn(_, _, _, _) => [],
+    KMatch(s, _) => case_of(typecheck.etext(cx.data, s) + place, value_at(cx, s, env)),
+    KCmp(_, a, b) => compared(text, false, value_at(cx, a, env), value_at(cx, b, env)) + seen_parts(cx, fuel, e, 0, env, place),
+    KEq(a, b) => compared(text, true, value_at(cx, a, env), value_at(cx, b, env)) + seen_parts(cx, fuel, e, 0, env, place),
+    // `A && B` true is a case of its own: each of them true in turn does not show it
+    KLogic(op, _, _) => (if op == "&&" || op == "||" { truth(text, value_at(cx, e, env)) } else { [] }) + seen_parts(cx, fuel, e, 0, env, place),
+    KResult => if e.ty == typed.TBool { truth(text, value_at(cx, e, env)) } else { [] },
+    KVar(_) => if e.ty == typed.TBool { truth(text, value_at(cx, e, env)) } else { [] },
+    KField(_, _, _) => if e.ty == typed.TBool { truth(text, value_at(cx, e, env)) } else { [] },
+    KCall(name, xs) =>
+      (if e.ty == typed.TBool { truth(text, value_at(cx, e, env)) } else { [] }) + seen_parts(cx, fuel, e, 0, env, place)
+        + (if fuel == 0 || !(name in cx.fns) { [] } else { seen_inside(cx, fuel - 1, cx.fns[name], arguments(cx, e, 0, env)) }),
+    _ => seen_parts(cx, fuel, e, 0, env, place),
+  }
+}
+
+fn seen_parts(cx: eval.Cx, fuel: nat, e: typed.TExpr, k: nat, env: map<string, eval.Value>, place: string) -> seq<Seen>
+  decreases fuel, e, 0, eval.parts(e) - k
+{
+  if k >= eval.parts(e) { [] } else { seen(cx, fuel, eval.part(e, k), env, place) + seen_parts(cx, fuel, e, k + 1, env, place) }
+}
+
+// What the definition of a function that the contract calls shows
+fn seen_inside(cx: eval.Cx, fuel: nat, f: typed.TFn, args: option.Option<seq<eval.Value>>) -> seq<Seen>
+  decreases fuel, f.body, 2, 0
+{
+  match args {
+    None => [],
+    Some(vs) =>
+      match f.body {
+        TExprBody(b) => if strings.find(f.name, ".") >= 0 { [] } else { seen(cx, fuel, b, eval.param_env(f.params, vs, 0, map_of([])), " in " + f.name) },
+        _ => [],
+      },
+  }
+}
+
+fn arguments(cx: eval.Cx, e: typed.TExpr, k: nat, env: map<string, eval.Value>) -> option.Option<seq<eval.Value>>
+  decreases eval.parts(e) - k
+{
+  if k >= eval.parts(e) { option.Some([]) }
+  else {
+    match value_at(cx, eval.part(e, k), env) {
+      None => option.None,
+      Some(v) => match arguments(cx, e, k + 1, env) { None => option.None, Some(vs) => option.Some([v] + vs) },
+    }
+  }
+}
+
+fn seen_all(cx: eval.Cx, es: seq<typed.TExpr>, k: nat, env: map<string, eval.Value>) -> seq<Seen>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] } else { seen(cx, 2, es[k], env, "") + seen_all(cx, es, k + 1, env) }
+}
+
+// An ensures that says something under a condition only: `A ==> B`
+fn condition(e: typed.TExpr) -> option.Option<typed.TExpr> {
+  match e.kind {
+    KLogic(op, a, _) => if op == "==>" { option.Some(a) } else { option.None },
+    _ => option.None,
+  }
+}
+
+fn clause(k: nat) -> string {
+  "ensures #" + strings.int_to_string(k + 1)
+}
+
+// The ensures whose condition holds on this input, the result given
+fn clauses(cx: eval.Cx, es: seq<typed.TExpr>, k: nat, env: map<string, eval.Value>) -> seq<Seen>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] }
+  else {
+    (match condition(es[k]) {
+       None => [],
+       Some(a) => if value_at(cx, a, env) == option.Some(eval.VBool(true)) { [Seen(clause(k), "", false, -1)] } else { [] },
+     }) + clauses(cx, es, k + 1, env)
+  }
+}
+
+// --- inputs that speak -------------------------------------------------------------------------
+
+// How little a value tells a person: 100 is better than 0 (a refund of 0 is 0 whatever the rule), short is better than long
+fn dullness(fuel: nat, v: eval.Value) -> nat
+  decreases fuel, 1, 0
+{
+  if fuel == 0 {
+    return 0;
+  }
+  match v {
+    VInt(n) => { return int_dullness(n); }
+    VSeq(xs) => { return length_dullness(len(xs)) + dullness_all(fuel - 1, xs, 0); }
+    VSet(xs) => { return length_dullness(len(xs)) + dullness_all(fuel - 1, xs, 0); }
+    VMap(ks, vs) => { return dullness_all(fuel - 1, ks + vs, 0); }
+    VTuple(xs) => { return dullness_all(fuel - 1, xs, 0); }
+    VData(_, xs) => { return dullness_all(fuel - 1, xs, 0); }
+    _ => { return 0; }
+  }
+}
+
+fn dullness_all(fuel: nat, xs: seq<eval.Value>, k: nat) -> nat
+  decreases fuel, 2, len(xs) - k
+{
+  if k >= len(xs) { 0 } else { dullness(fuel, xs[k]) + dullness_all(fuel, xs, k + 1) }
+}
+
+// With a return, as length_dullness: the proof of dullness needs that they are nats, not how they are computed
+fn int_dullness(n: int) -> nat {
+  return if n == 100 { 0 } else if n == 0 { 300 } else if n < 0 { 60 + at_most(-n, 1000) / 10 } else if n < 10 { 40 } else { 10 + at_most(n, 100000) / 100 };
+}
+
+fn length_dullness(n: nat) -> nat {
+  return if n == 0 { 300 } else if n == 1 { 50 } else { (n - 2) * 30 };
+}
+
+fn at_most(n: int, m: int) -> nat
+  requires m >= 0
+{
+  if n < 0 { 0 } else if n > m { m } else { n }
+}
+
+// Two parameters with the same value cannot be told apart
+fn repeats(vs: seq<eval.Value>, k: nat) -> nat
+  decreases len(vs) - k
+{
+  if k >= len(vs) { 0 } else { (if concrete.value_listed(vs, vs[k], k + 1) { match vs[k] { VBool(_) => 0, _ => 25 } } else { 0 }) + repeats(vs, k + 1) }
+}
+
+// How far the sides of the comparisons are: just below and just above an edge is where a rule is read
+fn distance(xs: seq<Seen>, k: nat) -> nat
+  decreases len(xs) - k
+{
+  if k >= len(xs) { 0 } else { at_most(xs[k].gap, 1000) + distance(xs, k + 1) }
+}
+
+// The functions that the contract of f calls, with f: their constants are those of the rule
+fn called(e: typed.TExpr, acc: set<string>) -> set<string>
+  decreases e, 1
+{
+  called_parts(e, 0, match e.kind { KCall(name, _) => add(acc, name), _ => acc })
+}
+
+fn called_parts(e: typed.TExpr, k: nat, acc: set<string>) -> set<string>
+  decreases e, 0, eval.parts(e) - k
+{
+  if k >= eval.parts(e) { acc } else { called_parts(e, k + 1, called(eval.part(e, k), acc)) }
+}
+
+fn called_all(es: seq<typed.TExpr>, k: nat, acc: set<string>) -> set<string>
+  decreases len(es) - k
+{
+  if k >= len(es) { acc } else { called_all(es, k + 1, called(es[k], acc)) }
+}
+
+fn those(fns: map<string, typed.TFn>, names: seq<string>, k: nat) -> seq<typed.TFn>
+  decreases len(names) - k
+{
+  if k >= len(names) { [] } else { (if names[k] in fns { [fns[names[k]]] } else { [] }) + those(fns, names, k + 1) }
+}
+
+fn around(cs: seq<int>, k: nat, acc: set<int>) -> set<int>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { acc } else { around(cs, k + 1, add(add(add(acc, cs[k] - 1), cs[k]), cs[k] + 1)) }
+}
+
+fn pool_of(fns: map<string, typed.TFn>, f: typed.TFn) -> seq<int> {
+  let near = [f] + those(fns, sorted(called_all(f.pre, 0, called_all(f.post, 0, set_of([])))), 0);
+  let all = sorted(around(sorted(concrete.fn_ints(near, 0, set_of([]))), 0, set_of([1, 2, 3, 10, 100])));
+  if len(all) > 40 { all[..40] + [100] } else { all }
+}
+
+// Two values of the pool: with so few, the parts of two values are often equal
+fn narrowed(r: concrete.Rnd, pool: seq<int>) -> (seq<int>, concrete.Rnd) {
+  let a = concrete.below(r, len(pool));
+  let b = concrete.below(a.rnd, len(pool));
+  if len(pool) == 0 { (pool, r) } else { ([pool[concrete.pool_index(a.value, len(pool))], pool[concrete.pool_index(b.value, len(pool))]], b.rnd) }
+}
+
+// A character that a person reads without effort
+fn char_drawn(d: concrete.Drawn) -> concrete.RV {
+  concrete.RV(eval.VChar(if d.value <= 1 { 97 } else if d.value == 2 { 98 } else if d.value == 3 { 65 } else { 49 }), d.rnd)
+}
+
+// A value for a parameter: an integer is most often one of the rule's
+fn drawn(data: map<string, typed.Data>, r: concrete.Rnd, pool: seq<int>, t: typed.Ty, depth: nat, fuel: nat) -> concrete.RV
+  decreases fuel, 0, 0
+{
+  if fuel == 0 { concrete.RV(concrete.zero_value(data, t), r) }
+  else {
+    match t {
+      TInt => int_drawn(r, concrete.ints_where(pool, false, 0), -6),
+      TNat => int_drawn(r, concrete.ints_where(pool, true, 0), 0),
+      TData(n) =>
+        if depth >= 3 || !(n in data) || len(data[n].cases) == 0 { concrete.RV(concrete.zero_value(data, t), r) }
+        else { data_drawn(data, data[n], concrete.below(r, len(data[n].cases)), pool, depth, fuel - 1) },
+      TSeq(e) => seq_drawn(data, e, concrete.between(r, 0, 5), pool, depth, fuel - 1),
+      TChar => char_drawn(concrete.below(r, 5)),
+      TTuple(ts) => concrete.tuple_drawn(drawn_all(data, r, pool, ts, depth + 1, fuel - 1, 0, [])),
+      _ => concrete.input_value(data, r, pool, t, depth, 100),
+    }
+  }
+}
+
+// A value of the case that was drawn, and a sequence of the length that was drawn
+fn data_drawn(data: map<string, typed.Data>, d: typed.Data, c: concrete.Drawn, pool: seq<int>, depth: nat, fuel: nat) -> concrete.RV
+  decreases fuel, 2, 0
+{
+  concrete.data_drawn(d, c.value, drawn_all(data, c.rnd, pool, concrete.case_tys(d, c.value), depth + 1, fuel, 0, []))
+}
+
+fn seq_drawn(data: map<string, typed.Data>, e: typed.Ty, n: concrete.Drawn, pool: seq<int>, depth: nat, fuel: nat) -> concrete.RV
+  decreases fuel, 2, 0
+{
+  concrete.seq_drawn(drawn_all(data, n.rnd, pool, concrete.repeated(e, n.value), depth + 1, fuel, 0, []))
+}
+
+fn drawn_all(data: map<string, typed.Data>, r: concrete.Rnd, pool: seq<int>, ts: seq<typed.Ty>, depth: nat, fuel: nat, k: nat, acc: seq<eval.Value>) -> concrete.RVs
+  decreases fuel, 1, len(ts) - k
+{
+  if k >= len(ts) { concrete.RVs(acc, r) }
+  else {
+    let d = drawn(data, r, pool, ts[k], depth, fuel);
+    drawn_all(data, d.rnd, pool, ts, depth, fuel, k + 1, acc + [d.value])
+  }
+}
+
+fn int_drawn(r: concrete.Rnd, cs: seq<int>, low: int) -> concrete.RV {
+  let c = concrete.below(r, 4);
+  if len(cs) > 0 && c.value != 0 {
+    let d = concrete.below(c.rnd, len(cs));
+    concrete.RV(eval.VInt(cs[concrete.pool_index(d.value, len(cs))]), d.rnd)
+  }
+  else {
+    let d = concrete.between(c.rnd, low, 30);
+    concrete.RV(eval.VInt(d.value), d.rnd)
+  }
+}
+
+// --- the search --------------------------------------------------------------------------------
+
+struct Example {
+  args: seq<eval.Value>,
+  value: eval.Value,
+  seen: seq<Seen>,
+  // how dull its values are, and the same with how far it is from the edges
+  dull: nat,
+  cost: nat,
+  label: string,
+}
+
+// For each thing that an input may show, the best input found, and these things in the order in which they were met
+struct Found {
+  best: map<string, Example>,
+  edges: seq<string>,
+  sides: seq<string>,
+  // all that an input shows, taken together: `mine` true and `locked` false at once
+  wholes: seq<string>,
+  // the least dull examples, each with a result of its own
+  ordinary: seq<Example>,
+  tries: nat,
+  kept: nat,
+  work: int,
+  rnd: concrete.Rnd,
+}
+
+fn noted(st: Found, x: Example, k: nat) -> Found
+  decreases len(x.seen) - k
+{
+  if k >= len(x.seen) { st }
+  else {
+    let s = x.seen[k];
+    if s.key in st.best { noted(if x.cost < st.best[s.key].cost { st with { best: put(st.best, s.key, x) } } else { st }, x, k + 1) }
+    // the last thing seen is the whole (see weighed)
+    else if k + 1 == len(x.seen) { if len(st.wholes) >= 200 { st } else { st with { best: put(st.best, s.key, x), wholes: st.wholes + [s.key] } } }
+    else if s.is_edge { noted(st with { best: put(st.best, s.key, x), edges: st.edges + [s.key] }, x, k + 1) }
+    else { noted(st with { best: put(st.best, s.key, x), sides: st.sides + [s.key] }, x, k + 1) }
+  }
+}
+
+fn with_result(xs: seq<Example>, v: eval.Value, k: nat) -> int
+  decreases len(xs) - k
+{
+  if k >= len(xs) { -1 } else if xs[k].value == v { k } else { with_result(xs, v, k + 1) }
+}
+
+// xs, by growing dullness, with x in its place
+fn inserted(xs: seq<Example>, x: Example, k: nat) -> seq<Example>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { xs + [x] } else if x.dull < xs[k].dull { xs[..k] + [x] + xs[k..] } else { inserted(xs, x, k + 1) }
+}
+
+fn ordinary(xs: seq<Example>, x: Example) -> seq<Example> {
+  let k = with_result(xs, x.value, 0);
+  if 0 <= k && k < len(xs) { if x.dull < xs[k].dull { inserted(xs[..k] + xs[k + 1..], x, 0) } else { xs } }
+  else if len(xs) < 5 { inserted(xs, x, 0) }
+  else if x.dull < xs[len(xs) - 1].dull { inserted(xs[..len(xs) - 1], x, 0) }
+  else { xs }
+}
+
+// The function run on an input that its requires accept; None when it does not finish in the steps of one run
+fn example(cx: eval.Cx, f: typed.TFn, env: map<string, eval.Value>, vs: seq<eval.Value>, r: eval.R) -> option.Option<Example> {
+  match r {
+    Ok(v, _) => option.Some(weighed(vs, v, seen_all(cx, f.post, 0, env) + seen_all(cx, f.pre, 0, env),
+                                    clauses(cx, f.post, 0, put(env, "result", v)) + told_by_result(seen_all(cx, f.post, 0, put(env, "result", v)), 0))),
+    _ => option.None,
+  }
+}
+
+// What is seen once the result is known is a side of the contract, not an edge of its inputs
+fn told_by_result(xs: seq<Seen>, k: nat) -> seq<Seen>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [Seen(xs[k].key, "", false, -1)] + told_by_result(xs, k + 1) }
+}
+
+fn keys_text(xs: seq<Seen>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" } else { "; " + xs[k].key + keys_text(xs, k + 1) }
+}
+
+fn weighed(vs: seq<eval.Value>, result_value: eval.Value, xs: seq<Seen>, met: seq<Seen>) -> Example {
+  let dull = dullness_all(100, vs, 0) + repeats(vs, 0);
+  Example(vs, result_value, xs + met + [Seen("all" + keys_text(xs, 0), "", false, -1)], dull, dull + 10 * distance(xs, 0), "")
+}
+
+fn tried(cx: eval.Cx, f: typed.TFn, st: Found, en: concrete.Env) -> Found {
+  let held = concrete.requires_true(cx, f.pre, 0, en.env, en.ev);
+  if !held.holds { st with { work: st.work - held.ev.steps - 1 } }
+  else {
+    let vs = concrete.values_in(en.env, f.params, 0);
+    // the evaluator that checks on the way: the other one does not call a function written with statements
+    let r = eval.run(cx with { checking: true, limit: 100000 }, 1000000000, f, vs, eval.fresh());
+    let after = st with { kept: st.kept + 1, work: st.work - held.ev.steps - eval.ev_of(r).steps - 1 };
+    match example(cx, f, en.env, vs, r) {
+      None => after,
+      Some(x) => noted(after with { ordinary: ordinary(after.ordinary, x) }, x, 0),
+    }
+  }
+}
+
+fn searched(cx: eval.Cx, f: typed.TFn, d: concrete.Defined, pool: seq<int>, st: Found) -> Found
+  decreases 12000 - st.tries
+{
+  if st.tries >= 12000 || st.kept >= 4000 || st.work <= 0 { st }
+  else {
+    let few = narrowed(st.rnd, pool);
+    let near = st.tries % 2 == 1;
+    let x = drawn_all(cx.data, if near { few.1 } else { st.rnd }, if near { few.0 } else { pool }, concrete.param_tys(f.params, 0), 0, 100, 0, []);
+    let en = concrete.define(cx, d, eval.param_env(f.params, x.values, 0, map_of([])), eval.fresh());
+    let next = tried(cx, f, st with { rnd: x.rnd }, en);
+    searched(cx, f, d, pool, next with { tries: st.tries + 1 })
+  }
+}
+
+fn search(cx: eval.Cx, f: typed.TFn) -> Found {
+  searched(cx, f, concrete.defined(cx.data, f), pool_of(cx.fns, f), Found(map_of([]), [], [], [], [], 0, 0, 2000000, concrete.new_rnd(7)))
+}
+
+// --- the choice --------------------------------------------------------------------------------
+
+fn place_in(xs: seq<Seen>, key: string, k: nat) -> int
+  decreases len(xs) - k
+{
+  if k >= len(xs) { -1 } else if xs[k].key == key { k } else { place_in(xs, key, k + 1) }
+}
+
+fn shows(xs: seq<Example>, key: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (place_in(xs[k].seen, key, 0) >= 0 || shows(xs, key, k + 1))
+}
+
+fn label_of(x: Example, key: string) -> string {
+  let k = place_in(x.seen, key, 0);
+  if 0 <= k && k < len(x.seen) { x.seen[k].label } else { "" }
+}
+
+fn has_args(xs: seq<Example>, x: Example, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k].args == x.args || has_args(xs, x, k + 1))
+}
+
+// For each key that no example shows yet, the best input that does, up to `most` examples
+fn covering(st: Found, keys: seq<string>, k: nat, most: nat, acc: seq<Example>) -> seq<Example>
+  decreases len(keys) - k
+{
+  if k >= len(keys) || len(acc) >= most { acc }
+  else if shows(acc, keys[k], 0) || !(keys[k] in st.best) { covering(st, keys, k + 1, most, acc) }
+  else { covering(st, keys, k + 1, most, acc + [st.best[keys[k]] with { label: label_of(st.best[keys[k]], keys[k]) }]) }
+}
+
+// Ordinary inputs, when the contract compares little
+fn filled(xs: seq<Example>, k: nat, least: nat, acc: seq<Example>) -> seq<Example>
+  decreases len(xs) - k
+{
+  if k >= len(xs) || len(acc) >= least { acc }
+  else { filled(xs, k + 1, least, if has_args(acc, xs[k], 0) || with_result(acc, xs[k].value, 0) >= 0 { acc } else { acc + [xs[k]] }) }
+}
+
+fn chosen(st: Found, most: nat) -> seq<Example> {
+  filled(st.ordinary, 0, 3, covering(st, st.edges + st.sides + st.wholes, 0, most, []))
+}
+
+fn not_shown(keys: seq<string>, xs: seq<Example>, k: nat) -> nat
+  decreases len(keys) - k
+{
+  if k >= len(keys) { 0 } else { (if shows(xs, keys[k], 0) { 0 } else { 1 }) + not_shown(keys, xs, k + 1) }
+}
+
+// The ensures under a condition that no example meets: nothing shown speaks of them
+fn silent_clauses(es: seq<typed.TExpr>, xs: seq<Example>, k: nat) -> seq<string>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] }
+  else { (if option.is_some(condition(es[k])) && !shows(xs, clause(k), 0) { [clause(k)] } else { [] }) + silent_clauses(es, xs, k + 1) }
+}
+
+// --- what is said ------------------------------------------------------------------------------
+
+// A function, its contract as lines, its examples, and what has to be known of them
+struct Page {
+  f: typed.TFn,
+  contract: seq<string>,
+  examples: seq<Example>,
+  notes: seq<string>,
+}
+
+fn uses_capability(ps: seq<typed.TParam>, k: nat) -> bool
+  decreases len(ps) - k
+{
+  k < len(ps) && ((match ps[k].ty { TData(n) => len(eval.capability_fields(n)) > 0, _ => false }) || uses_capability(ps, k + 1))
+}
+
+fn param_texts(ps: seq<typed.TParam>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [ps[k].name + ": " + typed.shown(codegen.ty_text(ps[k].ty))] + param_texts(ps, k + 1) }
+}
+
+fn clause_lines(data: map<string, typed.Data>, word: string, es: seq<typed.TExpr>, k: nat) -> seq<string>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] } else { ["  " + word + " " + typed.shown(typecheck.etext(data, es[k]))] + clause_lines(data, word, es, k + 1) }
+}
+
+fn contract_of(data: map<string, typed.Data>, f: typed.TFn) -> seq<string> {
+  ["fn " + typed.shown(f.name) + "(" + strings.join(param_texts(f.params, 0), ", ") + ") -> " + typed.shown(codegen.ty_text(f.ret))]
+    + clause_lines(data, "requires", f.pre, 0) + clause_lines(data, "ensures", f.post, 0) + clause_lines(data, "property", f.props, 0)
+    + (match f.relax { None => [], Some(l) => ["  loose (" + l.left + ", " + l.right + ") => " + typed.shown(typecheck.etext(data, l.relation))] })
+}
+
+// What the examples leave out, and how to see more when the function was not named
+fn left_out(name: string, edges: nat, cases: nat, most: nat) -> seq<string> {
+  let how = if most < 20 { ": --function " + typed.shown(name) + " shows up to 20 examples" } else { "" };
+  if edges > 0 { [strings.int_to_string(edges) + " edge(s) not shown" + how] }
+  else if cases > 0 { ["other cases are not shown" + how] }
+  else { [] }
+}
+
+fn notes_of(f: typed.TFn, st: Found, xs: seq<Example>, most: nat) -> seq<string> {
+  let silent = silent_clauses(f.post, xs, 0);
+  (if len(xs) == 0 { ["no example found: its requires accept none of the inputs tried"] } else { [] })
+    + (if option.is_some(f.relax) && len(xs) > 0 { ["the contract accepts other results too (loose)"] } else { [] })
+    + left_out(f.name, not_shown(st.edges, xs, 0), not_shown(st.wholes, xs, 0), most)
+    + (if len(silent) > 0 && len(xs) > 0 { ["no example for " + strings.join(silent, ", ")] } else { [] })
+}
+
+fn page_of(cx: eval.Cx, f: typed.TFn, most: nat) -> Page {
+  if uses_capability(f.params, 0) { Page(f, contract_of(cx.data, f), [], ["no example: it uses a capability"]) }
+  else {
+    let st = search(cx, f);
+    let xs = chosen(st, most);
+    Page(f, contract_of(cx.data, f), xs, notes_of(f, st, xs, most))
+  }
+}
+
+// Is f one of the functions shown when none is named: written in the file itself, with a contract that a caller reads?
+fn is_shown(f: typed.TFn) -> bool {
+  len(f.post) > 0 && !f.is_lemma && !f.is_private && typed.dollars(f.name, 0) == 0 && strings.find(f.name, ".") < 0 && strings.find(f.name, "__") < 0
+}
+
+fn pages_from(cx: eval.Cx, fs: seq<typed.TFn>, k: nat) -> seq<Page>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { (if is_shown(fs[k]) { [page_of(cx, fs[k], 5)] } else { [] }) + pages_from(cx, fs, k + 1) }
+}
+
+// The pages of a verified program: of the function named, or of those of the file
+fn pages(p: typed.TProgram, name: option.Option<string>) -> option.Result<seq<Page>, string> {
+  let cx = values.context(p, false);
+  match name {
+    None => option.Ok(pages_from(cx, p.fns, 0)),
+    Some(n) =>
+      match values.find_fn(p.fns, n, 0) {
+        None => option.Err("the program has no function '" + n + "'"),
+        Some(f) => if f.is_lemma { option.Err("'" + n + "' is a lemma: it has no result") } else { option.Ok([page_of(cx, f, 20)]) },
+      },
+  }
+}
+
+// --- as text -----------------------------------------------------------------------------------
+
+fn argument_texts(ps: seq<typed.TParam>, vs: seq<eval.Value>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(vs) { [] } else { [ps[k].name + " = " + eval.text(vs[k])] + argument_texts(ps, vs, k + 1) }
+}
+
+fn arguments_text(f: typed.TFn, x: Example) -> string {
+  if len(f.params) == 0 { "()" } else { strings.join(argument_texts(f.params, x.args, 0), ", ") }
+}
+
+fn widest(xs: seq<string>, k: nat, most: nat) -> nat
+  decreases len(xs) - k
+{
+  if k >= len(xs) { most } else { widest(xs, k + 1, if len(xs[k]) > most { len(xs[k]) } else { most }) }
+}
+
+fn padded(s: string, width: nat) -> string
+  decreases width - len(s)
+{
+  if len(s) >= width { s } else { padded(s + " ", width) }
+}
+
+fn inputs_texts(f: typed.TFn, xs: seq<Example>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [arguments_text(f, xs[k])] + inputs_texts(f, xs, k + 1) }
+}
+
+fn result_texts(xs: seq<Example>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [eval.text(xs[k].value)] + result_texts(xs, k + 1) }
+}
+
+// A column is not made wider than this for one long value
+fn column(xs: seq<string>) -> nat {
+  if widest(xs, 0, 0) > 60 { 60 } else { widest(xs, 0, 0) }
+}
+
+fn example_lines(xs: seq<Example>, ins: seq<string>, outs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) || k >= len(ins) || k >= len(outs) { [] }
+  else {
+    let line = "    " + padded(ins[k], column(ins)) + "  ->  ";
+    [if xs[k].label == "" { line + outs[k] } else { line + padded(outs[k], column(outs)) + "    " + typed.shown(xs[k].label) }] + example_lines(xs, ins, outs, k + 1)
+  }
+}
+
+fn note_lines(ns: seq<string>, k: nat) -> seq<string>
+  decreases len(ns) - k
+{
+  if k >= len(ns) { [] } else { ["    (" + ns[k] + ")"] + note_lines(ns, k + 1) }
+}
+
+fn page_lines(p: Page) -> seq<string> {
+  p.contract + example_lines(p.examples, inputs_texts(p.f, p.examples, 0), result_texts(p.examples, 0), 0) + note_lines(p.notes, 0)
+}
+
+// The pages as lines, an empty line between two
+fn lines(ps: seq<Page>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { if len(ps) == 0 { ["no function with an ensures in this file"] } else { [] } }
+  else { (if k > 0 { [""] } else { [] }) + page_lines(ps[k]) + lines(ps, k + 1) }
+}
+
+// --- as JSON -----------------------------------------------------------------------------------
+
+fn argument_json(ps: seq<typed.TParam>, vs: seq<eval.Value>, k: nat) -> seq<(string, json.Json)>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(vs) { [] } else { [(ps[k].name, values.write_typed(values.deep(), ps[k].ty, vs[k]))] + argument_json(ps, vs, k + 1) }
+}
+
+fn strs(xs: seq<string>, k: nat) -> seq<json.Json>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [json.JStr(xs[k])] + strs(xs, k + 1) }
+}
+
+fn examples_json(f: typed.TFn, xs: seq<Example>, k: nat) -> seq<json.Json>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else {
+    [json.JObj([("args", json.JObj(argument_json(f.params, xs[k].args, 0))), ("result", values.write_typed(values.deep(), f.ret, xs[k].value)),
+                ("why", json.JStr(typed.shown(xs[k].label)))])] + examples_json(f, xs, k + 1)
+  }
+}
+
+fn pages_json(ps: seq<Page>, k: nat) -> seq<json.Json>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] }
+  else {
+    [json.JObj([("function", json.JStr(typed.shown(ps[k].f.name))), ("contract", json.JStr(strings.join(ps[k].contract, "\n"))),
+                ("examples", json.JArr(examples_json(ps[k].f, ps[k].examples, 0))), ("notes", json.JArr(strs(ps[k].notes, 0)))])] + pages_json(ps, k + 1)
+  }
+}

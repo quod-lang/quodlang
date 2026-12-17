@@ -622,6 +622,29 @@ as a `note` in the JSON (`"kind": "contract"`):
 
 Lemmas are not classified: their `ensures` is what they prove.
 
+## Examples of a contract
+
+A contract can be complete, proved, and still say the wrong rule. `quod examples file.quod` (`quod_examples` through MCP) shows what each contract says on a few inputs, for the person who approves it:
+
+```
+fn refund(paid: nat, hours: nat) -> nat
+  ensures hours > 48 ==> result == paid
+  ensures 24 <= hours && hours <= 48 ==> result == paid / 2
+  ensures hours < 24 ==> result == 0
+    paid = 100, hours = 24  ->  50     at the edge of 24 <= hours
+    paid = 100, hours = 48  ->  50     at the edge of hours > 48
+    paid = 100, hours = 49  ->  100
+    paid = 100, hours = 23  ->  0
+    paid = 100, hours = 27  ->  50
+```
+
+Was a refund asked 48 hours before meant to be a full one? The second line answers.
+
+- **The inputs are at the edges** of the comparisons of the contract, where the two sides are equal (`hours == 48`, or the last day of a stay equal to the first of another), then on each side of them, then other combinations of what the contract tests. The definitions of the functions of the program that the contract calls are looked at too.
+- **The program is verified first**, and one that is not has no examples: they would be the results of the code, not those of the contract. A complete contract accepts no other result; under a `loose`, the page says that it accepts others.
+- **At most five examples a function**, for those of the file that have an `ensures` and are not private; `--function NAME` shows up to 20 for one of them. What is left out is said: edges or cases not shown, an `ensures` whose condition no example meets (`no example for ensures #1`), a function that uses a capability.
+- **The choice is a search, not a proof:** examples show what a contract says on these inputs, and a rule that nobody wrote does not appear in them.
+
 ## Sealed contracts
 
 When an agent writes both a function and its contract, the shortest way to a green check is to weaken the contract. A contract can be **sealed**: the agent can read it, and a program whose contract differs is refused before anything is proved.
@@ -678,7 +701,8 @@ quod check file.quod [--json] [--z3 PATH] [--timeout SECONDS] [--budget SECONDS]
 quod build file.quod [--target python|csharp|rust] [--int 64|big] [--namespace NAME] [--check-requires all] [-o DIR] [--runtime-checks] [--require-contracts] [--skip-proofs] [--json]
 quod run file.quod [--function NAME] [--files DIR] [--allow-host HOST] [--header HOST LINE] [--allow-program NAME=PATH] [-- ARGS]   # check, then run main(c: console.Console) and print what it writes; --allow-host: a host that its requests may reach (none by default); --allow-program: a program that it may run under NAME (none by default); ARGS: given to a main that takes args: seq<string>, and an int main returns last is the exit code
 quod seal file.quod [--fn NAME]... [--remove NAME]... [--lock FILE] [--accept]   # a person records the contracts in contracts.lock (see Sealed contracts); check, build, run and mcp then refuse a contract that is not the sealed one or a proved refinement of it; --accept seals the proved proposals only; --lock FILE names the lock
-quod mcp [--require-contracts] [--lock FILE]  # check, build, run and the reference, served to an AI agent (MCP, stdio)
+quod examples file.quod [--function NAME] [--json]   # check, then show what each contract says, on inputs at the edges of its comparisons
+quod mcp [--require-contracts] [--lock FILE]  # check, build, run, examples and the reference, served to an AI agent (MCP, stdio)
 quod reference [SECTION]   # the language reference, or one section of it
 quod contract file.quod cases.json --function NAME   # evaluate a contract on given arguments and results
 ```

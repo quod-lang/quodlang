@@ -1,0 +1,6 @@
+// Not verified: no examples, they would be those of the code.
+fn half(n: nat) -> nat
+  ensures result == n / 2
+{
+  n
+}

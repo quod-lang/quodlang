@@ -391,6 +391,7 @@ fn delivered(f: files.Files, w: command.World, o: cli.Opts, me: mcp.Server, call
 fn outcome_of(me: mcp.Server, call: mcp.Call, path: string, text: string, r: check.Checked, ms: seq<(string, string)>) -> mcp.Outcome {
   if option.is_some(r.failure) { mcp.failed(option.value_or(r.failure, "")) }
   else if call.name == "quod_run" { ran(call, path, text, r) }
+  else if call.name == "quod_examples" { exemplified(me, call, r) }
   else if call.name == "quod_check" { if r.loaded { mcp.checked(me, r.report, r.seal_note, ms) } else { mcp.unchecked(me, r.report.diags) } }
   else {
     match r.program {
@@ -408,6 +409,13 @@ fn ran(call: mcp.Call, path: string, text: string, r: check.Checked) -> mcp.Outc
   match r.program {
     None => mcp.not_run(r.report.diags),
     Some(p) => if r.loaded { mcp.run(p, path, text, option.value_or(mcp.str_arg(call.args, "function"), ""), call.args) } else { mcp.not_run(r.report.diags) },
+  }
+}
+
+fn exemplified(me: mcp.Server, call: mcp.Call, r: check.Checked) -> mcp.Outcome {
+  match r.program {
+    None => mcp.no_examples(me, r.report.diags, ""),
+    Some(p) => if r.loaded { mcp.examples_answer(me, r.report, p, call.args) } else { mcp.no_examples(me, r.report.diags, "") },
   }
 }
 

@@ -4,6 +4,7 @@
 import codegen
 import csharp
 import eval
+import examples
 import json
 import option
 import report
@@ -138,7 +139,7 @@ fn asked(s: Server, msg: json.Json, method: string, id: json.Json) -> Step {
 }
 
 fn called(msg: json.Json, id: json.Json, name: string) -> Step {
-  if !(name in set_of(["quod_check", "quod_build", "quod_run", "quod_reference"])) { Say(error(id, -32602, "unknown tool: " + name)) }
+  if !(name in set_of(["quod_check", "quod_build", "quod_run", "quod_examples", "quod_reference"])) { Say(error(id, -32602, "unknown tool: " + name)) }
   else { Run(Call(id, name, object_at(param(msg, "arguments")), json.get(object_at(param(msg, "_meta")), "progressToken"))) }
 }
 
@@ -572,6 +573,23 @@ fn returned_json(v: option.Option<eval.Value>) -> seq<(string, json.Json)> {
   }
 }
 
+// --- examples ----------------------------------------------------------------------------------
+
+// The answer of quod_examples, once the program is checked
+fn examples_answer(s: Server, r: report.Report, p: typed.TProgram, args: json.Json) -> Outcome {
+  if !report.verified(r.diags) { no_examples(s, r.diags, " (" + report.summary(r) + ")") }
+  else {
+    match examples.pages(p, str_arg(args, "function")) {
+      Err(why) => failed(why),
+      Ok(xs) => Outcome(strings.join(examples.lines(xs, 0), "\n"), json.JObj([("verified", json.JBool(true)), ("functions", json.JArr(examples.pages_json(xs, 0)))]), false),
+    }
+  }
+}
+
+fn no_examples(s: Server, ds: seq<report.Diagnostic>, why: string) -> Outcome {
+  unchecked_as(ds, stamped(s, "no examples: the program is not verified" + why + ", and an example is sure only when the code keeps its contract"))
+}
+
 // --- the language reference --------------------------------------------------------------------
 
 fn level(line: string) -> nat {
@@ -661,6 +679,7 @@ fn title(name: string) -> string {
   if name == "quod_check" { "Prove a Quod program" }
   else if name == "quod_build" { "Build a Quod program" }
   else if name == "quod_run" { "Run a Quod function" }
+  else if name == "quod_examples" { "Show what Quod contracts say" }
   else { "Read the Quod reference" }
 }
 
@@ -713,6 +732,20 @@ fn run_tool() -> json.Json {
     + "per parameter, in order\"}}, \"required\": [\"function\"]}")
 }
 
+fn examples_tool() -> json.Json {
+  tool("quod_examples",
+    "Show what the contracts of a verified Quod program say, for the person who approves them: for each function, "
+    + "inputs at the edges of the comparisons of its contract, where two readings of a rule differ, and the result "
+    + "of each. Give the person these lines as they are, with the contracts, before they seal: a result that "
+    + "surprises them is a contract to correct.",
+    "{\"type\": \"object\", \"properties\": {"
+    + program_properties()
+    + ","
+    + budget_properties()
+    + ",\"function\": {\"type\": \"string\", \"description\": \"Show this function only, with up to 20 "
+    + "examples instead of 5\"}}}")
+}
+
 fn reference_tool() -> json.Json {
   tool("quod_reference",
     "The Quod language reference: syntax, types, contracts, lemmas, verification, completeness, diagnostics, "
@@ -722,7 +755,7 @@ fn reference_tool() -> json.Json {
 }
 
 fn tools() -> json.Json {
-  json.JObj([("tools", json.JArr([check_tool(), build_tool(), run_tool(), reference_tool()]))])
+  json.JObj([("tools", json.JArr([check_tool(), build_tool(), run_tool(), examples_tool(), reference_tool()]))])
 }
 
 fn instructions() -> string {

@@ -1,0 +1,25 @@
+// The examples of a contract are at the edges of its comparisons: hours = 48, and a stay that ends the day another starts.
+// `refund` and `clash` say the wrong rule on purpose (a full refund from 48 hours on; a room is free on the day of leaving):
+// it is what a person has to see in their examples.
+fn refund(paid: nat, hours: nat) -> nat
+  ensures hours > 48 ==> result == paid
+  ensures 24 <= hours <= 48 ==> result == paid / 2
+  ensures hours < 24 ==> result == 0
+{
+  if hours > 48 { paid } else if hours >= 24 { paid / 2 } else { 0 }
+}
+
+fn clash(a_from: int, a_to: int, b_from: int, b_to: int) -> bool
+  requires a_from < a_to && b_from < b_to
+  ensures result <==> (a_from <= b_to && b_from <= a_to)
+{
+  a_from <= b_to && b_from <= a_to
+}
+
+fn never(n: nat) -> nat
+  requires n < 5
+  ensures n > 10 ==> result == 1
+  ensures n <= 10 ==> result == n
+{
+  n
+}

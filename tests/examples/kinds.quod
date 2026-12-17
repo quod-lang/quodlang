@@ -1,0 +1,31 @@
+import console
+
+enum Level { Guest, Member, Owner }
+struct Stay { from: int, to: int }
+
+fn nights(s: Stay) -> nat
+  requires s.from < s.to
+  ensures result == s.to - s.from
+{ s.to - s.from }
+
+fn may_edit(level: Level, mine: bool, locked: bool) -> bool
+  ensures result <==> !locked && (level == Owner || (level == Member && mine))
+{ !locked && (level == Owner || (level == Member && mine)) }
+
+fn late(days: nat) -> bool { days > 30 }
+
+fn fee(days: nat, due: nat) -> nat
+  ensures late(days) ==> result == due + 40
+  ensures !late(days) ==> result == due
+{ if late(days) { due + 40 } else { due } }
+
+fn any_of(xs: seq<int>) -> int
+  requires len(xs) > 0
+  ensures exists i in 0..len(xs): xs[i] == result
+  loose (a, b) => true
+{ xs[0] }
+
+fn hello(c: console.Console) -> console.Console
+  ensures console.written(result) == console.written(c) + ["hi"]
+  ensures console.pending(result) == console.pending(c)
+{ return console.say(c, "hi"); }

@@ -146,6 +146,7 @@ enum Command {
   // the quod that answers the calls of a server (server.quod starts it)
   McpWorker,
   Seal(string),
+  Examples(string),
   Run(string),
   Version,
   // the usage, on the error output, exit code 2
@@ -167,6 +168,7 @@ fn command(o: Opts, args: seq<string>) -> Command {
   else if len(args) == 1 && args[0] == "mcp" { Mcp }
   else if len(args) == 2 && args[0] == "worker" && args[1] == "mcp" { McpWorker }
   else if len(args) == 2 && args[0] == "seal" { Seal(args[1]) }
+  else if len(args) == 2 && args[0] == "examples" { Examples(args[1]) }
   else if len(args) == 2 && args[0] == "run" { run_command(o, args[1], 0) }
   else if len(args) == 1 && args[0] == "--version" { Version }
   else { Usage }
@@ -196,10 +198,12 @@ fn usage() -> string {
     "  seal    record the contracts of FILE in contracts.lock (a person runs it): check, build, run and mcp then refuse",
     "          a program whose sealed contract changed (--fn NAME to seal those only, --remove NAME, --lock FILE,",
     "          --accept to seal only the proposals that check proves: stronger contracts written in place of sealed ones)",
+    "  examples  check FILE, then show what each contract says: inputs at the edges of its comparisons, and the result of",
+    "          each (--function NAME: more of them, for that function)",
     "  run     check FILE, then run its main(c: console.Console) and print what it writes (--function NAME for another);",
     "          quod run FILE -- ARGS gives ARGS to a main that takes args: seq<string> first, and an int that main",
     "          returns last is the exit code",
-    "  mcp     serve check, build, run and the language reference to an AI agent (MCP, stdio)",
+    "  mcp     serve check, build, run, examples and the language reference to an AI agent (MCP, stdio)",
     "  contract FILE CASES --function NAME   evaluate a contract on the arguments and results of a JSON file",
     "  reference [SECTION]   print the language reference (all there is to know to write Quod),",
     "          or one section of it, e.g. quod reference \"Hints and lemmas\"",
