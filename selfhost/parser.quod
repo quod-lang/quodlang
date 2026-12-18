@@ -799,13 +799,21 @@ fn exprs_from(ts: seq<lexer.Token>, k: nat, acc: seq<tree.Expr>, close: string) 
 {
   match expr(ts, k) {
     Stuck(m, p) => Stuck(m, p),
-    Got(a, m) =>
-      if sym(ts, m, ",") {
-        if sym(ts, m + 1, close) { Got(acc + [a], m + 2) } else { exprs_from(ts, m + 1, acc + [a], close) }
-      }
-      else if sym(ts, m, close) { Got(acc + [a], m + 1) }
-      else { Stuck(here(ts, m, "'" + close + "'"), at(ts, m)) },
+    Got(a, m) => exprs_after(ts, m, acc + [a], close),
   }
+}
+
+// After an expression of a list, at `m`: a comma and the next, or the end
+fn exprs_after(ts: seq<lexer.Token>, m: nat, acc: seq<tree.Expr>, close: string) -> Parsed<seq<tree.Expr>>
+  requires ok(ts) && m < len(ts)
+  property match result { Got(_, n) => m < n && n < len(ts), Stuck(_, _) => true }
+  decreases len(ts) - m, 39
+{
+  if sym(ts, m, ",") {
+    if sym(ts, m + 1, close) { Got(acc, m + 2) } else { exprs_from(ts, m + 1, acc, close) }
+  }
+  else if sym(ts, m, close) { Got(acc, m + 1) }
+  else { Stuck(here(ts, m, "'" + close + "'"), at(ts, m)) }
 }
 
 // `(e)` is e; `(a, b)` is a tuple.
@@ -1920,15 +1928,23 @@ fn as_law(f: Parsed<tree.FnDecl>, bare: bool) -> Parsed<tree.FnDecl>
 fn promises(ts: seq<lexer.Token>, k: nat, name: string, acc: seq<tree.Promise>) -> Parsed<seq<tree.Promise>>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
-  decreases len(ts) - k
+  decreases len(ts) - k, 2
 {
   if sym(ts, k, "}") { Got(acc, k + 1) }
   else {
     match promise(ts, k, name) {
       Stuck(m, p) => Stuck(m, p),
-      Got(f, n) => promises(ts, n, name, acc + [f]),
+      Got(f, n) => promises_from(ts, k, n, name, acc + [f]),
     }
   }
+}
+
+fn promises_from(ts: seq<lexer.Token>, k: nat, n: nat, name: string, acc: seq<tree.Promise>) -> Parsed<seq<tree.Promise>>
+  requires ok(ts) && k < n && n < len(ts)
+  property match result { Got(_, m) => k < m && m < len(ts), Stuck(_, _) => true }
+  decreases len(ts) - k, 1
+{
+  promises(ts, n, name, acc)
 }
 
 fn promise(ts: seq<lexer.Token>, k: nat, name: string) -> Parsed<tree.Promise>

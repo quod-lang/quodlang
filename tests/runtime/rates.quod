@@ -1,0 +1,56 @@
+// Run by tools/runtime.py: an interface, its law and its implementations, in Python, C# and Rust
+import console
+import strings
+
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base
+
+  law ordered(self, a: nat, b: nat)
+    requires a <= b
+    ensures self.price(a) <= self.price(b)
+}
+
+struct Reduced { percent: nat }
+struct Capped { off: nat, floor: nat }
+
+implement Rate for Reduced {
+  fn price(self, base: nat) -> nat {
+    if self.percent >= 100 { 0 } else { base - base * self.percent / 100 }
+  }
+}
+
+implement Rate for Capped {
+  fn price(self, base: nat) -> nat {
+    if base <= self.floor { base } else if base - self.off < self.floor { self.floor } else { base - self.off }
+  }
+}
+
+fn total(rate: Rate, prices: seq<nat>) -> nat
+  property result >= 0
+  decreases len(prices)
+{
+  if len(prices) == 0 { 0 } else { rate.price(prices[0]) + total(rate, prices[1..]) }
+}
+
+fn best(rates: seq<Rate>, base: nat) -> nat
+  property result <= base
+  decreases len(rates)
+{
+  if len(rates) == 0 { base }
+  else if rates[0].price(base) < best(rates[1..], base) { rates[0].price(base) }
+  else { best(rates[1..], base) }
+}
+
+fn main(c: console.Console) -> console.Console {
+  let rs: seq<Rate> = [Reduced(10), Capped(30, 50), Reduced(100), Capped(0, 0)];
+  let c1 = console.say(c, strings.int_to_string(total(Reduced(25), [100, 40, 7])));
+  let c2 = console.say(c1, strings.int_to_string(best(rs, 120)));
+  let c3 = console.say(c2, strings.int_to_string(best([Capped(5, 3)], 4)));
+  console.say(c3, strings.int_to_string(rs[1].price(60)) + " " + strings.int_to_string(rs[1].price(45)))
+}
+
+// expect: 111
+// expect: 0
+// expect: 3
+// expect: 50 45

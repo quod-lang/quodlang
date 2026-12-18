@@ -61,3 +61,6 @@ bench/runs/t11-private.log
 
 # the playground, built into the site by playground/build.sh (pages.yml)
 site/playground/
+
+# tools/runtime.py --keep
+tests/runtime/out/
