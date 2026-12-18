@@ -1,0 +1,12 @@
+import console
+import lib
+import strings
+
+fn two(x: int) -> int
+  ensures result == x + 2
+{ lib.inc(lib.inc(x)) }
+
+// Writes two(0): 2 by its contract. With the wrong lib taken from a forged entry, it writes 0.
+fn main(c: console.Console) -> console.Console {
+  console.say(c, strings.int_to_string(two(0)))
+}

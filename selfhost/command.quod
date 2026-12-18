@@ -307,44 +307,6 @@ fn is_verified(r: check.Checked) -> bool {
   r.loaded && report.verified(r.report.diags)
 }
 
-// --- the verdict of quod run -------------------------------------------------------------------
-
-// The program is remembered as verified: quod run then starts at once, as long as its text is the same
-fn remembered(f: files.Files, w: World, a: Asked, r: check.Checked) -> files.Files {
-  match r.program {
-    None => { return f; }
-    Some(p) => {
-      if !is_verified(r) || a.skip_proofs || option.is_some(a.only) || r.report.not_attempted > 0 {
-        return f;
-      }
-      let folder = paths.folder(w.run.place, paths.absolute(w.run.place, a.path));
-      let k = store.verdict_of(f, a.path, folder, codegen.imported_modules(p), w.version, a.require_contracts);
-      match k.1 {
-        None => { return k.0; }
-        Some(key) => {
-          let g = store.remember(k.0, cache_folder(w, a.path), paths.file_name(w.run.place, a.path), key);
-          return g;
-        }
-      }
-    }
-  }
-}
-
-fn is_remembered(f: files.Files, w: World, a: Asked, p: typed.TProgram) -> (files.Files, bool)
-  ensures files.contents(result.0) == files.contents(f)
-  loose (x, y) => true
-{
-  let folder = paths.folder(w.run.place, paths.absolute(w.run.place, a.path));
-  let k = store.verdict_of(f, a.path, folder, codegen.imported_modules(p), w.version, a.require_contracts);
-  match k.1 {
-    None => { return (k.0, false); }
-    Some(key) => {
-      let v = store.is_verified(k.0, cache_folder(w, a.path), paths.file_name(w.run.place, a.path), key);
-      return (v.0, v.1);
-    }
-  }
-}
-
 // --- check and build ---------------------------------------------------------------------------
 
 fn lang(o: cli.Opts) -> option.Result<nat, string> {
@@ -372,12 +334,11 @@ fn check_command(p: process.Process, c: clock.Clock, f: files.Files, w: World, o
       // what is built comes from a proof made now: build does not read the proofs remembered by an earlier check
       let a = asked(o, path, text) with { only: if building { option.None } else { o.function }, skip_proofs: o.skip_proofs, cached: !o.reverify && !building };
       let r = verify(p, c, t.0, w, a);
-      let g = remembered(r.2, w, a with { only: o.function }, r.3);
       if building {
-        let b = build(g, w, o, path, r.3);
+        let b = build(r.2, w, o, path, r.3);
         return (b.0, b.1);
       }
-      return (g, checked(w, o, r.3));
+      return (r.2, checked(w, o, r.3));
     }
   }
 }
@@ -716,38 +677,17 @@ fn all_errors(c: console.Console, xs: seq<string>, k: nat) -> console.Console
 // Why a checked program is not run, or nothing
 fn not_run(o: cli.Opts, path: string, r: check.Checked) -> seq<string> {
   let budget = option.value_or(o.budget, "300");
-  let unfinished = "the proof did not finish within the budget (" + (if budget == "0" { "none" } else { budget + " s" }) + "). Prove the program once with: quod check "
-    + path + " --budget 0\nthen `quod run " + path + "` starts at once, as long as the file does not change. Or: quod run " + path + " --budget 0";
+  let unfinished = "the proof did not finish within the budget (" + (if budget == "0" { "none" } else { budget + " s" }) + "). Run it with no limit: quod run " + path + " --budget 0";
   if option.is_some(r.failure) { ["error: " + option.value_or(r.failure, "")] }
   else if !r.loaded || is_verified(r) { [] }
   else { ["rejected: " + report.summary(r.report) + "; the program is not run"] + (if r.report.not_attempted > 0 { [unfinished] } else { [] }) }
 }
 
-// The program checked, or only loaded when it was proved earlier on this very text
-fn proved_program(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, path: string, text: string) -> (process.Process, clock.Clock, files.Files, check.Checked, bool) {
-  let a = asked(o, path, text);
-  let l = loaded(f, w, path, text, o.lock);
-  let mut g = l.0;
-  match l.1 {
-    Over(r) => {
-      match r.program {
-        None => { return (p, c, g, r, false); }
-        Some(x) => {
-          if !o.reverify {
-            let v = is_remembered(g, w, a, x);
-            g = v.0;
-            if v.1 {
-              return (p, c, g, r, true);
-            }
-          }
-        }
-      }
-    }
-    Open(_) => {}
-  }
-  let r = verify(p, c, g, w, a);
-  let h = remembered(r.2, w, a, r.3);
-  return (r.0, r.1, h, r.3, false);
+// The program checked now: what is run comes from a proof made now, as what is built (run does not read the
+// proofs remembered by an earlier check)
+fn proved_program(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, path: string, text: string) -> (process.Process, clock.Clock, files.Files, check.Checked) {
+  let r = verify(p, c, f, w, asked(o, path, text) with { cached: false });
+  return (r.0, r.1, r.2, r.3);
 }
 
 fn run_command(n: console.Console, f: files.Files, tools: process.Process, guest: process.Process, c: clock.Clock, r: rand.Rand, w: World, o: cli.Opts, path: string) -> (console.Console, files.Files, int) {
@@ -763,8 +703,7 @@ fn run_command(n: console.Console, f: files.Files, tools: process.Process, guest
         return (m, t.0, 2);
       }
       let x = proved_program(tools, c, t.0, w, o, path, text);
-      let earlier: seq<string> = if x.4 { ["quod: " + path + " was verified earlier and has not changed: run without a new proof (--reverify to prove it again)"] } else { [] };
-      let m = all_errors(n, earlier + errors_text(o with { msbuild: false }, x.3.report.diags) + not_run(o, path, x.3), 0);
+      let m = all_errors(n, errors_text(o with { msbuild: false }, x.3.report.diags) + not_run(o, path, x.3), 0);
       match x.3.program {
         Some(p) => {
           if is_verified(x.3) && !option.is_some(x.3.failure) {

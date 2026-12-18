@@ -1,4 +1,4 @@
-// The keys of the proof cache and of the verdict that quod run remembers, as Pipeline (F#) and the driver
+// The keys of the proof cache, as Pipeline (F#) and the driver
 // (driver.rs, run.rs) make them, so that the three share a cache. Reading and writing the files is the host's.
 import strings
 import option
@@ -167,25 +167,6 @@ fn filed(acc: seq<(string, seq<string>)>, m: string, f: string, k: nat) -> seq<(
   else { filed(acc, m, f, k + 1) }
 }
 
-// ---------- the verdict of quod run ----------
-
-// The key of a verdict: the version, --require-contracts, the program's text and those of the modules it imports
-// from its folder (name and text, sorted by name), as written.
-fn verdict_key(version: string, require_contracts: bool, source: string, local: seq<(string, string)>) -> string {
-  hash.sha256(strings.join([version, if require_contracts { "True" } else { "False" }, source] + named(sorted_pairs(local)), nul()))
-}
-
-fn named(xs: seq<(string, string)>) -> seq<string>
-  decreases len(xs)
-{
-  if len(xs) == 0 { [] } else { [xs[0].0 + "\n" + xs[0].1] + named(xs[1..]) }
-}
-
-// The verdict file holds the key: is it this one?
-fn is_verdict(text: string, key: string) -> bool {
-  strings.trim(text) == key
-}
-
 // ---------- order ----------
 
 fn listed(xs: seq<string>, x: string, k: nat) -> bool
@@ -224,20 +205,4 @@ fn unique(xs: seq<string>, k: nat) -> seq<string>
   decreases len(xs) - k
 {
   if k >= len(xs) { [] } else if k > 0 && xs[k] == xs[k - 1] { unique(xs, k + 1) } else { [xs[k]] + unique(xs, k + 1) }
-}
-
-fn sorted_pairs(xs: seq<(string, string)>) -> seq<(string, string)> {
-  pairs_sorted(xs, 0, [])
-}
-
-fn pairs_sorted(xs: seq<(string, string)>, k: nat, acc: seq<(string, string)>) -> seq<(string, string)>
-  decreases len(xs) - k
-{
-  if k >= len(xs) { acc } else { pairs_sorted(xs, k + 1, pair_inserted(acc, xs[k], 0)) }
-}
-
-fn pair_inserted(xs: seq<(string, string)>, x: (string, string), k: nat) -> seq<(string, string)>
-  decreases len(xs) - k
-{
-  if k >= len(xs) { xs + [x] } else if before(x.0, xs[k].0) { xs[..k] + [x] + xs[k..] } else { pair_inserted(xs, x, k + 1) }
 }

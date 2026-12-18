@@ -1,6 +1,6 @@
-// The proof cache and the verdicts of quod run, on the disk (the keys and the names are in cache.quod). The cache is
+// The proof cache, on the disk (the keys and the names are in cache.quod). The cache is
 // only a speed-up: a file that cannot be read is not there, one that cannot be written is left out. Nothing outside
-// the folder of the cache is written or deleted: the contracts of keep, hidden and remember say so.
+// the folder of the cache is written or deleted: the contracts of keep and hidden say so.
 import cache
 import files
 import option
@@ -122,56 +122,5 @@ fn hidden(f: files.Files, dir: string) -> files.Files
     return r.0;
   }
   let w = files.try_write(r.0, dir + "/.gitignore", "*\n");
-  return w.0;
-}
-
-// The key of the verdict on the program at path: None if it cannot be read. ms are the modules it imports; those
-// that are in its folder count, the others are in the standard library, which the version stands for.
-fn verdict_of(f: files.Files, path: string, folder: string, ms: seq<string>, version: string, require_contracts: bool) -> (files.Files, option.Option<string>)
-  ensures files.contents(result.0) == files.contents(f)
-  loose (a, b) => true
-{
-  let r = files.try_read(f, path);
-  let l = beside(r.0, folder, ms, 0, []);
-  match r.1 {
-    None => { return (l.0, option.None); }
-    Some(t) => { return (l.0, option.Some(cache.verdict_key(version, require_contracts, cache.as_written(t), l.1))); }
-  }
-}
-
-fn beside(f: files.Files, folder: string, ms: seq<string>, k: nat, acc: seq<(string, string)>) -> (files.Files, seq<(string, string)>)
-  ensures files.contents(result.0) == files.contents(f)
-  loose (a, b) => true
-  decreases len(ms) - k
-{
-  if k >= len(ms) {
-    return (f, acc);
-  }
-  let r = files.try_read(f, folder + "/" + ms[k] + ".quod");
-  match r.1 {
-    None => { return beside(r.0, folder, ms, k + 1, acc); }
-    Some(t) => { return beside(r.0, folder, ms, k + 1, acc + [(ms[k], cache.as_written(t))]); }
-  }
-}
-
-// Was the program of this key verified earlier? `name` is its file, without its folder.
-fn is_verified(f: files.Files, dir: string, name: string, key: string) -> (files.Files, bool)
-  ensures files.contents(result.0) == files.contents(f)
-  loose (a, b) => true
-{
-  let r = files.try_read(f, dir + "/" + name + ".verified");
-  match r.1 {
-    Some(t) => { return (r.0, cache.is_verdict(t, key)); }
-    None => { return (r.0, false); }
-  }
-}
-
-fn remember(f: files.Files, dir: string, name: string, key: string) -> files.Files
-  ensures forall p in keys(files.contents(f)): !inside(p, dir) ==> p in files.contents(result) && files.contents(result)[p] == files.contents(f)[p]
-  ensures forall p in keys(files.contents(result)): !inside(p, dir) ==> p in files.contents(f)
-  loose (a, b) => true
-{
-  let g = hidden(f, dir);
-  let w = files.try_write(g, dir + "/" + name + ".verified", key + "\n");
   return w.0;
 }
