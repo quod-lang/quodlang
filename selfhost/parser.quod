@@ -194,9 +194,17 @@ fn map_value(ts: seq<lexer.Token>, i: nat, k: tree.Ty) -> Parsed<tree.Ty>
   else {
     match ty(ts, i + 1) {
       Stuck(m, p) => Stuck(m, p),
-      Got(v, n) => if sym(ts, n, ">") { Got(tree.TyMap(k, v), n + 1) } else { Stuck(here(ts, n, "'>'"), at(ts, n)) },
+      Got(v, n) => map_closed(ts, i, k, v, n),
     }
   }
+}
+
+// The `>` that ends a map type, at n; apart from map_value, whose proof took more than the default limit with it
+fn map_closed(ts: seq<lexer.Token>, i: nat, k: tree.Ty, v: tree.Ty, n: nat) -> Parsed<tree.Ty>
+  requires ok(ts) && i < n && n < len(ts)
+  property match result { Got(_, m) => i < m && m < len(ts), Stuck(_, _) => true }
+{
+  if sym(ts, n, ">") { Got(tree.TyMap(k, v), n + 1) } else { Stuck(here(ts, n, "'>'"), at(ts, n)) }
 }
 
 // A struct or an enum, `Name` or `module.Name`, at its name.
