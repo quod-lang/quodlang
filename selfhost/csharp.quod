@@ -2229,7 +2229,7 @@ fn not_lemmas(fs: seq<typed.TFn>, k: nat) -> seq<typed.TFn>
 fn lemma_names(fs: seq<typed.TFn>, k: nat) -> seq<string>
   decreases len(fs) - k
 {
-  if k >= len(fs) { [] } else if fs[k].is_lemma { [fs[k].name] + lemma_names(fs, k + 1) } else { lemma_names(fs, k + 1) }
+  if k >= len(fs) { [] } else if fs[k].is_lemma { [typed.shown(fs[k].name)] + lemma_names(fs, k + 1) } else { lemma_names(fs, k + 1) }
 }
 
 fn public_methods(types: seq<typed.Data>, fs: seq<typed.TFn>, k: nat) -> seq<string>

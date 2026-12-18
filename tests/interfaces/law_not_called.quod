@@ -1,0 +1,40 @@
+// Without the call of the law, the order of the discounted prices is not proved
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base
+
+  law ordered(self, a: nat, b: nat)
+    requires a <= b
+    ensures self.price(a) <= self.price(b)
+}
+
+struct Reduced { percent: nat }
+struct Capped { off: nat, floor: nat }
+
+implement Rate for Reduced {
+  fn price(self, base: nat) -> nat {
+    if self.percent >= 100 { 0 } else { base - base * self.percent / 100 }
+  }
+}
+
+implement Rate for Capped {
+  fn price(self, base: nat) -> nat {
+    if base <= self.floor { base } else if base - self.off < self.floor { self.floor } else { base - self.off }
+  }
+}
+
+fn discounted(r: Rate, xs: seq<nat>) -> seq<nat>
+  ensures len(result) == len(xs)
+  ensures forall i in 0..len(xs): result[i] == r.price(xs[i])
+  decreases len(xs)
+{
+  if len(xs) == 0 { [] } else { [r.price(xs[0])] + discounted(r, xs[1..]) }
+}
+
+// A sorted list of prices stays sorted once discounted, for every rate
+lemma kept_order(r: Rate, xs: seq<nat>, i: nat, j: nat)
+  requires (forall p in 0..len(xs): forall q in 0..len(xs): p <= q ==> xs[p] <= xs[q]) && i <= j && j < len(xs)
+  ensures discounted(r, xs)[i] <= discounted(r, xs)[j]
+{
+  // no law
+}

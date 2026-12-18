@@ -247,6 +247,26 @@
   0,
   "verified: 9 proof obligation(s) proved; 0 of 0 contract(s) determine their result; loose: Rate.price (self = Plain(1), base = 4: 4 or 0)\n"
  ],
+ "tests/interfaces/law_broken.quod": [
+  1,
+  "tests/interfaces/law_broken.quod(13,1): error: in Bonus.ordered: cannot prove: postcondition (ensures #1), promised by the interface 'Rate': it fails when the function runs on the inputs below\n    counterexample: self = Bonus(5), a = 6, b = 21\nrejected: 3 proof obligation(s) proved, 1 failed; 0 of 0 contract(s) determine their result; 2 lemma(s); loose: Rate.price (self = Bonus(1), base = 4: 4 or 0)\n"
+ ],
+ "tests/interfaces/law_keeps_order.quod": [
+  0,
+  "verified: 23 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; 4 lemma(s); loose: Rate.price (self = Reduced(1), base = 4: 4 or 0); to review with the contracts: Rate.price (discounted), Reduced.price (discounted), Capped.price (discounted)\n"
+ ],
+ "tests/interfaces/law_not_called.quod": [
+  1,
+  "tests/interfaces/law_not_called.quod(35,1): error: in kept_order: could not prove postcondition (ensures #1) within the limit of --timeout 10 (a count of solver operations: about 10 s a try as a rule, 160 s at most) (no counterexample in 22 runs of the function on small inputs that satisfy its requires, out of 4007 tried: a bug may need other inputs; if the property holds, the proof needs a hint, an assert or a lemma; in a long body, moving part of it into a function with a contract often helps more: see 'Hints and lemmas' in quod reference)\nrejected: 19 proof obligation(s) proved, 1 not proved (inconclusive: no counterexample either); 1 of 1 contract(s) determine their result; contracts: 1 by properties; 4 lemma(s); loose: Rate.price (self = Reduced(1), base = 4: 4 or 0); to review with the contracts: Rate.price (discounted), Reduced.price (discounted), Capped.price (discounted)\n"
+ ],
+ "tests/interfaces/law_proof_written.quod": [
+  1,
+  "tests/interfaces/law_proof_written.quod(39,3): error: in bigger_alone: cannot prove: postcondition (ensures #1). Of 'Count', this function knows only what the interface promises: if the fact is true of every implementation, promise it there, or call a law of the interface as a proof step (Count.grows), as in 'x.law(...);'\n    counterexample: c = Plain(2437), a = 1236, b = 1238\ntests/interfaces/law_proof_written.quod(26,1): warning: in bigger: 'bigger' always returns true and states facts in its ensures: it is a lemma written as a function, so the generated code runs it at every call (a recursive one costs its depth, and can overflow the stack). Write it 'lemma bigger(...)', without result type and 'ensures result', and call it as a statement, 'bigger(...);': it is then erased\nrejected: 10 proof obligation(s) proved, 1 failed; 2 of 2 contract(s) determine their result; contracts: 1 by properties, 1 lemma written as a function; 3 lemma(s); loose: Count.size (self = Plain(6), n = 2: 2 or 3)\n"
+ ],
+ "tests/interfaces/law_written.quod": [
+  1,
+  "tests/interfaces/law_written.quod(10,3): error: in Count.nothing: a law of an interface has 'requires' and 'ensures' only\ntests/interfaces/law_written.quod(13,3): error: in Count.empty: this law promises nothing: write what it promises with 'ensures'\ntests/interfaces/law_written.quod(28,3): error: in Plain.grows: what a law promises is written in the interface 'Count': an implementation writes only its proof\ntests/interfaces/law_written.quod(31,3): error: in Plain.nothing: 'nothing' is a law of the interface 'Count': its proof is written 'law', not 'fn'\n"
+ ],
  "tests/interfaces/lib.quod": [
   0,
   "verified: 5 proof obligation(s) proved; 0 of 0 contract(s) determine their result; loose: Rate.price (self = any Rate, base = 1: 1 or 0)\n"

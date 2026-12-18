@@ -1,0 +1,32 @@
+// An implementation that writes the proof of a law, and the mistakes of a law
+interface Count {
+  open fn size(self, n: nat) -> nat
+    property result >= n
+
+  law grows(self, a: nat, b: nat)
+    requires a <= b
+    ensures self.size(a) <= self.size(b)
+
+  law nothing(self, a: nat)
+    property a >= 0
+
+  law empty(self, a: nat)
+}
+
+struct Twice { extra: nat }
+struct Plain { k: nat }
+
+implement Count for Twice {
+  fn size(self, n: nat) -> nat { 2 * n + self.extra }
+  law grows(self, a: nat, b: nat) {
+    assert 2 * a <= 2 * b;
+  }
+}
+
+implement Count for Plain {
+  fn size(self, n: nat) -> nat { n + self.k }
+  law grows(self, a: nat, b: nat)
+    ensures self.size(a) <= self.size(b)
+  {}
+  fn nothing(self, a: nat) -> nat { a }
+}

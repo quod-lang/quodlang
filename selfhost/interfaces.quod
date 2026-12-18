@@ -7,6 +7,10 @@
 //   nothing of the implementations;
 // - each function of an implementation, `Reduced$price$Rate`, with what the interface promises added
 //   to its contract. This is where the promise is proved.
+// - a law of the interface (docs/design/lois.fr.md) is a lemma: `Rate$ordered`, without a proof, is
+//   what a caller calls; each implementation proves its own, `Reduced$ordered$Rate`, with the proof
+//   it writes or, when it writes none, with what the solver finds alone. The law of the interface
+//   holds because the call chooses the implementation, whose law is proved.
 //
 // No name written in a program has a `$`.
 
@@ -102,6 +106,10 @@ fn expr_at(f: tree.FnDecl, kind: tree.ExprKind) -> tree.Expr {
 }
 
 fn dispatcher(p: tree.Program, i: tree.Interface, f: tree.FnDecl) -> tree.FnDecl {
+  if f.is_lemma { f } else { chooser(p, i, f) }
+}
+
+fn chooser(p: tree.Program, i: tree.Interface, f: tree.FnDecl) -> tree.FnDecl {
   let arms = arms_for(p.impls, i.name, f, 0);
   // without an implementation, nothing runs it: it calls itself
   let nobody = [tree.Arm(case_name(i.name, ""), [], expr_at(f, tree.ECall(f.name, arguments(f, 0))), f.start, f.stop)];
@@ -137,7 +145,10 @@ fn implementations(p: tree.Program, k: nat) -> seq<tree.FnDecl>
 {
   if k >= len(p.impls) { [] }
   else {
-    (match interface_named(p.interfaces, p.impls[k].iface, 0) { None => [], Some(i) => implemented(i, p.impls[k].fns, 0) }) + implementations(p, k + 1)
+    (match interface_named(p.interfaces, p.impls[k].iface, 0) {
+      None => [],
+      Some(i) => implemented(i, p.impls[k].fns, 0) + unwritten_laws(i, p.impls[k], 0),
+    }) + implementations(p, k + 1)
   }
 }
 
@@ -148,6 +159,35 @@ fn implemented(i: tree.Interface, fs: seq<tree.FnDecl>, k: nat) -> seq<tree.FnDe
   else {
     (match promise_for(i.fns, typed.method_of(fs[k].name), 0) { None => [fs[k]], Some(m) => [bound(fs[k], m.decl)] }) + implemented(i, fs, k + 1)
   }
+}
+
+// The laws of the interface that an implementation does not prove itself: the solver proves them alone.
+fn unwritten_laws(i: tree.Interface, x: tree.Implementation, k: nat) -> seq<tree.FnDecl>
+  decreases len(i.fns) - k
+{
+  if k >= len(i.fns) || len(x.fns) == 0 { [] }
+  else {
+    let m = i.fns[k].decl;
+    (if m.is_lemma && !option.is_some(fn_for(x.fns, typed.method_of(m.name), 0)) { [bound(law_of(m, x), m)] } else { []  }) + unwritten_laws(i, x, k + 1)
+  }
+}
+
+// The law m, for the implementation x: named as its functions are, `self` of its type, with no proof written.
+fn law_of(m: tree.FnDecl, x: tree.Implementation) -> tree.FnDecl
+  requires len(x.fns) > 0
+{
+  m with { name: renamed(x.fns[0].name, typed.method_of(m.name)), params: [tree.Param("self", tree.TyNamed(x.target, []), x.start, x.stop)] + rest(m.params),
+           pre: [], post: [], props: [], body: tree.StmtBody([]), start: x.start, stop: x.stop }
+}
+
+// `Reduced$price$Rate`, with another function of the interface in the middle
+fn renamed(n: string, method: string) -> string {
+  let parts = strings.split(n, '$');
+  if len(parts) == 3 { parts[0] + "$" + method + "$" + parts[2] } else { n }
+}
+
+fn rest(ps: seq<tree.Param>) -> seq<tree.Param> {
+  if len(ps) == 0 { [] } else { ps[1..] }
 }
 
 // f with what the interface promises. The function of another module has its promises placed at f:
@@ -248,7 +288,8 @@ fn promise_errors(i: tree.Interface, k: nat) -> seq<typed.Diag>
 }
 
 fn promise_error(f: tree.FnDecl, is_open: bool) -> seq<typed.Diag> {
-  if option.is_some(f.measure) || option.is_some(f.run_by) || option.is_some(f.relax) {
+  if f.is_lemma { law_error(f) }
+  else if option.is_some(f.measure) || option.is_some(f.run_by) || option.is_some(f.relax) {
     error(f, "a function of an interface has 'requires', 'ensures' and 'property' only")
   }
   else if is_open && len(f.post) > 0 {
@@ -257,6 +298,14 @@ fn promise_error(f: tree.FnDecl, is_open: bool) -> seq<typed.Diag> {
   else if !is_open && len(f.post) == 0 {
     error(f, "nothing says what '" + f.name + "' returns: write its result with 'ensures', the same for every implementation, or 'open fn' to let each one choose")
   }
+  else { [] }
+}
+
+fn law_error(f: tree.FnDecl) -> seq<typed.Diag> {
+  if option.is_some(f.measure) || option.is_some(f.run_by) || option.is_some(f.relax) || len(f.props) > 0 {
+    error(f, "a law of an interface has 'requires' and 'ensures' only")
+  }
+  else if len(f.post) == 0 { error(f, "this law promises nothing: write what it promises with 'ensures'") }
   else { [] }
 }
 
@@ -310,7 +359,7 @@ fn missing(i: tree.Interface, x: tree.Implementation, k: nat) -> seq<typed.Diag>
   if k >= len(i.fns) { [] }
   else {
     let m = typed.method_of(i.fns[k].decl.name);
-    (match fn_for(x.fns, m, 0) { None => about_impl(x, "'" + x.target + "' does not say how it does '" + m + "', which '" + x.iface + "' promises"), Some(_) => [] }) + missing(i, x, k + 1)
+    (match fn_for(x.fns, m, 0) { None => if i.fns[k].decl.is_lemma { [] } else { about_impl(x, "'" + x.target + "' does not say how it does '" + m + "', which '" + x.iface + "' promises") }, Some(_) => [] }) + missing(i, x, k + 1)
   }
 }
 
@@ -327,7 +376,13 @@ fn method_errors(i: tree.Interface, x: tree.Implementation, k: nat) -> seq<typed
 }
 
 fn signature_error(i: tree.Interface, f: tree.FnDecl, m: tree.FnDecl) -> seq<typed.Diag> {
-  if len(f.pre) > 0 { error(f, "an implementation asks for no more than the interface '" + i.name + "': its 'requires' are written there") }
+  if f.is_lemma != m.is_lemma {
+    error(f, if m.is_lemma { "'" + typed.method_of(f.name) + "' is a law of the interface '" + i.name + "': its proof is written 'law', not 'fn'" }
+             else { "'" + typed.method_of(f.name) + "' is a function of the interface '" + i.name + "', not a law" })
+  }
+  else if f.is_lemma && (len(f.pre) > 0 || len(f.post) > 0) { error(f, "what a law promises is written in the interface '" + i.name + "': an implementation writes only its proof") }
+  else if f.is_lemma && !same_params(f.params, m.params, 1) { error(f, "this law has not the parameters (names and types) that the interface '" + i.name + "' gives it") }
+  else if len(f.pre) > 0 { error(f, "an implementation asks for no more than the interface '" + i.name + "': its 'requires' are written there") }
   else if f.ret != m.ret || !same_params(f.params, m.params, 1) { error(f, "this function has not the parameters (names and types) and the result that the interface '" + i.name + "' gives it") }
   else { [] }
 }

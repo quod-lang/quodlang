@@ -1667,7 +1667,7 @@ fn sig_map(fs: seq<typed.TFn>, k: nat, acc: map<string, seq<typed.Ty>>) -> map<s
 fn lemma_names(fs: seq<typed.TFn>, k: nat) -> seq<string>
   decreases len(fs) - k
 {
-  if k >= len(fs) { [] } else if fs[k].is_lemma { [fs[k].name] + lemma_names(fs, k + 1) } else { lemma_names(fs, k + 1) }
+  if k >= len(fs) { [] } else if fs[k].is_lemma { [typed.shown(fs[k].name)] + lemma_names(fs, k + 1) } else { lemma_names(fs, k + 1) }
 }
 
 // Where the name of a file starts: after its last `/` or `\`.

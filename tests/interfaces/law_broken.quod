@@ -1,0 +1,17 @@
+// A rate that breaks the law: refused, with the prices that show it
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base
+
+  law ordered(self, a: nat, b: nat)
+    requires a <= b
+    ensures self.price(a) <= self.price(b)
+}
+
+struct Bonus { over: nat }
+
+implement Rate for Bonus {
+  fn price(self, base: nat) -> nat {
+    if base > self.over && base >= 20 { base - 20 } else { base }
+  }
+}

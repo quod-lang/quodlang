@@ -730,7 +730,10 @@ fn ren_stmt(r: Ren, s: tree.Stmt) -> tree.Stmt
       SAssert(x) => tree.SAssert(ren_expr(r, x)),
       SReturn(x) => tree.SReturn(ren_expr(r, x)),
       SFinal(x) => tree.SFinal(ren_expr(r, x)),
-      SUse(f, args) => tree.SUse(ren_call(r, f), ren_list(r, args, 0)),
+      // `rate.ordered(a, b);`, the law of an interface
+      SUse(f, args) =>
+        if is_method(r, f) && module_part(f) != "" { tree.SUse("." + name_part(f), [tree.Expr(tree.EVar(module_part(f)), s.start, s.start + len(module_part(f)))] + ren_list(r, args, 0)) }
+        else { tree.SUse(ren_call(r, f), ren_list(r, args, 0)) },
       SMatch(x, _) => tree.SMatch(ren_expr(r, x), ren_sarms(r, s, 0)),
     },
     s.start, s.stop)

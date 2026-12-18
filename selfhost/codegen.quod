@@ -1923,7 +1923,8 @@ fn promises_text(cx: Cx, fs: seq<typed.TFn>, iface: string, all: bool, k: nat) -
   decreases len(fs) - k
 {
   if k >= len(fs) { "" }
-  else if typed.is_promise(fs[k].name) && typed.interface_of(fs[k].name) == iface && len(fs[k].params) > 0 {
+  // a law is a proof, not a method
+  else if typed.is_promise(fs[k].name) && !fs[k].is_lemma && typed.interface_of(fs[k].name) == iface && len(fs[k].params) > 0 {
     "\n    def " + py_name(typed.method_of(fs[k].name)) + "(" + py_name(fs[k].params[0].name) + typed_params(fs[k].params, 1) + ") -> " + py_type(fs[k].ret) + ":\n"
     + (if len(doc_lines(cx, fs[k], all)) == 0 { "" } else { "        \"\"\"" + joined(doc_lines(cx, fs[k], all), "\n        ") + "\"\"\"\n" })
     + "        return _quod_b_" + dunder(fs[k].name) + "(" + args_plain(fs[k].params, 0) + ")\n"
@@ -1936,7 +1937,7 @@ fn tables_text(fs: seq<typed.TFn>, iface: string, k: nat) -> string
   decreases len(fs) - k
 {
   if k >= len(fs) { "" }
-  else { (if typed.is_promise(fs[k].name) && typed.interface_of(fs[k].name) == iface { table_of(fs[k].name) + " = {}\n" } else { "" }) + tables_text(fs, iface, k + 1) }
+  else { (if typed.is_promise(fs[k].name) && !fs[k].is_lemma && typed.interface_of(fs[k].name) == iface { table_of(fs[k].name) + " = {}\n" } else { "" }) + tables_text(fs, iface, k + 1) }
 }
 
 fn typed_params(ps: seq<typed.TParam>, k: nat) -> string
@@ -1978,7 +1979,7 @@ fn code_fns(fs: seq<typed.TFn>, k: nat) -> seq<typed.TFn>
 fn lemma_names(fs: seq<typed.TFn>, k: nat) -> seq<string>
   decreases len(fs) - k
 {
-  if k >= len(fs) { [] } else if fs[k].is_lemma { [fs[k].name] + lemma_names(fs, k + 1) } else { lemma_names(fs, k + 1) }
+  if k >= len(fs) { [] } else if fs[k].is_lemma { [typed.shown(fs[k].name)] + lemma_names(fs, k + 1) } else { lemma_names(fs, k + 1) }
 }
 
 fn imports_text(ms: seq<string>, k: nat) -> string

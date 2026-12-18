@@ -1,0 +1,40 @@
+// An implementation that writes the proof of a law; another that leaves it to the solver; a caller
+// that calls the law, and one that does not
+interface Count {
+  open fn size(self, n: nat) -> nat
+    property result >= n
+
+  law grows(self, a: nat, b: nat)
+    requires a <= b
+    ensures self.size(a) <= self.size(b)
+}
+
+struct Twice { extra: nat }
+struct Plain { k: nat }
+
+implement Count for Twice {
+  fn size(self, n: nat) -> nat { 2 * n + self.extra }
+  law grows(self, a: nat, b: nat) {
+    assert 2 * a <= 2 * b;
+  }
+}
+
+implement Count for Plain {
+  fn size(self, n: nat) -> nat { n + self.k }
+}
+
+fn bigger(c: Count, a: nat, b: nat) -> bool
+  requires a <= b
+  ensures result
+{
+  c.grows(a, b);
+  return c.size(a) <= c.size(b);
+}
+
+// Without the law: refused, and the message names it
+fn bigger_alone(c: Count, a: nat, b: nat) -> bool
+  requires a <= b
+  ensures result
+{
+  c.size(a) <= c.size(b)
+}

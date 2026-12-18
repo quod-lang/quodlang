@@ -2671,28 +2671,49 @@ fn bump_lemmas(st: St) -> St {
 }
 
 // `name(args);`: a lemma call, a proof step.
+// The lemma that `x.law(...);` calls: the law of the interface of x (interfaces.quod)
+fn use_name(env: Env, st: St, f: FnInfo, name: string, args: seq<tree.Expr>) -> string {
+  if !strings.starts_with(name, ".") || len(args) == 0 { name }
+  else {
+    match check_expr(env, st, code_ctx(f.name), args[0], option.None) {
+      R(on, _) => only_one(best_target(f.name, targets(env, st.g.decls, named_type(on.ty), after_first(name), 0)), name),
+    }
+  }
+}
+
+fn only_one(found: seq<string>, otherwise: string) -> string {
+  if len(found) == 1 { found[0] } else { otherwise }
+}
+
 fn check_use(env: Env, st: St, f: FnInfo, s: tree.Stmt) -> RB {
   match s.kind {
-    SUse(name, args) =>
-      if !(name in env.fns) {
-        RB(one(s, typed.TAssert(true_at(s.start, s.stop))), err(st, s.start, s.stop, f.name, unknown_function(name)))
-      }
-      else if !env.fns[name].is_lemma {
-        RB(one(s, typed.TAssert(true_at(s.start, s.stop))),
-           err(st, s.start, s.stop, f.name, "this call has no effect (Quod functions are pure); 'return' it or bind it with 'let' (only a lemma is called on its own)"))
-      }
-      else if len(env.fns[name].params) != len(args) {
-        RB(one(s, typed.TAssert(true_at(s.start, s.stop))),
-           err(st, s.start, s.stop, f.name, "'" + name + "' takes " + strings.int_to_string(len(env.fns[name].params)) + " argument(s), " + strings.int_to_string(len(args)) + " given"))
-      }
-      else {
-        match args_from(env, st, code_ctx(f.name), tree.Expr(tree.ECall(name, args), s.start, s.stop), env.fns[name], 0, []) {
-          RL(targs, st2) =>
-            RB(one(s, typed.TLet(false, "lemma." + strings.int_to_string(st2.lemmas + 1), typed.TBool, typed.TExpr(typed.KCall(name, targs), typed.TBool, s.start, s.stop))),
-               bump_lemmas(st2)),
-        }
-      },
+    SUse(written, args) => used(env, st, f, s, use_name(env, st, f, written, args), args),
     _ => RB([], st),
+  }
+}
+
+// A lemma called as a statement, once its name is known
+fn used(env: Env, st: St, f: FnInfo, s: tree.Stmt, name: string, args: seq<tree.Expr>) -> RB {
+  if strings.starts_with(name, ".") {
+    RB(one(s, typed.TAssert(true_at(s.start, s.stop))), err(st, s.start, s.stop, f.name, "no interface of this value has a law '" + after_first(name) + "'"))
+  }
+  else if !(name in env.fns) {
+    RB(one(s, typed.TAssert(true_at(s.start, s.stop))), err(st, s.start, s.stop, f.name, unknown_function(name)))
+  }
+  else if !env.fns[name].is_lemma {
+    RB(one(s, typed.TAssert(true_at(s.start, s.stop))),
+       err(st, s.start, s.stop, f.name, "this call has no effect (Quod functions are pure); 'return' it or bind it with 'let' (only a lemma is called on its own)"))
+  }
+  else if len(env.fns[name].params) != len(args) {
+    RB(one(s, typed.TAssert(true_at(s.start, s.stop))),
+       err(st, s.start, s.stop, f.name, "'" + name + "' takes " + strings.int_to_string(len(env.fns[name].params)) + " argument(s), " + strings.int_to_string(len(args)) + " given"))
+  }
+  else {
+    match args_from(env, st, code_ctx(f.name), tree.Expr(tree.ECall(name, args), s.start, s.stop), env.fns[name], 0, []) {
+      RL(targs, st2) =>
+        RB(one(s, typed.TLet(false, "lemma." + strings.int_to_string(st2.lemmas + 1), typed.TBool, typed.TExpr(typed.KCall(name, targs), typed.TBool, s.start, s.stop))),
+           bump_lemmas(st2)),
+    }
   }
 }
 

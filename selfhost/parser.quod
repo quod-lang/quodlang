@@ -1881,6 +1881,42 @@ fn method_params(ts: seq<lexer.Token>, k: nat, h: Head) -> Parsed<tree.FnDecl>
   }
 }
 
+// `law name(self, ...)`, at `law`: in an interface, what it promises between calls (bare); in an
+// implementation, its proof. A law is a lemma.
+fn law_method(ts: seq<lexer.Token>, i: nat, owner: string, prefix: string, suffix: string, bare: bool) -> Parsed<tree.FnDecl>
+  requires ok(ts) && word(ts, i, "law")
+  property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
+{
+  if !is_ident(ts, i + 1) { Stuck(here(ts, i + 1, "a law name after 'law'"), at(ts, i + 1)) }
+  else if !sym(ts, i + 2, "(") { Stuck(here(ts, i + 2, "'('"), at(ts, i + 2)) }
+  else if !word(ts, i + 3, "self") { Stuck(here(ts, i + 3, "'self', the first parameter of a law"), at(ts, i + 3)) }
+  else {
+    law_params(ts, i + 4, method_head(ts, i, owner, prefix + ident(ts, i + 1) + suffix, bare))
+  }
+}
+
+fn law_params(ts: seq<lexer.Token>, k: nat, h: Head) -> Parsed<tree.FnDecl>
+  requires ok(ts) && k < len(ts) && len(h.params) > 0 && !h.is_lemma
+  property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
+{
+  match param_next(ts, k, h.params) {
+    Stuck(m, p) => Stuck(m, p),
+    Got(ps, n) =>
+      if sym(ts, n, "->") { Stuck("a law has no result: what it promises goes in its 'ensures' clauses", at(ts, n)) }
+      else if h.bare { as_law(fn_clauses(ts, n, h with { params: ps }, no_clauses()), true) }
+      else { as_law(fn_clauses(ts, n, h with { params: ps, is_lemma: true }, no_clauses()), false) },
+  }
+}
+
+fn as_law(f: Parsed<tree.FnDecl>, bare: bool) -> Parsed<tree.FnDecl>
+  property match result { Got(_, n) => match f { Got(_, m) => n == m, Stuck(_, _) => false }, Stuck(_, _) => true }
+{
+  match f {
+    Stuck(m, p) => Stuck(m, p),
+    Got(d, n) => Got(d with { is_lemma: true, body: if bare { tree.StmtBody([]) } else { d.body } }, n),
+  }
+}
+
 fn promises(ts: seq<lexer.Token>, k: nat, name: string, acc: seq<tree.Promise>) -> Parsed<seq<tree.Promise>>
   requires ok(ts) && k < len(ts)
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
@@ -1901,8 +1937,9 @@ fn promise(ts: seq<lexer.Token>, k: nat, name: string) -> Parsed<tree.Promise>
 {
   if word(ts, k, "open") && kw(ts, k + 1, "fn") { as_promise(method(ts, k + 1, name, name + "$", "", true), true) }
   else if kw(ts, k, "fn") { as_promise(method(ts, k, name, name + "$", "", true), false) }
-  else if sym(ts, k, "{") { Stuck("a function of an interface has no body: it says what it promises, and each implementation how", at(ts, k)) }
-  else { Stuck(here(ts, k, "'fn', 'open fn' or '}'"), at(ts, k)) }
+  else if word(ts, k, "law") { as_promise(law_method(ts, k, name, name + "$", "", true), false) }
+  else if sym(ts, k, "{") { Stuck("a function or a law of an interface has no body: it says what it promises, and each implementation how", at(ts, k)) }
+  else { Stuck(here(ts, k, "'fn', 'open fn', 'law' or '}'"), at(ts, k)) }
 }
 
 fn as_promise(f: Parsed<tree.FnDecl>, is_open: bool) -> Parsed<tree.Promise> {
@@ -1946,13 +1983,14 @@ fn methods(ts: seq<lexer.Token>, k: nat, iface: string, target: string, acc: seq
 {
   if sym(ts, k, "}") { Got(acc, k + 1) }
   else if kw(ts, k, "fn") { methods_after(ts, k, implemented(ts, k, iface, target), iface, target, acc) }
+  else if word(ts, k, "law") { methods_after(ts, k, law_method(ts, k, target, without_module(target) + "$", "$" + without_module(iface), false), iface, target, acc) }
   else { Stuck(not_a_method(ts, k), at(ts, k)) }
 }
 
 fn not_a_method(ts: seq<lexer.Token>, k: nat) -> string
   requires ok(ts) && k < len(ts)
 {
-  if word(ts, k, "open") { "'open' is written in the interface, not in an implementation" } else { here(ts, k, "'fn' or '}'") }
+  if word(ts, k, "open") { "'open' is written in the interface, not in an implementation" } else { here(ts, k, "'fn', 'law' or '}'") }
 }
 
 // A function of an implementation, under its hidden name.

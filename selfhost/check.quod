@@ -694,7 +694,13 @@ fn obligations(s: Settings, cached: set<string>, fs: seq<typed.TFn>, k: nat, acc
   decreases len(fs) - k
 {
   if k >= len(fs) { acc }
-  else { obligations(s, cached, fs, k + 1, if is_skipped(s, cached, fs[k]) { acc } else { acc + [Obligations(fs[k])] }) }
+  else { obligations(s, cached, fs, k + 1, if is_skipped(s, cached, fs[k]) || is_law(fs[k]) { acc } else { acc + [Obligations(fs[k])] }) }
+}
+
+// The law of an interface has no proof of its own: each implementation proves its law (interfaces.quod),
+// and a call of the interface's law runs the one of the implementation chosen.
+fn is_law(f: typed.TFn) -> bool {
+  typed.is_promise(f.name) && f.is_lemma
 }
 
 fn completenesses(s: Settings, cached: set<string>, fs: seq<typed.TFn>, k: nat, acc: seq<Task>) -> seq<Task>
@@ -1024,6 +1030,18 @@ fn is_left_open(fs: seq<typed.TFn>, name: string) -> bool {
   position(fs, name, 0) >= 0 && position(fs, name, 0) < len(fs) && is_open(fs[position(fs, name, 0)])
 }
 
+// The laws of these interfaces (written `'Rate'`), as a person reads their names
+fn laws_of(fs: seq<typed.TFn>, ifaces: seq<string>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else { (if is_law(fs[k]) && cache.listed(ifaces, "'" + typed.interface_of(fs[k].name) + "'", 0) { [typed.shown(fs[k].name)] } else { [] }) + laws_of(fs, ifaces, k + 1) }
+}
+
+fn laws_hint(laws: seq<string>) -> string {
+  if len(laws) == 0 { "" } else { ", or call a law of the interface as a proof step (" + strings.join(laws, ", ") + "), as in 'x.law(...);'" }
+}
+
 // The interfaces whose functions f calls, each once
 fn interfaces_called(calls: seq<string>, k: nat, acc: seq<string>) -> seq<string>
   decreases len(calls) - k
@@ -1058,7 +1076,8 @@ fn of_interfaces(fs: seq<typed.TFn>, d: smt.Diag) -> seq<smt.Diag> {
       None =>
         if d.evidence == "run" || d.status == "error" || of_completeness(d.label) || len(interfaces_called(style.uses(fs[i]), 0, [])) == 0 { [d] }
         else {
-          [d with { message: d.message + ". Of " + strings.join(interfaces_called(style.uses(fs[i]), 0, []), ", ") + ", this function knows only what the interface promises: if the fact is true of every implementation, promise it there" }]
+          [d with { message: d.message + ". Of " + strings.join(interfaces_called(style.uses(fs[i]), 0, []), ", ") + ", this function knows only what the interface promises: if the fact is true of every implementation, promise it there"
+                               + laws_hint(laws_of(fs, interfaces_called(style.uses(fs[i]), 0, []), 0)) }]
         },
     }
   }
