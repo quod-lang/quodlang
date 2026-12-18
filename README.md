@@ -191,6 +191,8 @@ A Quod function is pure unless it receives a capability. Since 0.6 the console i
 - **Tested: the translation to Python, C# and Rust.** The tests run on every release draw random inputs, run the generated code in the three languages and compare its results with Quod's evaluator. They exercise the generators of the first compiler; those written in Quod, which you download, were compared with them when they were written: the same output, file by file, on more than 2,400 files for each language. The generators are proved free of run-time errors, but their contracts do not state that the translation keeps the meaning of a program. The compiler itself is the largest test: translated to Rust, it rebuilds itself to the same code.
 - **Decided by a person:** that the contract says what was wanted. That is what the seal is for.
 
+`quod check` remembers the proofs of unchanged imported modules to save time while working; `quod build` proves the whole program again, so what is built always comes from a proof made now.
+
 When a contract must also be watched where the code runs, `quod build --check-requires all` checks the preconditions on entry, and `--runtime-checks` covers the functions that are not proved.
 
 ## Good to know

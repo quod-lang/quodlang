@@ -369,7 +369,8 @@ fn check_command(p: process.Process, c: clock.Clock, f: files.Files, w: World, o
   match t.1 {
     Err(why) => { return (t.0, failed(why, 2)); }
     Ok(text) => {
-      let a = asked(o, path, text) with { only: if building { option.None } else { o.function }, skip_proofs: o.skip_proofs };
+      // what is built comes from a proof made now: build does not read the proofs remembered by an earlier check
+      let a = asked(o, path, text) with { only: if building { option.None } else { o.function }, skip_proofs: o.skip_proofs, cached: !o.reverify && !building };
       let r = verify(p, c, t.0, w, a);
       let g = remembered(r.2, w, a with { only: o.function }, r.3);
       if building {

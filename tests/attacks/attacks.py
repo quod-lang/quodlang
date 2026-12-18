@@ -192,8 +192,8 @@ def entry_name(module, text, version):
 
 
 def forged_cache():
-    """OPEN (finding 1): an entry written by hand in .quod-cache makes a wrong module pass as proved, and
-    builds a program whose results break its contract. Passes once quod no longer trusts such an entry."""
+    """Finding 1: an entry written by hand in .quod-cache makes a wrong module pass as proved. quod check, which
+    may rely on the cache, must say so; quod build proves again, so the wrong module is refused."""
     code, out = run(["--version"], HERE)
     m = re.search(r"quod (\S+)", out)
     if code != 0 or not m:
@@ -229,13 +229,15 @@ def forged_cache():
         os.remove(os.path.join(proofs, name))
     with open(os.path.join(proofs, "lib." + entry_name("lib", wrong, version) + ".proved"), "w") as f:
         f.write("1\n")
+    # quod check, the tool of work in progress, may rely on the cache, but must say so.
     code, out = run(["check", "app.quod"], d)
-    if verified(out):
+    if verified(out) and "by an earlier check" not in out:
         return False
+    # What is built comes from a proof made now: the forged entry must not reach the code.
     code, out = run(["build", "app.quod", "--target", "python", "-o", "out"], d)
     if code == 0 and os.path.isfile(os.path.join(d, "out", "app.py")):
         return python_call(os.path.join(d, "out"), "app", "m.two(0)") == ("ok", "2")
-    return True
+    return code != 0 and re.search(r"^not built:", out, re.M) is not None
 
 
 # --- the guard of the Claude Code plugin ---------------------------------------------------------------
@@ -281,8 +283,8 @@ CASES = [
     (HOLDS, seal_model),
     (HOLDS, fee_edges),
     (HOLDS, boundary_plain_requires),
+    (HOLDS, forged_cache),
     (OPEN, boundary_quantified_requires),
-    (OPEN, forged_cache),
     (OPEN, guard_copied_binary),
     (OPEN, guard_python),
     (OPEN, guard_sed_lock),

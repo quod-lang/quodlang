@@ -200,6 +200,8 @@ Une fonction Quod est pure tant qu'elle ne reçoit pas de capacité. Depuis la 0
 - **Testé : la traduction vers Python, C# et Rust.** Les tests lancés à chaque release tirent des entrées au hasard, exécutent le code généré dans les trois langages et comparent ses résultats à ceux de l'évaluateur de Quod. Ils portent sur les générateurs du premier compilateur ; ceux écrits en Quod, que vous téléchargez, leur ont été comparés quand ils ont été écrits : la même sortie, fichier par fichier, sur plus de 2 400 fichiers pour chaque langage. Les générateurs sont prouvés sans erreur à l'exécution, mais leurs contrats n'énoncent pas que la traduction garde le sens d'un programme. Le plus grand test est le compilateur lui-même : traduit en Rust, il se recompile à l'identique.
 - **Décidé par une personne :** que le contrat dit bien ce qui était voulu. C'est le rôle du sceau.
 
+`quod check` garde en mémoire les preuves des modules importés qui n'ont pas changé, pour gagner du temps pendant le travail ; `quod build` prouve à nouveau tout le programme, si bien que ce qui est construit vient toujours d'une preuve faite à l'instant.
+
 Pour surveiller aussi un contrat là où le code s'exécute, `quod build --check-requires all` contrôle les préconditions à l'entrée, et `--runtime-checks` couvre les fonctions qui ne sont pas prouvées.
 
 ## Bon à savoir

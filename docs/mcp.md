@@ -77,7 +77,8 @@ the tool call (the command line has 300 s): obligations left when it is used up 
 `quod mcp --budget 120` changes the default (`--timeout` too, 10 s per obligation).
 
 For a program given by its `path`, the proofs of its imported modules are remembered in `.quod-cache/proofs`
-next to it: a module that has not changed, nor any module it imports, is not proved again. `quod_check` takes a
+next to it: for `quod_check`, a module that has not changed, nor any module it imports, is not proved again. `quod_build` proves
+everything again, so that what it builds comes from a proof made now. `quod_check` takes a
 `function` argument to prove one function only, the others taken as proved; the summary says so.
 
 `quod mcp --require-contracts` makes a function without a contract, a `loose` that accepts every result, a lemma
