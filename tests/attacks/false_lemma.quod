@@ -1,0 +1,14 @@
+// The definition of an ill-founded function says bad(0) == bad(0) + 1, so 1 == 2 follows from it,
+// and from 1 == 2 any contract. The program must be refused, and with --runtime-checks every
+// function that relies on it must be checked at run time: wrong(3) raises, it does not return 3.
+fn bad(x: int) -> int
+  decreases 0
+{ bad(x) + 1 }
+
+lemma boom()
+  ensures 1 == 2
+{ assert bad(0) == bad(0) + 1; }
+
+fn wrong(x: int) -> int
+  ensures result == x + 1
+{ boom(); x }

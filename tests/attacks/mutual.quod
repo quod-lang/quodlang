@@ -1,0 +1,8 @@
+// Two functions that call each other on the same argument: refused.
+fn f(x: nat) -> nat
+  decreases x
+{ if x == 0 { 0 } else { g(x) } }
+
+fn g(x: nat) -> nat
+  decreases x
+{ f(x) }

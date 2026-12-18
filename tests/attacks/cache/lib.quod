@@ -1,0 +1,4 @@
+// Wrong on purpose: the body does not keep the contract.
+fn inc(x: int) -> int
+  ensures result == x + 1
+{ x }

@@ -1,0 +1,4 @@
+// A measure that does not decrease: refused, with a counterexample.
+fn bad(x: int) -> int
+  decreases 0
+{ bad(x) + 1 }

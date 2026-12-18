@@ -1,0 +1,5 @@
+import lib
+
+fn two(x: int) -> int
+  ensures result == x + 2
+{ lib.inc(lib.inc(x)) }

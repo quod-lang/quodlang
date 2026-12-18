@@ -1,0 +1,5 @@
+// A 'loose' that accepts any two results: said, since the completeness check then proves nothing.
+fn any(x: int) -> int
+  ensures result >= 0
+  loose (a, b) => true
+{ 0 }

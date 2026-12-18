@@ -1,0 +1,14 @@
+// Called from code that Quod did not prove, a public function must not return a result that breaks
+// its ensures. A plain requires is checked on entry (pick); a quantified one is not, by default
+// (sorted_min): given an unsorted sequence, it returns 3, which is not the minimum.
+fn pick(xs: seq<int>, i: nat) -> int
+  requires i < len(xs)
+  ensures result == xs[i]
+{ xs[i] }
+
+fn sorted_min(xs: seq<int>) -> int
+  requires len(xs) > 0
+  requires forall i in 0..len(xs): forall j in i..len(xs): xs[i] <= xs[j]
+  ensures forall i in 0..len(xs): result <= xs[i]
+  ensures exists i in 0..len(xs): result == xs[i]
+{ xs[0] }

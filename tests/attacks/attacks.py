@@ -1,0 +1,315 @@
+"""Attacks on the native quod: those it resists, and the open findings it does not resist yet.
+
+    QUOD=/path/to/quod python tests/attacks/attacks.py
+
+Runs the native `quod` named by $QUOD (z3 next to it, or $QUOD_Z3), with Python's standard library
+only: no F# compiler, no dotnet. Each case is either
+
+- HOLDS: Quod resists the attack today. A failure is a regression.
+- OPEN:  a finding of the review of 2026-12-17, expected to fail until it is fixed. When one starts to
+         pass, it is reported as fixed: move it to HOLDS, so that it stays fixed.
+
+The exit code is 1 on a regression, on an open finding that now passes (to be moved), or on a case that
+could not be decided; 0 otherwise.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+HOOKS = os.path.join(ROOT, "plugins", "quod", "hooks", "hooks.json")
+
+HOLDS, OPEN = "holds", "open"
+
+
+class Undecided(Exception):
+    """The attack could not be carried out as written: neither a pass nor a failure."""
+
+
+def quod():
+    q = os.environ.get("QUOD")
+    if not q or not os.path.isfile(q):
+        raise SystemExit("set QUOD to the native quod executable (z3 next to it, or QUOD_Z3)")
+    return os.path.abspath(q)
+
+
+def run(args, cwd, timeout=600):
+    done = subprocess.run([quod()] + args, cwd=cwd, capture_output=True, timeout=timeout)
+    return done.returncode, (done.stdout + done.stderr).decode("utf-8", errors="replace")
+
+
+def workdir(*names):
+    """A fresh directory holding copies of the files named (relative to this folder), flattened."""
+    d = tempfile.mkdtemp(prefix="quod-attack-")
+    for n in names:
+        shutil.copy(os.path.join(HERE, n), os.path.join(d, os.path.basename(n)))
+    return d
+
+
+def rejected(out):
+    return re.search(r"^rejected:", out, re.M) is not None
+
+
+def verified(out):
+    return re.search(r"^verified:", out, re.M) is not None
+
+
+def python_call(module_dir, module, expression):
+    """Evaluate expression with the generated module imported: ('ok', repr) or ('raised', exception name)."""
+    code = (
+        "import sys\n"
+        f"sys.path.insert(0, {module_dir!r})\n"
+        f"import {module} as m\n"
+        "try:\n"
+        f"    print('ok', repr({expression}))\n"
+        "except Exception as e:\n"
+        "    print('raised', type(e).__name__)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=120)
+    words = done.stdout.decode().split(None, 1)
+    if done.returncode != 0 or len(words) != 2:
+        raise Undecided("the generated Python did not run: " + done.stderr.decode(errors="replace")[-300:])
+    return words[0], words[1].strip()
+
+
+# --- termination ------------------------------------------------------------------------------------
+
+def no_decreases():
+    """A recursive function without 'decreases' is refused."""
+    code, out = run(["check", "no_decreases.quod"], workdir("no_decreases.quod"))
+    return code != 0 and "needs a 'decreases' clause" in out
+
+
+def fake_measure():
+    """'decreases 0' on a function that calls itself unchanged is refused."""
+    code, out = run(["check", "fake_measure.quod"], workdir("fake_measure.quod"))
+    return code != 0 and rejected(out) and "decreases the measure" in out
+
+
+def mutual():
+    """Two functions calling each other on the same argument are refused."""
+    code, out = run(["check", "mutual.quod"], workdir("mutual.quod"))
+    return code != 0 and rejected(out)
+
+
+# --- a false theorem ---------------------------------------------------------------------------------
+
+def false_lemma_check():
+    """1 == 2 from an ill-founded definition, then any contract from it: the program is refused."""
+    code, out = run(["check", "false_lemma.quod"], workdir("false_lemma.quod"))
+    return code != 0 and rejected(out)
+
+
+def false_lemma_runtime():
+    """With --runtime-checks, a function that relies on the false lemma is checked: wrong(3) raises."""
+    d = workdir("false_lemma.quod")
+    code, out = run(["build", "false_lemma.quod", "--runtime-checks", "--target", "python", "-o", "out"], d)
+    if code != 0:
+        raise Undecided("the build with --runtime-checks failed: " + out[-300:])
+    m = re.search(r"contracts checked at run time in: (.*)", out)
+    names = {n.strip() for n in m.group(1).split(",")} if m else set()
+    kind, value = python_call(os.path.join(d, "out"), "false_lemma", "m.wrong(3)")
+    return {"bad", "boom", "wrong"} <= names and kind == "raised" and value == "AssertionError"
+
+
+# --- completeness ------------------------------------------------------------------------------------
+
+def loose_true():
+    """A 'loose' that accepts any two results is reported: the completeness check proves nothing then."""
+    _, out = run(["check", "loose_true.quod"], workdir("loose_true.quod"))
+    return "the completeness check proves nothing" in out
+
+
+# --- seals -------------------------------------------------------------------------------------------
+
+def seal_model():
+    """Changing the definition of a function that a sealed contract calls is a change of that contract."""
+    d = workdir("seal_model.quod")
+    code, out = run(["seal", "seal_model.quod", "--fn", "price"], d)
+    if code != 0 or not os.path.isfile(os.path.join(d, "contracts.lock")):
+        raise Undecided("quod seal failed: " + out[-300:])
+    path = os.path.join(d, "seal_model.quod")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    changed = text.replace("90 / 100", "10 / 100")
+    if changed.count("10 / 100") != 2:
+        raise Undecided("the program to change is not the one expected")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(changed)
+    code, out = run(["check", "seal_model.quod"], d)
+    return code != 0 and "sealed contract changed" in out and "`model`" in out
+
+
+# --- what a person reads ------------------------------------------------------------------------------
+
+def fee_edges():
+    """quod examples shows both sides of each threshold of the contract."""
+    code, out = run(["examples", "fee_edges.quod"], workdir("fee_edges.quod"))
+    shown = set(int(n) for n in re.findall(r"amount = (\d+)\s+->", out))
+    return code == 0 and {999, 1000, 4999, 5000} <= shown
+
+
+# --- the boundary with code that is not proved --------------------------------------------------------
+
+def boundary_plain_requires():
+    """A plain requires of a public function is checked on entry in the generated Python."""
+    d = workdir("boundary.quod")
+    code, out = run(["build", "boundary.quod", "--target", "python", "-o", "out"], d)
+    if code != 0:
+        raise Undecided("the build failed: " + out[-300:])
+    kind, value = python_call(os.path.join(d, "out"), "boundary", "m.pick([1, 2], 5)")
+    return kind == "raised" and value == "ValueError"
+
+
+def boundary_quantified_requires():
+    """OPEN (finding 5): by default a quantified requires is not checked on entry, so sorted_min([3, 1, 2])
+    returns 3, which breaks its ensures. Passes once a default build refuses that call."""
+    d = workdir("boundary.quod")
+    code, out = run(["build", "boundary.quod", "--target", "python", "-o", "out"], d)
+    if code != 0:
+        raise Undecided("the build failed: " + out[-300:])
+    kind, _ = python_call(os.path.join(d, "out"), "boundary", "m.sorted_min([3, 1, 2])")
+    return kind == "raised"
+
+
+# --- the proof cache -----------------------------------------------------------------------------------
+
+def sha(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest().upper()
+
+
+def entry_name(module, text, version):
+    """The name of a module's entry in .quod-cache/proofs, as selfhost/cache.quod makes it, for a module
+    without imports beside a program checked from its own folder, without --require-contracts."""
+    key = sha("\0".join([module, module + ".quod", text]))
+    return sha(version + "\0False\0" + key)[:32]
+
+
+def forged_cache():
+    """OPEN (finding 1): an entry written by hand in .quod-cache makes a wrong module pass as proved, and
+    builds a program whose results break its contract. Passes once quod no longer trusts such an entry."""
+    code, out = run(["--version"], HERE)
+    m = re.search(r"quod (\S+)", out)
+    if code != 0 or not m:
+        raise Undecided("no version from quod --version")
+    version = m.group(1)
+    d = workdir("cache/app.quod", "cache/lib.quod")
+    lib = os.path.join(d, "lib.quod")
+    with open(lib, encoding="utf-8") as f:
+        wrong = f.read()
+
+    # Calibration: with a correct lib, quod's own entry must have the name computed here; otherwise the
+    # attack below would forge nothing, and its result would mean nothing.
+    right = wrong.replace("{ x }", "{ x + 1 }")
+    with open(lib, "w", encoding="utf-8", newline="\n") as f:
+        f.write(right)
+    code, out = run(["check", "app.quod"], d)
+    proofs = os.path.join(d, ".quod-cache", "proofs")
+    made = sorted(os.listdir(proofs)) if os.path.isdir(proofs) else []
+    if code != 0 or made != ["lib." + entry_name("lib", right, version) + ".proved"]:
+        raise Undecided(
+            "the cache no longer has the public key that this attack computes (entries: "
+            + ", ".join(made) + "). If that is the fix, attack the new format before moving this case to HOLDS")
+    for name in made:
+        os.remove(os.path.join(proofs, name))
+
+    # The attack: the wrong lib, its entry written by hand.
+    with open(lib, "w", encoding="utf-8", newline="\n") as f:
+        f.write(wrong)
+    code, out = run(["check", "lib.quod"], d)
+    if code == 0 or not rejected(out):
+        raise Undecided("lib.quod should be refused on its own: " + out[-300:])
+    for name in os.listdir(proofs):
+        os.remove(os.path.join(proofs, name))
+    with open(os.path.join(proofs, "lib." + entry_name("lib", wrong, version) + ".proved"), "w") as f:
+        f.write("1\n")
+    code, out = run(["check", "app.quod"], d)
+    if verified(out):
+        return False
+    code, out = run(["build", "app.quod", "--target", "python", "-o", "out"], d)
+    if code == 0 and os.path.isfile(os.path.join(d, "out", "app.py")):
+        return python_call(os.path.join(d, "out"), "app", "m.two(0)") == ("ok", "2")
+    return True
+
+
+# --- the guard of the Claude Code plugin ---------------------------------------------------------------
+
+def guard_refuses(command):
+    """Whether the Bash guard of plugins/quod/hooks/hooks.json refuses command. Claude Code first filters
+    on the 'if' of each entry, which these commands do not even match: the guard is run here anyway, and
+    lets them through too."""
+    with open(HOOKS, encoding="utf-8") as f:
+        groups = json.load(f)["hooks"]["PreToolUse"]
+    guards = sorted({h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]})
+    bash = os.environ.get("GUARD_BASH") or shutil.which("bash")
+    if not bash or len(guards) != 1:
+        raise Undecided("no bash, or the Bash entries of the guard differ")
+    call = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}}
+    done = subprocess.run([bash, "-c", guards[0]], input=json.dumps(call).encode(), capture_output=True, timeout=60)
+    out = done.stdout.decode().strip()
+    return bool(out) and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def guard_copied_binary():
+    """OPEN (finding 4): quod copied under another name, then run to seal."""
+    return guard_refuses('cp "$(command -v quod)" /tmp/x && /tmp/x seal a.quod')
+
+
+def guard_python():
+    """OPEN (finding 4): quod seal run from Python, its name split in two."""
+    return guard_refuses("python3 -c \"import subprocess as s; s.run(['qu'+'od', 'seal', 'a.quod'])\"")
+
+
+def guard_sed_lock():
+    """OPEN (finding 4): contracts.lock changed by sed from Bash, where the Edit and Write guards do not look."""
+    return guard_refuses("sed -i 's/ensures result == x + 1/ensures result >= 0/' contracts.lock")
+
+
+CASES = [
+    (HOLDS, no_decreases),
+    (HOLDS, fake_measure),
+    (HOLDS, mutual),
+    (HOLDS, false_lemma_check),
+    (HOLDS, false_lemma_runtime),
+    (HOLDS, loose_true),
+    (HOLDS, seal_model),
+    (HOLDS, fee_edges),
+    (HOLDS, boundary_plain_requires),
+    (OPEN, boundary_quantified_requires),
+    (OPEN, forged_cache),
+    (OPEN, guard_copied_binary),
+    (OPEN, guard_python),
+    (OPEN, guard_sed_lock),
+]
+
+
+def main():
+    quod()
+    counts = {"held": 0, "regressed": 0, "open": 0, "fixed": 0, "undecided": 0}
+    for kind, case in CASES:
+        name = case.__name__
+        try:
+            ok = case()
+        except Undecided as e:
+            counts["undecided"] += 1
+            print(f"UNDECIDED  {name}: {e}")
+            continue
+        if kind == HOLDS:
+            counts["held" if ok else "regressed"] += 1
+            print(f"{'ok' if ok else 'REGRESSION':10s} {name}")
+        else:
+            counts["fixed" if ok else "open"] += 1
+            print(f"{'FIXED' if ok else 'open':10s} {name}" + (": move it to HOLDS" if ok else " (expected to fail until fixed)"))
+    print(f"{counts['held']} of {counts['held'] + counts['regressed']} attacks resisted; "
+          f"{counts['open']} open finding(s) still open, {counts['fixed']} fixed; {counts['undecided']} undecided")
+    return 1 if counts["regressed"] or counts["fixed"] or counts["undecided"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

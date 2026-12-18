@@ -1,0 +1,10 @@
+// A sealed contract that calls an expression function: changing that function's definition
+// changes what the contract says, and must be refused as a change of the sealed contract.
+fn model(base: nat) -> nat { base * 90 / 100 }
+
+fn price(base: nat) -> nat
+  ensures result == model(base)
+{
+  let r = base * 90 / 100;
+  r
+}

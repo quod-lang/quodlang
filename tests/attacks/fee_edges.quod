@@ -1,0 +1,8 @@
+// quod examples must show both sides of each threshold, where the fee jumps.
+fn fee(amount: nat) -> nat
+  ensures amount < 1000 ==> result == 50
+  ensures 1000 <= amount < 5000 ==> result == amount / 50
+  ensures amount >= 5000 ==> result == 0
+{
+  if amount < 1000 { 50 } else if amount < 5000 { amount / 50 } else { 0 }
+}

@@ -1,0 +1,3 @@
+// A recursive function without a measure: refused.
+fn bad(x: int) -> int
+{ bad(x) + 1 }
