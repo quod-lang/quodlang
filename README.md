@@ -12,7 +12,7 @@ Quodlang is its full name, **Quod** for short; the command is `quod`. Site: [quo
 *A real session, 2 min 18: the agent writes the code and its proof, a person seals the contract, and a later request that
 contradicts it stops there.*
 
-> **Status: Quod 1.4.1, a young language that is moving.**
+> **Status: Quod 1.5.0, a young language that is moving.**
 > [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS; z3 is included), or
 > [try it in the browser](https://quod-lang.github.io/quodlang/playground/).
 > **Feedback and bug reports are what helps it most.**
@@ -65,9 +65,9 @@ and the contract**, and a person must be able to trust the result without readin
   that had never seen Quod wrote verified programs of up to 300 lines from it alone.
 - **One source, three targets.** The same proved functions compile to Python, C# (with an
   MSBuild package for .NET projects) and Rust.
-- **The compiler is written in Quod, and verified by Quod.** About 37,200 lines in 37 modules,
-  from the command line to the verifier and the three generators. In release 1.4.1, all of its
-  3,546 functions are proved like any Quod program: every index is in bounds, no division is by zero,
+- **The compiler is written in Quod, and verified by Quod.** About 37,400 lines in 37 modules,
+  from the command line to the verifier and the three generators. In release 1.5.0, all of its
+  3,564 functions are proved like any Quod program: every index is in bounds, no division is by zero,
   every call meets the preconditions of what it calls, and every loop and recursion ends. About 270 of them,
   most in the lexer and the parser, also state their result with `ensures`, proved too. The `quod` you download is that compiler, compiled to native code,
   and the playground runs it in the browser. It rebuilds itself to the same code; the translation to Python, C# and Rust is validated

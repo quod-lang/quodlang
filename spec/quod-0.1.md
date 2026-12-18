@@ -2,7 +2,7 @@
 
 *English · [Français](quod-0.1.fr.md)*
 
-> This is the reference of Quod as it is today (1.4.1, and what has been added since and is marked
+> This is the reference of Quod as it is today (1.5.0, and what has been added since and is marked
 > as such). `quod reference` prints its language part, from [The language](#the-language) to the
 > backends, and `quod mcp` serves the same text to agents. The file keeps the name it had at 0.1 so
 > that links to it keep working. The principles are in the [kernel draft](kernel.md).
@@ -239,7 +239,7 @@ fn saved(rate: Rate, base: nat) -> nat
 - **In C#,** a C# interface, `IRate`, that the classes implement: `IRate r = new Reduced(10); r.Price(100)`. A method whose name is already that of a field or of another interface is reached through the interface. A class written in C# is refused when Quod code calls it (`ArgumentException`).
 - **In Rust,** an enum with a case per implementation, its functions as methods, and a `From` for each type: `Rate::from(reduced).price(100)`.
 
-**Laws** (added after 1.4.1, not yet in a release). A `property` speaks of one call; a law speaks of several: a discount keeps the order of prices, a comparison is transitive. It is written in the interface as a lemma without a body:
+**Laws** (since 1.5). A `property` speaks of one call; a law speaks of several: a discount keeps the order of prices, a comparison is transitive. It is written in the interface as a lemma without a body:
 
 ```rust
 interface Rate {

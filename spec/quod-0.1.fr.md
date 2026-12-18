@@ -2,7 +2,7 @@
 
 *[English](quod-0.1.md) · Français*
 
-> Ceci est la référence de Quod tel qu'il est aujourd'hui (1.4.1, et ce qui a été ajouté depuis,
+> Ceci est la référence de Quod tel qu'il est aujourd'hui (1.5.0, et ce qui a été ajouté depuis,
 > signalé comme tel). `quod reference` affiche sa partie « langage » (en anglais), du
 > [Langage](#le-langage) aux backends, et `quod mcp` sert ce même texte aux agents. Le fichier garde
 > le nom qu'il avait à la 0.1 pour que les liens vers lui restent valides. Les principes sont dans le
@@ -232,7 +232,7 @@ fn saved(rate: Rate, base: nat) -> nat
 - **En C#,** une interface C#, `IRate`, que les classes implémentent : `IRate r = new Reduced(10); r.Price(100)`. Une méthode dont le nom est déjà celui d'un champ ou d'une autre interface s'atteint par l'interface. Une classe écrite en C# est refusée quand le code de Quod l'appelle (`ArgumentException`).
 - **En Rust,** une énumération avec un cas par implémentation, ses fonctions comme méthodes, et un `From` par type : `Rate::from(reduced).price(100)`.
 
-**Lois** (ajoutées après la 1.4.1, pas encore dans une version publiée). Une `property` parle d'un appel ; une loi en relie plusieurs : une remise garde l'ordre des prix, une comparaison est transitive. Elle s'écrit dans l'interface comme un lemme sans corps :
+**Lois** (depuis la 1.5). Une `property` parle d'un appel ; une loi en relie plusieurs : une remise garde l'ordre des prix, une comparaison est transitive. Elle s'écrit dans l'interface comme un lemme sans corps :
 
 ```rust
 interface Rate {
