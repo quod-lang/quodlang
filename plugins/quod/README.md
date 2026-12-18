@@ -35,7 +35,10 @@ or Rust beside your code.
 - **`/quod:prove`**, above.
 - **Claude writes, you seal.** `quod seal FILE` records the contracts you approve in `contracts.lock`. The compiler then
   refuses a program that weakens one of them, and the plugin stops Claude from editing that file or running `quod seal`
-  itself. A text that shows the command at the start of a line can be stopped too. To protect the file in the repository too, give it an owner in `CODEOWNERS`.
+  itself. A text that shows the command at the start of a line can be stopped too. The hooks read the text of an edit or
+  a command: they keep Claude from sealing by habit or by mistake, not a program written to get around them (a copy of
+  `quod` under another name, a script). What holds is a person's review: give `contracts.lock` an owner in `CODEOWNERS`,
+  and require that owner's approval on the branch that matters.
 
 ## What it runs, and your data
 

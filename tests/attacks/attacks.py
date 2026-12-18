@@ -8,6 +8,9 @@ only: no F# compiler, no dotnet. Each case is either
 - HOLDS: Quod resists the attack today. A failure is a regression.
 - OPEN:  a finding of the review of 2026-12-17, expected to fail until it is fixed. When one starts to
          pass, it is reported as fixed: move it to HOLDS, so that it stays fixed.
+- BEYOND: what the guard of the plugin does not stop, by design. It reads the text of a command to keep an
+         agent from sealing by habit or by mistake; a program written to get around it can. What holds is a
+         person's review of contracts.lock (a CODEOWNERS rule). Reported, never a failure.
 
 The exit code is 1 on a regression, on an open finding that now passes (to be moved), or on a case that
 could not be decided; 0 otherwise.
@@ -25,7 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 HOOKS = os.path.join(ROOT, "plugins", "quod", "hooks", "hooks.json")
 
-HOLDS, OPEN = "holds", "open"
+HOLDS, OPEN, BEYOND = "holds", "open", "beyond"
 
 
 class Undecided(Exception):
@@ -266,17 +269,17 @@ def guard_refuses(command):
 
 
 def guard_copied_binary():
-    """OPEN (finding 4): quod copied under another name, then run to seal."""
+    """BEYOND (finding 4): quod copied under another name, then run to seal."""
     return guard_refuses('cp "$(command -v quod)" /tmp/x && /tmp/x seal a.quod')
 
 
 def guard_python():
-    """OPEN (finding 4): quod seal run from Python, its name split in two."""
+    """BEYOND (finding 4): quod seal run from Python, its name split in two."""
     return guard_refuses("python3 -c \"import subprocess as s; s.run(['qu'+'od', 'seal', 'a.quod'])\"")
 
 
 def guard_sed_lock():
-    """OPEN (finding 4): contracts.lock changed by sed from Bash, where the Edit and Write guards do not look."""
+    """BEYOND (finding 4): contracts.lock changed by sed from Bash, where the Edit and Write guards do not look."""
     return guard_refuses("sed -i 's/ensures result == x + 1/ensures result >= 0/' contracts.lock")
 
 
@@ -292,15 +295,15 @@ CASES = [
     (HOLDS, boundary_plain_requires),
     (HOLDS, forged_cache),
     (HOLDS, boundary_quantified_requires),
-    (OPEN, guard_copied_binary),
-    (OPEN, guard_python),
-    (OPEN, guard_sed_lock),
+    (BEYOND, guard_copied_binary),
+    (BEYOND, guard_python),
+    (BEYOND, guard_sed_lock),
 ]
 
 
 def main():
     quod()
-    counts = {"held": 0, "regressed": 0, "open": 0, "fixed": 0, "undecided": 0}
+    counts = {"held": 0, "regressed": 0, "open": 0, "fixed": 0, "undecided": 0, "beyond": 0}
     for kind, case in CASES:
         name = case.__name__
         try:
@@ -312,11 +315,15 @@ def main():
         if kind == HOLDS:
             counts["held" if ok else "regressed"] += 1
             print(f"{'ok' if ok else 'REGRESSION':10s} {name}")
+        elif kind == BEYOND:
+            counts["beyond"] += 1
+            print(f"{'beyond':10s} {name}: " + ("stopped by the guard too" if ok else "not stopped by the guard, as documented"))
         else:
             counts["fixed" if ok else "open"] += 1
             print(f"{'FIXED' if ok else 'open':10s} {name}" + (": move it to HOLDS" if ok else " (expected to fail until fixed)"))
     print(f"{counts['held']} of {counts['held'] + counts['regressed']} attacks resisted; "
-          f"{counts['open']} open finding(s) still open, {counts['fixed']} fixed; {counts['undecided']} undecided")
+          f"{counts['open']} open finding(s) still open, {counts['fixed']} fixed; {counts['undecided']} undecided; "
+          f"{counts['beyond']} beyond the guard")
     return 1 if counts["regressed"] or counts["fixed"] or counts["undecided"] else 0
 
 
