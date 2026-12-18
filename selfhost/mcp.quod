@@ -340,10 +340,11 @@ fn not_loaded(s: Server, ds: seq<report.Diagnostic>) -> Outcome {
 }
 
 // The answer of quod_build: its code, then that of the modules, as (name, text).
-fn built(s: Server, r: report.Report, seal: option.Option<string>, target: string, unproved: seq<string>, code: string,
-         imported: seq<(string, string)>, modules: seq<(string, string)>) -> Outcome {
+fn built(s: Server, r: report.Report, seal: option.Option<string>, target: string, unproved: seq<string>, duties: seq<string>,
+         code: string, imported: seq<(string, string)>, modules: seq<(string, string)>) -> Outcome {
   built_line(r, stamped(s, report.noted("built (" + report.summary(r) + ")"
-                 + (if len(unproved) == 0 { "" } else { "; not fully proved, contracts checked at run time in: " + strings.join(unproved, ", ") }), seal)),
+                 + (if len(unproved) == 0 { "" } else { "; not fully proved, contracts checked at run time in: " + strings.join(unproved, ", ") })
+                 + (if len(duties) == 0 { "" } else { "; " + codegen.duty_warning(duties, target, "check_requires: \"all\"") }), seal)),
              target, unproved, code, imported, modules)
 }
 
@@ -356,10 +357,11 @@ fn built_line(r: report.Report, line: string, target: string, unproved: seq<stri
 }
 
 // The answer of quod_build when it wrote the code: the files, and not their text, which nobody has to copy.
-fn written(s: Server, r: report.Report, seal: option.Option<string>, target: string, unproved: seq<string>, paths: seq<string>,
-           modules: seq<(string, string)>) -> Outcome {
+fn written(s: Server, r: report.Report, seal: option.Option<string>, target: string, unproved: seq<string>, duties: seq<string>,
+           paths: seq<string>, modules: seq<(string, string)>) -> Outcome {
   written_line(r, stamped(s, report.noted("built (" + report.summary(r) + ")"
-                   + (if len(unproved) == 0 { "" } else { "; not fully proved, contracts checked at run time in: " + strings.join(unproved, ", ") }), seal)),
+                   + (if len(unproved) == 0 { "" } else { "; not fully proved, contracts checked at run time in: " + strings.join(unproved, ", ") })
+                   + (if len(duties) == 0 { "" } else { "; " + codegen.duty_warning(duties, target, "check_requires: \"all\"") }), seal)),
                target, unproved, paths, modules)
 }
 

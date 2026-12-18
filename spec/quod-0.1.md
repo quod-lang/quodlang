@@ -734,7 +734,7 @@ of time is not proved: the function's definition stays unknown to the solver.
   run-time check can tell that a result is the intended one. When the solver cannot decide, it is a
   warning.
 - **A Python caller proves nothing.** A public function checks its `requires` without quantifier or call, and
-  that a `nat` parameter is `>= 0` (`ValueError`). A list of `nat` counts as quantified. The others stay the caller's duty, and its docstring says so; `--check-requires all` checks them
+  that a `nat` parameter is `>= 0` (`ValueError`). A list of `nat` counts as quantified. The others stay the caller's duty, and its docstring says so, and `quod build` names these functions in a warning; `--check-requires all` checks them
   too, at their cost. Calls between Quod functions check nothing.
 - In such a function, indexing and slicing check their bounds (Python would wrap a negative index
   and clamp a slice), and a division by zero raises `ZeroDivisionError`. A `nat` that would be
@@ -771,7 +771,7 @@ of time is not proved: the function's definition stays unknown to the solver.
 - `int` and `nat` are `long`, computed in `checked` (an overflow raises `OverflowException`; use `i64` to have it proved impossible), `bool` is `bool`, `seq<T>` is `IReadOnlyList<T>` (not copied on entry),
   tuples are `ValueTuple`. Equality is structural; `/` and `%` are Euclidean.
 - **A C# caller proves nothing.** A public method checks `null` for its sequences, its `requires` without
-  quantifier or call, and that a `nat` parameter is `>= 0` (`ArgumentException`). A list of `nat` counts as quantified. The others stay the caller's duty, and its comment says so;
+  quantifier or call, and that a `nat` parameter is `>= 0` (`ArgumentException`). A list of `nat` counts as quantified. The others stay the caller's duty, and its comment says so, and `quod build` names these functions in a warning;
   `--check-requires all` checks them too, at their cost, and so does defining `QUOD_CHECK_REQUIRES` in the calling
   project. Calls between Quod functions check nothing.
 - A method with a list of integers has two more forms, for `int` and `long`: the list is seen as Quod's, not copied.

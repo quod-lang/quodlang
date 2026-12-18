@@ -327,13 +327,18 @@ fn codes_of(me: mcp.Server, path: string, b: mcp.Build, r: check.Checked, p: typ
   }
 }
 
+// The public functions that leave a quantified requires to their callers, for the target and the options asked
+fn duties(b: mcp.Build, p: typed.TProgram) -> seq<string> {
+  codegen.left_to_callers(p.fns, b.options.all_requires && b.target != "rust", 0)
+}
+
 // What quod_build answers of a program that loads
 fn built(me: mcp.Server, path: string, b: mcp.Build, r: check.Checked, p: typed.TProgram, ms: seq<(string, string)>) -> mcp.Outcome {
   match codes_of(me, path, b, r, p) {
     Err(why) => mcp.not_built(me, why, r.report.diags),
     Ok(x) =>
       if len(x.0) == 0 { mcp.not_built(me, "not built", r.report.diags) }
-      else { mcp.built(me, r.report, r.seal_note, b.target, x.1, x.0[0].text, others(x.0, 1), ms) },
+      else { mcp.built(me, r.report, r.seal_note, b.target, x.1, duties(b, p), x.0[0].text, others(x.0, 1), ms) },
   }
 }
 
@@ -379,7 +384,7 @@ fn delivered(f: files.Files, w: command.World, o: cli.Opts, me: mcp.Server, call
           let h = command.write_code(g.0, w, o with { output_file: option.None }, ps[0], x.0, 0);
           match h.1 {
             Some(bad) => { return (h.0, mcp.failed(bad + " cannot be written")); }
-            None => { return (h.0, mcp.written(me, r.report, r.seal_note, b.target, x.1, ps, ms)); }
+            None => { return (h.0, mcp.written(me, r.report, r.seal_note, b.target, x.1, duties(b, p), ps, ms)); }
           }
         }
       }

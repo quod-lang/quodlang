@@ -487,7 +487,10 @@ fn built(o: cli.Opts, out: Out, first: string, r: check.Checked, cs: seq<generat
   let net = option.value_or(o.target, "python") == "rust" && has_module(cs, "net", 0);
   let said = if net { [line, "note: net.rs needs, in the Cargo.toml of the crate: ureq = \"2\" (https through rustls)"] } else { [line] };
   let warned: seq<string> = if len(checks) == 0 { [] } else { ["warning: not fully proved, contracts checked at run time in: " + strings.join(checks, ", ")] };
-  if o.json { out } else { Out(out.lines + said, out.errors + warned, 0) }
+  let target = option.value_or(o.target, "python");
+  let duties: seq<string> = match r.program { Some(p) => codegen.left_to_callers(p.fns, o.all_requires && target != "rust", 0), None => [] };
+  let told: seq<string> = if len(duties) == 0 { [] } else { ["warning: " + codegen.duty_warning(duties, target, "--check-requires all")] };
+  if o.json { out } else { Out(out.lines + said, out.errors + warned + told, 0) }
 }
 
 // --- seal --------------------------------------------------------------------------------------

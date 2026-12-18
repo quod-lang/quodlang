@@ -168,14 +168,21 @@ def boundary_plain_requires():
 
 
 def boundary_quantified_requires():
-    """OPEN (finding 5): by default a quantified requires is not checked on entry, so sorted_min([3, 1, 2])
-    returns 3, which breaks its ensures. Passes once a default build refuses that call."""
+    """Finding 5: by default a quantified requires is not checked on entry, so sorted_min([3, 1, 2]) returns 3,
+    which breaks its ensures. Decided on 18 December: checking it by default could cost far more than the function
+    (a sorted list checked at every call of a binary search), so the default stays, and the build names the
+    functions concerned. --check-requires all checks it."""
     d = workdir("boundary.quod")
     code, out = run(["build", "boundary.quod", "--target", "python", "-o", "out"], d)
     if code != 0:
         raise Undecided("the build failed: " + out[-300:])
-    kind, _ = python_call(os.path.join(d, "out"), "boundary", "m.sorted_min([3, 1, 2])")
-    return kind == "raised"
+    warned = re.search(r"^warning: not checked at run time, the caller's duty.*: (.*?)\. ", out, re.M)
+    named = {n.strip() for n in warned.group(1).split(",")} if warned else set()
+    code, out = run(["build", "boundary.quod", "--target", "python", "--check-requires", "all", "-o", "checked"], d)
+    if code != 0:
+        raise Undecided("the build with --check-requires all failed: " + out[-300:])
+    kind, _ = python_call(os.path.join(d, "checked"), "boundary", "m.sorted_min([3, 1, 2])")
+    return named == {"sorted_min"} and kind == "raised" and "caller's duty" not in out
 
 
 # --- the proof cache -----------------------------------------------------------------------------------
@@ -284,7 +291,7 @@ CASES = [
     (HOLDS, fee_edges),
     (HOLDS, boundary_plain_requires),
     (HOLDS, forged_cache),
-    (OPEN, boundary_quantified_requires),
+    (HOLDS, boundary_quantified_requires),
     (OPEN, guard_copied_binary),
     (OPEN, guard_python),
     (OPEN, guard_sed_lock),

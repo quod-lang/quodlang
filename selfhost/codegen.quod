@@ -1636,6 +1636,35 @@ fn not_true(es: seq<typed.TExpr>, k: nat) -> seq<typed.TExpr>
   else { match es[k].kind { KBool(b) => if b { not_true(es, k + 1) } else { [es[k]] + not_true(es, k + 1) }, _ => [es[k]] + not_true(es, k + 1) } }
 }
 
+// The public functions of the program, outside the standard library, that leave a requires to their callers: one
+// with a quantifier or a call, which the generated code does not check unless every requires is checked (`all`).
+fn left_to_callers(fs: seq<typed.TFn>, all: bool, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else if leaves_requires(fs[k], all) { [fs[k].name] + left_to_callers(fs, all, k + 1) }
+  else { left_to_callers(fs, all, k + 1) }
+}
+
+fn leaves_requires(f: typed.TFn, all: bool) -> bool {
+  !f.is_private && !f.is_lemma && !in_library(f.name) && strings.find(f.name, "$") < 0
+    && len(requires_kept(not_true(f.pre, 0), all, false, 0)) > 0
+}
+
+fn in_library(name: string) -> bool {
+  strings.starts_with(name, "console.") || strings.starts_with(name, "files.") || strings.starts_with(name, "clock.")
+    || strings.starts_with(name, "rand.") || strings.starts_with(name, "net.") || strings.starts_with(name, "process.")
+    || strings.starts_with(name, "strings.") || strings.starts_with(name, "option.") || strings.starts_with(name, "maps.")
+    || strings.starts_with(name, "hash.")
+}
+
+// What a build says of them, for its target: only Python and C# can check them all, with `how`.
+fn duty_warning(names: seq<string>, target: string, how: string) -> string {
+  "not checked at run time, the caller's duty (a requires with a quantifier or a call): " + strings.join(names, ", ")
+    + (if target == "rust" { ". Code that Quod did not prove must meet it: the Rust generator does not check it" }
+       else { ". Code that Quod did not prove must meet it, or build with " + how + ", which checks it at every call and can cost far more than the function" })
+}
+
 // The requires checked at the boundary (`kept`), or the others.
 fn requires_kept(es: seq<typed.TExpr>, all: bool, kept: bool, k: nat) -> seq<typed.TExpr>
   decreases len(es) - k
