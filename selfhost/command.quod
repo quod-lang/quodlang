@@ -792,7 +792,7 @@ fn examples_command(p: process.Process, c: clock.Clock, f: files.Files, w: World
     Err(why) => { return (t.0, failed(why, 2)); }
     Ok(text) => {
       let x = proved_program(p, c, t.0, w, o, path, text);
-      return (x.2, examples_said(w, o, x.3));
+      return (x.2, examples_said(w, o, text, x.3));
     }
   }
 }
@@ -802,11 +802,11 @@ fn no_examples(r: check.Checked) -> string {
     + ", and an example is sure only when the code keeps its contract"
 }
 
-fn examples_said(w: World, o: cli.Opts, r: check.Checked) -> Out {
+fn examples_said(w: World, o: cli.Opts, text: string, r: check.Checked) -> Out {
   let out = shown(w, o, r.report.diags, 1);
   if option.is_some(r.failure) { failed("error: " + option.value_or(r.failure, ""), 2) }
   else if !is_verified(r) { if o.json { out } else { with_error(out, no_examples(r), 1) } }
-  else { match r.program { None => with_error(out, no_examples(r), 1), Some(x) => examples_out(w, o, examples.pages(x, o.function)) } }
+  else { match r.program { None => with_error(out, no_examples(r), 1), Some(x) => examples_out(w, o, examples.pages(x, text, o.function)) } }
 }
 
 fn examples_out(w: World, o: cli.Opts, ps: option.Result<seq<examples.Page>, string>) -> Out {

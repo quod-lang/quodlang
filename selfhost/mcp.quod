@@ -578,10 +578,10 @@ fn returned_json(v: option.Option<eval.Value>) -> seq<(string, json.Json)> {
 // --- examples ----------------------------------------------------------------------------------
 
 // The answer of quod_examples, once the program is checked
-fn examples_answer(s: Server, r: report.Report, p: typed.TProgram, args: json.Json) -> Outcome {
+fn examples_answer(s: Server, r: report.Report, p: typed.TProgram, text: string, args: json.Json) -> Outcome {
   if !report.verified(r.diags) { no_examples(s, r.diags, " (" + report.summary(r) + ")") }
   else {
-    match examples.pages(p, str_arg(args, "function")) {
+    match examples.pages(p, text, str_arg(args, "function")) {
       Err(why) => failed(why),
       Ok(xs) => Outcome(strings.join(examples.lines(xs, 0), "\n"), json.JObj([("verified", json.JBool(true)), ("functions", json.JArr(examples.pages_json(xs, 0)))]), false),
     }

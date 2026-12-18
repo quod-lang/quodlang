@@ -603,18 +603,19 @@ Un contrat peut être complet, prouvé, et dire quand même la mauvaise règle. 
 ```
 fn refund(paid: nat, hours: nat) -> nat
   ensures hours > 48 ==> result == paid
-  ensures 24 <= hours && hours <= 48 ==> result == paid / 2
+  ensures 24 <= hours <= 48 ==> result == paid / 2
   ensures hours < 24 ==> result == 0
     paid = 100, hours = 24  ->  50     at the edge of 24 <= hours
     paid = 100, hours = 48  ->  50     at the edge of hours > 48
     paid = 100, hours = 49  ->  100
     paid = 100, hours = 23  ->  0
-    paid = 100, hours = 27  ->  50
+    paid = 100, hours = 0   ->  0      at the lower bound of hours
+    (other cases are not shown: --function refund shows up to 20 examples)
 ```
 
 Un remboursement demandé 48 heures avant devait-il être total ? La deuxième ligne répond.
 
-- **Les entrées sont aux bords** des comparaisons du contrat, là où les deux côtés sont égaux (`hours == 48`, ou le dernier jour d'un séjour égal au premier d'un autre), puis de chaque côté, puis d'autres combinaisons de ce que le contrat teste. Les définitions des fonctions du programme que le contrat appelle sont regardées aussi.
+- **Les entrées sont aux bords** des comparaisons du contrat, là où les deux côtés sont égaux (`hours == 48`, ou le dernier jour d'un séjour égal au premier d'un autre), puis de chaque côté, puis à 0 pour un paramètre `nat` (le premier indice, un prix nul), puis d'autres combinaisons de ce que le contrat teste. Les définitions des fonctions du programme que le contrat appelle sont regardées aussi.
 - **Le programme est d'abord vérifié**, et un programme qui ne l'est pas n'a pas d'exemples : ce seraient les résultats du code, pas ceux du contrat. Un contrat complet n'accepte aucun autre résultat ; sous un `loose`, la page dit qu'il en accepte d'autres.
 - **Cinq exemples au plus par fonction**, pour celles du fichier qui ont un `ensures` et ne sont pas privées ; `--function NOM` en montre jusqu'à 20 pour l'une d'elles. Ce qui manque est dit : des bords ou des cas non montrés, un `ensures` dont aucun exemple ne remplit la condition (`no example for ensures #1`), une fonction qui utilise une capacité.
 - **Le choix est une recherche, pas une preuve :** les exemples montrent ce que dit le contrat sur ces entrées, et une règle que personne n'a écrite n'y apparaît pas.

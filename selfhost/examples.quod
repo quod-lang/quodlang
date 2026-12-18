@@ -377,10 +377,24 @@ fn ordinary(xs: seq<Example>, x: Example) -> seq<Example> {
   else { xs }
 }
 
+// A nat parameter at 0 is at the edge of what its type allows: the first index, a price of nothing. It is shown after
+// the edges of the contract, when there is room: those are where a rule is read.
+fn floors(ps: seq<typed.TParam>, vs: seq<eval.Value>, k: nat) -> seq<Seen>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(vs) { [] }
+  else {
+    (match ps[k].ty {
+      TNat => if vs[k] == eval.VInt(0) { [Seen(ps[k].name + " >= 0|=", "at the lower bound of " + ps[k].name, false, 0)] } else { [] },
+      _ => [],
+    }) + floors(ps, vs, k + 1)
+  }
+}
+
 // The function run on an input that its requires accept; None when it does not finish in the steps of one run
 fn example(cx: eval.Cx, f: typed.TFn, env: map<string, eval.Value>, vs: seq<eval.Value>, r: eval.R) -> option.Option<Example> {
   match r {
-    Ok(v, _) => option.Some(weighed(vs, v, seen_all(cx, f.post, 0, env) + seen_all(cx, f.pre, 0, env),
+    Ok(v, _) => option.Some(weighed(vs, v, seen_all(cx, f.post, 0, env) + seen_all(cx, f.pre, 0, env) + floors(f.params, vs, 0),
                                     clauses(cx, f.post, 0, put(env, "result", v)) + told_by_result(seen_all(cx, f.post, 0, put(env, "result", v)), 0))),
     _ => option.None,
   }
@@ -519,15 +533,23 @@ fn param_texts(ps: seq<typed.TParam>, k: nat) -> seq<string>
   if k >= len(ps) { [] } else { [ps[k].name + ": " + typed.shown(codegen.ty_text(ps[k].ty))] + param_texts(ps, k + 1) }
 }
 
-fn clause_lines(data: map<string, typed.Data>, word: string, es: seq<typed.TExpr>, k: nat) -> seq<string>
-  decreases len(es) - k
-{
-  if k >= len(es) { [] } else { ["  " + word + " " + typed.shown(typecheck.etext(data, es[k]))] + clause_lines(data, word, es, k + 1) }
+// A clause as the person wrote it (`1000 <= amount < 5000`, not the `&&` that it means), when the function is of the file
+// and the clause holds on one line; else as the compiler reads it.
+fn clause_text(data: map<string, typed.Data>, text: string, own: bool, e: typed.TExpr) -> string {
+  if own && e.start < e.stop && e.stop <= len(text) && strings.find(text[e.start..e.stop], "\n") < 0 { text[e.start..e.stop] }
+  else { typed.shown(typecheck.etext(data, e)) }
 }
 
-fn contract_of(data: map<string, typed.Data>, f: typed.TFn) -> seq<string> {
+fn clause_lines(data: map<string, typed.Data>, text: string, own: bool, word: string, es: seq<typed.TExpr>, k: nat) -> seq<string>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] } else { ["  " + word + " " + clause_text(data, text, own, es[k])] + clause_lines(data, text, own, word, es, k + 1) }
+}
+
+fn contract_of(data: map<string, typed.Data>, text: string, f: typed.TFn) -> seq<string> {
+  let own = is_shown(f);
   ["fn " + typed.shown(f.name) + "(" + strings.join(param_texts(f.params, 0), ", ") + ") -> " + typed.shown(codegen.ty_text(f.ret))]
-    + clause_lines(data, "requires", f.pre, 0) + clause_lines(data, "ensures", f.post, 0) + clause_lines(data, "property", f.props, 0)
+    + clause_lines(data, text, own, "requires", f.pre, 0) + clause_lines(data, text, own, "ensures", f.post, 0) + clause_lines(data, text, own, "property", f.props, 0)
     + (match f.relax { None => [], Some(l) => ["  loose (" + l.left + ", " + l.right + ") => " + typed.shown(typecheck.etext(data, l.relation))] })
 }
 
@@ -547,12 +569,12 @@ fn notes_of(f: typed.TFn, st: Found, xs: seq<Example>, most: nat) -> seq<string>
     + (if len(silent) > 0 && len(xs) > 0 { ["no example for " + strings.join(silent, ", ")] } else { [] })
 }
 
-fn page_of(cx: eval.Cx, f: typed.TFn, most: nat) -> Page {
-  if uses_capability(f.params, 0) { Page(f, contract_of(cx.data, f), [], ["no example: it uses a capability"]) }
+fn page_of(cx: eval.Cx, text: string, f: typed.TFn, most: nat) -> Page {
+  if uses_capability(f.params, 0) { Page(f, contract_of(cx.data, text, f), [], ["no example: it uses a capability"]) }
   else {
     let st = search(cx, f);
     let xs = chosen(st, most);
-    Page(f, contract_of(cx.data, f), xs, notes_of(f, st, xs, most))
+    Page(f, contract_of(cx.data, text, f), xs, notes_of(f, st, xs, most))
   }
 }
 
@@ -561,21 +583,21 @@ fn is_shown(f: typed.TFn) -> bool {
   len(f.post) > 0 && !f.is_lemma && !f.is_private && typed.dollars(f.name, 0) == 0 && strings.find(f.name, ".") < 0 && strings.find(f.name, "__") < 0
 }
 
-fn pages_from(cx: eval.Cx, fs: seq<typed.TFn>, k: nat) -> seq<Page>
+fn pages_from(cx: eval.Cx, text: string, fs: seq<typed.TFn>, k: nat) -> seq<Page>
   decreases len(fs) - k
 {
-  if k >= len(fs) { [] } else { (if is_shown(fs[k]) { [page_of(cx, fs[k], 5)] } else { [] }) + pages_from(cx, fs, k + 1) }
+  if k >= len(fs) { [] } else { (if is_shown(fs[k]) { [page_of(cx, text, fs[k], 5)] } else { [] }) + pages_from(cx, text, fs, k + 1) }
 }
 
-// The pages of a verified program: of the function named, or of those of the file
-fn pages(p: typed.TProgram, name: option.Option<string>) -> option.Result<seq<Page>, string> {
+// The pages of a verified program: of the function named, or of those of the file, whose text is `text`
+fn pages(p: typed.TProgram, text: string, name: option.Option<string>) -> option.Result<seq<Page>, string> {
   let cx = values.context(p, false);
   match name {
-    None => option.Ok(pages_from(cx, p.fns, 0)),
+    None => option.Ok(pages_from(cx, text, p.fns, 0)),
     Some(n) =>
       match values.find_fn(p.fns, n, 0) {
         None => option.Err("the program has no function '" + n + "'"),
-        Some(f) => if f.is_lemma { option.Err("'" + n + "' is a lemma: it has no result") } else { option.Ok([page_of(cx, f, 20)]) },
+        Some(f) => if f.is_lemma { option.Err("'" + n + "' is a lemma: it has no result") } else { option.Ok([page_of(cx, text, f, 20)]) },
       },
   }
 }

@@ -629,18 +629,19 @@ A contract can be complete, proved, and still say the wrong rule. `quod examples
 ```
 fn refund(paid: nat, hours: nat) -> nat
   ensures hours > 48 ==> result == paid
-  ensures 24 <= hours && hours <= 48 ==> result == paid / 2
+  ensures 24 <= hours <= 48 ==> result == paid / 2
   ensures hours < 24 ==> result == 0
     paid = 100, hours = 24  ->  50     at the edge of 24 <= hours
     paid = 100, hours = 48  ->  50     at the edge of hours > 48
     paid = 100, hours = 49  ->  100
     paid = 100, hours = 23  ->  0
-    paid = 100, hours = 27  ->  50
+    paid = 100, hours = 0   ->  0      at the lower bound of hours
+    (other cases are not shown: --function refund shows up to 20 examples)
 ```
 
 Was a refund asked 48 hours before meant to be a full one? The second line answers.
 
-- **The inputs are at the edges** of the comparisons of the contract, where the two sides are equal (`hours == 48`, or the last day of a stay equal to the first of another), then on each side of them, then other combinations of what the contract tests. The definitions of the functions of the program that the contract calls are looked at too.
+- **The inputs are at the edges** of the comparisons of the contract, where the two sides are equal (`hours == 48`, or the last day of a stay equal to the first of another), then on each side of them, then at 0 for a `nat` parameter (the first index, a price of nothing), then other combinations of what the contract tests. The definitions of the functions of the program that the contract calls are looked at too.
 - **The program is verified first**, and one that is not has no examples: they would be the results of the code, not those of the contract. A complete contract accepts no other result; under a `loose`, the page says that it accepts others.
 - **At most five examples a function**, for those of the file that have an `ensures` and are not private; `--function NAME` shows up to 20 for one of them. What is left out is said: edges or cases not shown, an `ensures` whose condition no example meets (`no example for ensures #1`), a function that uses a capability.
 - **The choice is a search, not a proof:** examples show what a contract says on these inputs, and a rule that nobody wrote does not appear in them.
