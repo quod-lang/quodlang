@@ -232,6 +232,30 @@ fn saved(rate: Rate, base: nat) -> nat
 - **En C#,** une interface C#, `IRate`, que les classes implémentent : `IRate r = new Reduced(10); r.Price(100)`. Une méthode dont le nom est déjà celui d'un champ ou d'une autre interface s'atteint par l'interface. Une classe écrite en C# est refusée quand le code de Quod l'appelle (`ArgumentException`).
 - **En Rust,** une énumération avec un cas par implémentation, ses fonctions comme méthodes, et un `From` par type : `Rate::from(reduced).price(100)`.
 
+**Lois** (ajoutées après la 1.4.1, pas encore dans une version publiée). Une `property` parle d'un appel ; une loi en relie plusieurs : une remise garde l'ordre des prix, une comparaison est transitive. Elle s'écrit dans l'interface comme un lemme sans corps :
+
+```rust
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base
+
+  law ordered(self, a: nat, b: nat)
+    requires a <= b
+    ensures self.price(a) <= self.price(b)
+}
+
+lemma kept_order(r: Rate, xs: seq<nat>, i: nat, j: nat)
+  requires (forall p in 0..len(xs): forall q in 0..len(xs): p <= q ==> xs[p] <= xs[q]) && i <= j && j < len(xs)
+  ensures r.price(xs[i]) <= r.price(xs[j])
+{
+  r.ordered(xs[i], xs[j]);
+}
+```
+
+- **Chaque implémentation prouve la loi**, le plus souvent sans rien écrire : le solveur prouve `Reduced.ordered` à partir de la définition de `Reduced.price`. Quand il n'y arrive pas, l'implémentation écrit la preuve, comme le corps d'un lemme : `law ordered(self, a: nat, b: nat) { ... }`, sans clause à elle. Une implémentation qui casse la loi est refusée, avec les entrées qui le montrent.
+- **Un appelant appelle la loi** comme une étape de preuve, `r.ordered(x, y);`, et connaît son `ensures` pour ces arguments. Une loi ne s'applique pas sans appel : un fait vrai partout fait chercher un solveur sans fin. Quand une preuve échoue faute d'un fait sur une interface, le message nomme les lois qui peuvent le donner.
+- Une loi n'a que des `requires` et des `ensures`, et parle d'un seul `self`. C'est une preuve : aucun code n'est généré pour elle. Une interface scellée garde ses lois : une loi est enregistrée dans `contracts.lock` avec les fonctions de l'interface, et la changer demande une personne.
+
 ### Entiers bornés
 
 Depuis la 0.3, `i32` et `i64` contiennent ce qui tient sur 32 et 64 bits. `int` reste le défaut : c'est un entier mathématique, et rien ne peut y déborder.

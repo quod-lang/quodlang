@@ -357,7 +357,8 @@ fn without_measure(xs: seq<string>, k: nat) -> seq<string>
 
 // The signature and the clauses of a function, as the printer writes them (its measure is not part of it)
 fn contract_lines(f: tree.FnDecl) -> seq<string> {
-  if is_open(f) { opened(contract_text(f with { name: typed.shown(f.name) })) } else { contract_text(f with { name: typed.shown(f.name) }) }
+  if f.is_lemma && typed.is_promise(f.name) { as_law(contract_text(f with { name: typed.shown(f.name) })) }
+  else if is_open(f) { opened(contract_text(f with { name: typed.shown(f.name) })) } else { contract_text(f with { name: typed.shown(f.name) }) }
 }
 
 // A function of an interface that leaves its result to each implementation (interfaces.quod)
@@ -367,6 +368,11 @@ fn is_open(f: tree.FnDecl) -> bool {
 
 fn opened(xs: seq<string>) -> seq<string> {
   if len(xs) == 0 { xs } else { ["open " + xs[0]] + xs[1..] }
+}
+
+// `lemma Rate.ordered(...)` as the law it is
+fn as_law(xs: seq<string>) -> seq<string> {
+  if len(xs) > 0 && strings.starts_with(xs[0], "lemma ") { ["law " + xs[0][6..]] + xs[1..] } else { xs }
 }
 
 // `open fn ...` as `fn ...`
@@ -496,12 +502,17 @@ fn read_lines(xs: seq<string>, k: nat, r: Reading) -> Reading
     let f = flushed(r);
     read_lines(xs, k + 1, Reading(f.entries, f.file, true, name_before_paren(closed(xs[k])[3..]), [xs[k]]))
   }
+  // the law of an interface (interfaces.quod)
+  else if strings.starts_with(xs[k], "law ") {
+    let f = flushed(r);
+    read_lines(xs, k + 1, Reading(f.entries, f.file, true, name_before_paren(xs[k][4..]), [xs[k]]))
+  }
   else if strings.starts_with(xs[k], " ") && r.open { read_lines(xs, k + 1, r with { lines: r.lines + [xs[k]] }) }
   // "quod-lock 1", a comment, a blank line: nothing
   else { read_lines(xs, k + 1, r) }
 }
 
-// The entries of a lock: `file NAME` opens a file, `fn ...` (at the left) a function, the lines that are indented are its block
+// The entries of a lock: `file NAME` opens a file, `fn ...` or `law ...` (at the left) a function or a law, the lines that are indented are its block
 fn parse_lock(text: string) -> seq<Entry> {
   read_lines(lines_of(text), 0, Reading([], "", false, "", [])).entries
 }
@@ -571,7 +582,8 @@ fn blocks_from(fns: map<string, tree.FnDecl>, user: set<string>, files: map<stri
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
-  else if fs[k].is_lemma || typed.is_implementation(fs[k].name) { blocks_from(fns, user, files, root, fs, k + 1) }
+  // a lemma is a proof, but the law of an interface is a promise (interfaces.quod)
+  else if (fs[k].is_lemma && !typed.is_promise(fs[k].name)) || typed.is_implementation(fs[k].name) { blocks_from(fns, user, files, root, fs, k + 1) }
   else {
     match file_of(files, root, fs[k].name) {
       Some(p) => [Current(Entry(p, typed.shown(base_of(fs[k].name)), block(fns, user, fs[k])), fs[k])] + blocks_from(fns, user, files, root, fs, k + 1),

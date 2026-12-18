@@ -23,7 +23,9 @@ Quod, propose it in one sentence and let the user choose.
    A freedom that is meant is declared with `loose`. Show the contract to the user in plain words when
    their request left something open.
    When several types must keep one rule, or a rule will gain new kinds, an `interface` holds the promise
-   ("Interfaces" in the reference, if it has that section): show its promise to the user first.
+   ("Interfaces" in the reference, if it has that section): show its promise to the user first. A rule
+   between several calls (a discount keeps the order of prices) is a `law` of the interface, if the
+   reference describes laws; a caller calls it as a proof step, `rate.ordered(a, b);`.
 3. Write the body, then call `quod_check` until the summary starts with `verified`.
    - A counterexample gives inputs that break the code or the contract: correct the one that is wrong.
    - No counterexample and no proof: add an `assert`, a loop invariant or a `lemma` ("Hints and lemmas" in the

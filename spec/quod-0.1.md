@@ -239,6 +239,30 @@ fn saved(rate: Rate, base: nat) -> nat
 - **In C#,** a C# interface, `IRate`, that the classes implement: `IRate r = new Reduced(10); r.Price(100)`. A method whose name is already that of a field or of another interface is reached through the interface. A class written in C# is refused when Quod code calls it (`ArgumentException`).
 - **In Rust,** an enum with a case per implementation, its functions as methods, and a `From` for each type: `Rate::from(reduced).price(100)`.
 
+**Laws** (added after 1.4.1, not yet in a release). A `property` speaks of one call; a law speaks of several: a discount keeps the order of prices, a comparison is transitive. It is written in the interface as a lemma without a body:
+
+```rust
+interface Rate {
+  open fn price(self, base: nat) -> nat
+    property result <= base
+
+  law ordered(self, a: nat, b: nat)
+    requires a <= b
+    ensures self.price(a) <= self.price(b)
+}
+
+lemma kept_order(r: Rate, xs: seq<nat>, i: nat, j: nat)
+  requires (forall p in 0..len(xs): forall q in 0..len(xs): p <= q ==> xs[p] <= xs[q]) && i <= j && j < len(xs)
+  ensures r.price(xs[i]) <= r.price(xs[j])
+{
+  r.ordered(xs[i], xs[j]);
+}
+```
+
+- **Each implementation proves the law**, most often with nothing written: the solver proves `Reduced.ordered` from the definition of `Reduced.price`. When it cannot, the implementation writes the proof, as the body of a lemma: `law ordered(self, a: nat, b: nat) { ... }`, with no clause of its own. An implementation that breaks the law is refused, with the inputs that show it.
+- **A caller calls the law** as a proof step, `r.ordered(x, y);`, and knows its `ensures` for these arguments. A law is not applied without a call: a fact true everywhere is what makes a solver search without end. When a proof fails for lack of a fact about an interface, the message names the laws that may give it.
+- A law has `requires` and `ensures` only, and speaks of one `self`. It is a proof, so no code is generated for it. A sealed interface keeps its laws: a law is recorded in `contracts.lock` with the functions of the interface, and changing it needs a person.
+
 ### Bounded integers
 
 Since 0.3, `i32` and `i64` hold what fits in 32 and 64 bits. `int` stays the default: it is a mathematical integer, and nothing can overflow.
