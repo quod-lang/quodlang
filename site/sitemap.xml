@@ -2,5 +2,7 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://quod-lang.github.io/quodlang/</loc></url>
   <url><loc>https://quod-lang.github.io/quodlang/compare.html</loc></url>
+  <url><loc>https://quod-lang.github.io/quodlang/faq.html</loc></url>
+  <url><loc>https://quod-lang.github.io/quodlang/playground/</loc></url>
   <url><loc>https://quod-lang.github.io/quodlang/llms.txt</loc></url>
 </urlset>
