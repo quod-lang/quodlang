@@ -47,7 +47,13 @@ fn calls_in(fuel: nat, e: tree.Expr) -> seq<string>
       EIf(a, b, c) => calls_in(f, a) + calls_in(f, b) + calls_in(f, c),
       EQuant(_, _, a, b, c) => calls_in(f, a) + calls_in(f, b) + calls_in(f, c),
       EQuantIn(_, _, a, b) => calls_in(f, a) + calls_in(f, b),
-      _ => [],
+      // no default case: a new kind of expression must be added here, or its calls would leave the seal
+      EInt(_) => [],
+      EBool(_) => [],
+      EChar(_) => [],
+      EStr(_) => [],
+      EVar(_) => [],
+      EResult => [],
     }
   }
 }
