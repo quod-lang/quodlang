@@ -24,7 +24,7 @@ let fnOf (src: string) (name: string) = (fst (typecheck src)).Fns |> List.find (
 [<Fact>]
 let ``the examples type-check without errors`` () =
     let rec up (d: DirectoryInfo) =
-        if Directory.Exists(Path.Combine(d.FullName, "examples")) then Path.Combine(d.FullName, "examples")
+        if Directory.Exists(Path.Combine(d.FullName, "examples")) && Directory.Exists(Path.Combine(d.FullName, "selfhost")) then Path.Combine(d.FullName, "examples")
         else up d.Parent
     let dir = up (DirectoryInfo(System.AppContext.BaseDirectory))
     for f in Directory.GetFiles(dir, "*.quod") do

@@ -50,7 +50,7 @@ let assertRefuted (label: string) (src: string) : Diagnostic =
 [<Fact>]
 let ``the examples verify`` () =
     let rec up (d: DirectoryInfo) =
-        if Directory.Exists(Path.Combine(d.FullName, "examples")) then Path.Combine(d.FullName, "examples")
+        if Directory.Exists(Path.Combine(d.FullName, "examples")) && Directory.Exists(Path.Combine(d.FullName, "selfhost")) then Path.Combine(d.FullName, "examples")
         else up d.Parent
     for f in Directory.GetFiles(up (DirectoryInfo AppContext.BaseDirectory), "*.quod") do
         assertProved (File.ReadAllText f)

@@ -185,7 +185,7 @@ let ``diagnostics as text and JSON`` () =
 let examplesDir =
     let rec up (d: DirectoryInfo) =
         if isNull d then failwith "examples folder not found"
-        elif Directory.Exists(Path.Combine(d.FullName, "examples")) then Path.Combine(d.FullName, "examples")
+        elif Directory.Exists(Path.Combine(d.FullName, "examples")) && Directory.Exists(Path.Combine(d.FullName, "selfhost")) then Path.Combine(d.FullName, "examples")
         else up d.Parent
     up (DirectoryInfo(System.AppContext.BaseDirectory))
 
