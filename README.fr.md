@@ -69,8 +69,11 @@ le code et le contrat**, et qu'une personne doit pouvoir se fier au résultat sa
 - **Une source, trois cibles.** Les mêmes fonctions prouvées se compilent en Python, en C# (avec un
   paquet MSBuild pour les projets .NET) et en Rust.
 - **Le compilateur est écrit en Quod, et vérifié par Quod.** Environ 36 400 lignes en 36 modules,
-  de la ligne de commande à la vérification et aux trois générateurs : chaque fonction tient son
-  contrat, prouvé comme pour tout programme Quod. Le `quod` que vous téléchargez est ce compilateur,
+  de la ligne de commande à la vérification et aux trois générateurs. Dans la version 1.4.0, ses quelque
+  3 450 fonctions sont toutes prouvées comme tout programme Quod : chaque indice est dans les bornes, aucune
+  division n'est par zéro, chaque appel respecte les préconditions de ce qu'il appelle, et chaque boucle et
+  chaque récursion se termine. Environ 270 d'entre elles, surtout dans le lexer et le parser, énoncent
+  aussi leur résultat avec `ensures`, prouvé lui aussi. Le `quod` que vous téléchargez est ce compilateur,
   compilé en code natif, et le bac à sable l'exécute dans le navigateur. Il se recompile
   lui-même à l'identique ; la
   traduction vers Python, C# et Rust est validée par des tests.
@@ -194,7 +197,7 @@ Une fonction Quod est pure tant qu'elle ne reçoit pas de capacité. Depuis la 0
 ## Ce qui est prouvé, ce qui est testé
 
 - **Prouvé, pour toutes les entrées que le contrat accepte :** les postconditions, les invariants de boucle, la terminaison, chaque indice et chaque division, et les bornes de `i32` et `i64`. Le contrat lui-même est contrôlé : il doit déterminer le résultat, ou déclarer sa liberté. Z3 tranche, sur les règles que le vérificateur lui donne, et une absence de réponse de Z3 veut dire « non prouvé ».
-- **Testé : la traduction vers Python, C# et Rust.** Les tests lancés à chaque release tirent des entrées au hasard, exécutent le code généré dans les trois langages et comparent ses résultats à ceux de l'évaluateur de Quod. Ils portent sur les générateurs du premier compilateur ; ceux écrits en Quod, que vous téléchargez, leur ont été comparés quand ils ont été écrits : la même sortie, fichier par fichier, sur plus de 2 400 fichiers pour chaque langage. Les contrats des générateurs sont prouvés comme les autres, mais ils n'énoncent pas que la traduction garde le sens d'un programme. Le plus grand test est le compilateur lui-même : traduit en Rust, il se recompile à l'identique.
+- **Testé : la traduction vers Python, C# et Rust.** Les tests lancés à chaque release tirent des entrées au hasard, exécutent le code généré dans les trois langages et comparent ses résultats à ceux de l'évaluateur de Quod. Ils portent sur les générateurs du premier compilateur ; ceux écrits en Quod, que vous téléchargez, leur ont été comparés quand ils ont été écrits : la même sortie, fichier par fichier, sur plus de 2 400 fichiers pour chaque langage. Les générateurs sont prouvés sans erreur à l'exécution, mais leurs contrats n'énoncent pas que la traduction garde le sens d'un programme. Le plus grand test est le compilateur lui-même : traduit en Rust, il se recompile à l'identique.
 - **Décidé par une personne :** que le contrat dit bien ce qui était voulu. C'est le rôle du sceau.
 
 Pour surveiller aussi un contrat là où le code s'exécute, `quod build --check-requires all` contrôle les préconditions à l'entrée, et `--runtime-checks` couvre les fonctions qui ne sont pas prouvées.

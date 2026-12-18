@@ -66,8 +66,10 @@ and the contract**, and a person must be able to trust the result without readin
 - **One source, three targets.** The same proved functions compile to Python, C# (with an
   MSBuild package for .NET projects) and Rust.
 - **The compiler is written in Quod, and verified by Quod.** About 36,400 lines in 36 modules,
-  from the command line to the verifier and the three generators: every function keeps its contract,
-  proved like any Quod program. The `quod` you download is that compiler, compiled to native code,
+  from the command line to the verifier and the three generators. In release 1.4.0, all of its
+  about 3,450 functions are proved like any Quod program: every index is in bounds, no division is by zero,
+  every call meets the preconditions of what it calls, and every loop and recursion ends. About 270 of them,
+  most in the lexer and the parser, also state their result with `ensures`, proved too. The `quod` you download is that compiler, compiled to native code,
   and the playground runs it in the browser. It rebuilds itself to the same code; the translation to Python, C# and Rust is validated
   by tests.
 
@@ -186,7 +188,7 @@ A Quod function is pure unless it receives a capability. Since 0.6 the console i
 ## What is proved, what is tested
 
 - **Proved, for every input the contract accepts:** the postconditions, the loop invariants, termination, every index and every division, and the bounds of `i32` and `i64`. The contract itself is checked too: it must determine the result, or declare its freedom. Z3 decides, on the rules the verifier gives it, and no answer from Z3 means not proved.
-- **Tested: the translation to Python, C# and Rust.** The tests run on every release draw random inputs, run the generated code in the three languages and compare its results with Quod's evaluator. They exercise the generators of the first compiler; those written in Quod, which you download, were compared with them when they were written: the same output, file by file, on more than 2,400 files for each language. The contracts of the generators are proved like any other, but they do not state that the translation keeps the meaning of a program. The compiler itself is the largest test: translated to Rust, it rebuilds itself to the same code.
+- **Tested: the translation to Python, C# and Rust.** The tests run on every release draw random inputs, run the generated code in the three languages and compare its results with Quod's evaluator. They exercise the generators of the first compiler; those written in Quod, which you download, were compared with them when they were written: the same output, file by file, on more than 2,400 files for each language. The generators are proved free of run-time errors, but their contracts do not state that the translation keeps the meaning of a program. The compiler itself is the largest test: translated to Rust, it rebuilds itself to the same code.
 - **Decided by a person:** that the contract says what was wanted. That is what the seal is for.
 
 When a contract must also be watched where the code runs, `quod build --check-requires all` checks the preconditions on entry, and `--runtime-checks` covers the functions that are not proved.
