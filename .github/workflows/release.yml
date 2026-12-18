@@ -7,7 +7,7 @@ name: release
 on:
   push:
     branches: [main]
-    paths: ["src/**", "tests/**", "examples/**", "selfhost/**", "stdlib/**", "packaging/**", ".github/workflows/release.yml"]
+    paths: ["src/**", "tests/**", "examples/**", "selfhost/**", "stdlib/**", "packaging/**", "tools/runtime.py", ".github/workflows/release.yml"]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -127,6 +127,10 @@ jobs:
           mkdir publish
           cp "$final" "publish/quod$exe"
           ./publish/quod --version
+
+      - name: Run the generated code
+        # tests/runtime: each program built without proofs, run with python, dotnet and cargo
+        run: QUOD="publish/quod$([ "$RUNNER_OS" = "Windows" ] && echo .exe || true)" python tools/runtime.py
 
       - name: Package
         run: |

@@ -11,10 +11,10 @@ cargo. QUOD names the native quod (default selfhost/rust/target/release/quod.exe
 import os, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-QUOD = os.environ.get("QUOD", os.path.join(ROOT, "selfhost", "rust", "target", "release", "quod" + (".exe" if os.name == "nt" else "")))
+QUOD = os.path.abspath(os.environ.get("QUOD", os.path.join(ROOT, "selfhost", "rust", "target", "release", "quod" + (".exe" if os.name == "nt" else ""))))
 
 CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><StartupObject>Prog</StartupObject></PropertyGroup>
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><StartupObject>Prog</StartupObject></PropertyGroup>
 </Project>
 """
 

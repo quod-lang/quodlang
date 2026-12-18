@@ -1,0 +1,39 @@
+# Every week, and on demand: the full proof of the compiler written in Quod, as it is on main, by the
+# native quod of the latest release, every function on its own and without the proof cache
+# (tools/prove.py). The release builds skip the proofs; this job is what anyone can rerun and read.
+# The log is kept as an artifact of the run.
+name: prove
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+jobs:
+  prove:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: The quod of the latest release, z3 inside
+        run: |
+          tag=$(curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/quod-lang/quodlang/releases/latest | sed 's#.*/tag/##')
+          curl -fsSL --retry 3 -o quod.tar.gz "https://github.com/quod-lang/quodlang/releases/download/$tag/quod-${tag#v}-linux-x64.tar.gz"
+          mkdir prover && tar xzf quod.tar.gz -C prover
+          q=$(find prover -name quod -type f | head -1)
+          "$q" --version
+          echo "QUOD=$PWD/$q" >> "$GITHUB_ENV"
+
+      - name: Prove every function
+        run: python tools/prove.py 2>&1 | tee prove.log
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: prove-log
+          path: prove.log
