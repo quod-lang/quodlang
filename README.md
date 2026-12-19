@@ -21,7 +21,7 @@ contradicts it stops there.*
 
 - **Proofs.** The compiler checks types, proves contracts with Z3, and checks that every contract determines its result.
 - **Three targets.** Proved code compiles to Python, C# and Rust.
-- **The language.** Maps and sets, recursive types, `match`, modules, interfaces that carry contracts. Functions are pure, except those that receive a
+- **The language.** Maps and sets, recursive types, `match`, modules, interfaces that carry contracts and laws. Functions are pure, except those that receive a
   capability: the console, files, the clock, random numbers, the network or other programs.
 - **Its own compiler.** It is written in Quod and verified ([selfhost/](selfhost/)): the `quod` you download is that
   compiler, compiled to native code.
@@ -319,7 +319,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
    **Quod 1.2** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.2.0)): the `quod` you download is the compiler written in Quod, compiled to native code through its own Rust generator (written in Quod too); the [playground](https://quod-lang.github.io/quodlang/playground/) runs the same compiler and Z3 in the browser, as WebAssembly.
    **Quod 1.3** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.3.0)): the whole `quod` is written in Quod, from the command line to the exit code; about 200 lines of Rust give it its capabilities. The compiler is built by itself: the `quod` of the latest release writes it as Rust, the result writes it again, and the Rust must not change. The capability `process` (run a program allowed by whoever runs yours, or hold a dialogue with it), the arguments of the command line and the exit code; a time budget that z3 cannot exceed.
    **Quod 1.4** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.4.0)): interfaces that carry contracts: each implementation is proved to keep them, a caller is proved once, and a person can seal them. In C#, Python and Rust.
-11. **Next**: laws, a promise that links several calls (a discount keeps the order of prices), and interfaces that contain others.
+   **Quod 1.5** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.5.0)): laws, a promise of an interface that links several calls (a discount keeps the order of prices): each implementation proves it, a caller uses it as a proof step, and a person can seal it. Since 1.5.1, `quod run` proves again all that it runs, as `quod build` does.
+11. **Next**: interfaces that contain others, and examples that show the person who approves a contract where each result comes from.
 
 Development happens in the open. If you write Dafny, or let agents write code you need to trust,
 issues and discussions are very welcome.
