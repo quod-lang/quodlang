@@ -30,7 +30,7 @@
     { "@type": "Question", "name": "Which agents can write Quod?",
       "acceptedAnswer": { "@type": "Answer", "text": "Any agent that uses MCP: quod mcp lets it check a program, read counterexamples and build the result without a shell. Claude Code has a plugin; for other agents, the MCP guide gives a section to copy into AGENTS.md. Agents have written programs of up to 300 lines over three modules from the language reference alone." } },
     { "@type": "Question", "name": "Is the Quod compiler itself verified?",
-      "acceptedAnswer": { "@type": "Answer", "text": "The compiler is written in Quod, about 37,400 lines, and all of its 3,564 functions are proved like any Quod program: every index is in bounds, no division is by zero, every call meets its preconditions, and every loop and recursion ends. About 270 of them also state their result with ensures. It builds itself to the same code." } },
+      "acceptedAnswer": { "@type": "Answer", "text": "The compiler is written in Quod, about 37,300 lines, and all of its 3,552 functions are proved like any Quod program: every index is in bounds, no division is by zero, every call meets its preconditions, and every loop and recursion ends. About 270 of them also state a fact about their result (ensures or property). It builds itself to the same code." } },
     { "@type": "Question", "name": "Is Quodlang free, and where can I try it?",
       "acceptedAnswer": { "@type": "Answer", "text": "Yes: the compiler is under Apache 2.0 and the specification under CC BY 4.0. A playground runs the compiler in the browser, and packages for Windows, Linux and macOS include z3." } }
   ]
@@ -98,9 +98,9 @@ without a shell. Claude Code has a plugin; for other agents, the
 <a href="https://github.com/quod-lang/quodlang/blob/main/spec/quod-0.1.md">language reference</a> alone.</p>
 
 <h2>Is the Quod compiler itself verified?</h2>
-<p>The compiler is written in Quod, about 37,400 lines, and all of its 3,564 functions are proved like any Quod
+<p>The compiler is written in Quod, about 37,300 lines, and all of its 3,552 functions are proved like any Quod
 program: every index is in bounds, no division is by zero, every call meets its preconditions, and every loop and
-recursion ends. About 270 of them also state their result with <code>ensures</code>. It builds itself to the same code.</p>
+recursion ends. About 270 of them also state a fact about their result (<code>ensures</code> or <code>property</code>). It builds itself to the same code.</p>
 
 <h2>Is Quodlang free, and where can I try it?</h2>
 <p>Yes: the compiler is under Apache 2.0 and the specification under CC BY 4.0. The <a href="playground/">playground</a>

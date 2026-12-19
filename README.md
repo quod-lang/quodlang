@@ -12,7 +12,7 @@ Quodlang is its full name, **Quod** for short; the command is `quod`. Site: [quo
 *A real session, 2 min 18: the agent writes the code and its proof, a person seals the contract, and a later request that
 contradicts it stops there.*
 
-> **Status: Quod 1.5.0, a young language that is moving.**
+> **Status: Quod 1.5.1, a young language that is moving.**
 > [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS; z3 is included), or
 > [try it in the browser](https://quod-lang.github.io/quodlang/playground/).
 > **Feedback and bug reports are what helps it most.**
@@ -65,11 +65,11 @@ and the contract**, and a person must be able to trust the result without readin
   that had never seen Quod wrote verified programs of up to 300 lines from it alone.
 - **One source, three targets.** The same proved functions compile to Python, C# (with an
   MSBuild package for .NET projects) and Rust.
-- **The compiler is written in Quod, and verified by Quod.** About 37,400 lines in 37 modules,
-  from the command line to the verifier and the three generators. In release 1.5.0, all of its
-  3,564 functions are proved like any Quod program: every index is in bounds, no division is by zero,
+- **The compiler is written in Quod, and verified by Quod.** About 37,300 lines in 37 modules,
+  from the command line to the verifier and the three generators. In release 1.5.1, all of its
+  3,552 functions are proved like any Quod program: every index is in bounds, no division is by zero,
   every call meets the preconditions of what it calls, and every loop and recursion ends. About 270 of them,
-  most in the lexer and the parser, also state their result with `ensures`, proved too. The `quod` you download is that compiler, compiled to native code,
+  most in the lexer and the parser, also state a fact about their result (`ensures` or `property`), proved too. The `quod` you download is that compiler, compiled to native code,
   and the playground runs it in the browser. It rebuilds itself to the same code; the translation to Python, C# and Rust is validated
   by tests.
 
@@ -191,7 +191,7 @@ A Quod function is pure unless it receives a capability. Since 0.6 the console i
 - **Tested: the translation to Python, C# and Rust.** The tests run on every release draw random inputs, run the generated code in the three languages and compare its results with Quod's evaluator. They exercise the generators of the first compiler; those written in Quod, which you download, were compared with them when they were written: the same output, file by file, on more than 2,400 files for each language. The generators are proved free of run-time errors, but their contracts do not state that the translation keeps the meaning of a program. The compiler itself is the largest test: translated to Rust, it rebuilds itself to the same code.
 - **Decided by a person:** that the contract says what was wanted. That is what the seal is for.
 
-`quod check` remembers the proofs of unchanged imported modules to save time while working; `quod build` proves the whole program again, so what is built always comes from a proof made now.
+`quod check` remembers the proofs of unchanged imported modules to save time while working; `quod build` and `quod run` prove the whole program again, so what is built or run always comes from a proof made now.
 
 When a contract must also be watched where the code runs, `quod build --check-requires all` checks the preconditions on entry, and `--runtime-checks` covers the functions that are not proved.
 

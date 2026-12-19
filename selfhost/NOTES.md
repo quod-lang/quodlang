@@ -770,8 +770,7 @@ What is left before the native `quod` can replace the F# one, as found on 11 Dec
   10000, as in the F#. The evaluator stays pure: the host answers the clock, rand and the network
   from the answers it gave so far, in order; at the first call it has not answered the run stops,
   the host makes it (the network by curl) and runs the program again from the start with one
-  answer more. What console.say writes is printed as it is said. The verdict of a check or a
-  build is remembered in `.quod-cache/NAME.verified` with the F# key (each quod reads the other's).
+  answer more. What console.say writes is printed as it is said.
   On the examples (console, stdin, rand and clock, files, net with --allow-host and --header, the
   errors) the output is the F# one. Slower than the F# on long loops: a loop of 3 million turns
   takes 11 s, 1.5 s in the F# (each turn copies the environment and sorts its names, `restricted`).

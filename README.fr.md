@@ -12,7 +12,7 @@ et **vérifié par la machine**. Le programme arrive avec sa démonstration.
 *Une vraie session, 2 min 18, en anglais : l'agent écrit le code et sa preuve, une personne scelle le contrat, et une
 demande qui le contredit plus tard s'arrête là.*
 
-> **État : Quod 1.5.0, un langage jeune, qui avance.**
+> **État : Quod 1.5.1, un langage jeune, qui avance.**
 > [Le télécharger](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS ; z3 est inclus), ou
 > [l'essayer dans le navigateur](https://quod-lang.github.io/quodlang/playground/).
 > **Les retours et les rapports de bogues sont ce qui l'aide le plus.**
@@ -68,12 +68,12 @@ le code et le contrat**, et qu'une personne doit pouvoir se fier au résultat sa
   écrit des programmes vérifiés de 300 lignes à partir de ce seul document.
 - **Une source, trois cibles.** Les mêmes fonctions prouvées se compilent en Python, en C# (avec un
   paquet MSBuild pour les projets .NET) et en Rust.
-- **Le compilateur est écrit en Quod, et vérifié par Quod.** Environ 37 400 lignes en 37 modules,
-  de la ligne de commande à la vérification et aux trois générateurs. Dans la version 1.5.0, ses
-  3 564 fonctions sont toutes prouvées comme tout programme Quod : chaque indice est dans les bornes, aucune
+- **Le compilateur est écrit en Quod, et vérifié par Quod.** Environ 37 300 lignes en 37 modules,
+  de la ligne de commande à la vérification et aux trois générateurs. Dans la version 1.5.1, ses
+  3 552 fonctions sont toutes prouvées comme tout programme Quod : chaque indice est dans les bornes, aucune
   division n'est par zéro, chaque appel respecte les préconditions de ce qu'il appelle, et chaque boucle et
   chaque récursion se termine. Environ 270 d'entre elles, surtout dans le lexer et le parser, énoncent
-  aussi leur résultat avec `ensures`, prouvé lui aussi. Le `quod` que vous téléchargez est ce compilateur,
+  aussi un fait sur leur résultat (`ensures` ou `property`), prouvé lui aussi. Le `quod` que vous téléchargez est ce compilateur,
   compilé en code natif, et le bac à sable l'exécute dans le navigateur. Il se recompile
   lui-même à l'identique ; la
   traduction vers Python, C# et Rust est validée par des tests.
