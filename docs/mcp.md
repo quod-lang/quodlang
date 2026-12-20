@@ -37,6 +37,16 @@ Or the server alone:
 claude mcp add quod -- /path/to/quod mcp
 ```
 
+### Other agents
+
+Quod works with any agent that can start a local MCP server (over stdio). We use it with Claude Code and Claude Desktop. The configurations
+of the other clients follow their format, but we have not tried them ourselves: if one needs a change, or works as it is,
+[tell us](https://github.com/quod-lang/quodlang/issues). Add the [section for AGENTS.md](#for-the-agent-a-section-for-agentsmd-or-claudemd)
+to your project: it tells the agent how to work with Quod, as the skill of the plugin does in Claude Code.
+
+The guard that keeps an agent from sealing a contract is part of the Claude Code plugin. With another agent, start the server with
+`--lock` (below), and reserve `contracts.lock` to the people who approve it (CODEOWNERS).
+
 **Clients that read `mcpServers`** (Claude Desktop, Cursor in `.cursor/mcp.json`, Gemini CLI,
 a project `.mcp.json`):
 
@@ -48,12 +58,13 @@ a project `.mcp.json`):
 }
 ```
 
-**VS Code** (`.vscode/mcp.json`):
+**VS Code**, with GitHub Copilot (`.mcp.json` at the root of the project, the format that its
+[documentation](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) gives since it replaced `.vscode/mcp.json`):
 
 ```json
 {
-  "servers": {
-    "quod": { "type": "stdio", "command": "/path/to/quod", "args": ["mcp"] }
+  "mcpServers": {
+    "quod": { "type": "stdio", "command": "/path/to/quod", "args": ["mcp"], "tools": ["*"] }
   }
 }
 ```

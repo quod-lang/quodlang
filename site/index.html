@@ -118,8 +118,10 @@ On macOS, run <code>xattr -d com.apple.quarantine quod z3</code> in the folder f
 
 <h2 id="agents">For AI agents</h2>
 <p><code>quod mcp</code> is an MCP server: an agent writes Quod, checks it, reads the counterexamples and builds
-the result without a shell. The <a href="https://github.com/quod-lang/quodlang/blob/main/docs/mcp.md">MCP guide</a>
-gives the one line for Claude Code and a section to copy into <code>AGENTS.md</code>.
+the result without a shell. It works with any agent that can start a local MCP server: Claude Code has a
+<a href="https://github.com/quod-lang/quodlang/blob/main/plugins/quod/README.md">plugin</a>, and the MCP guide has the
+<a href="https://github.com/quod-lang/quodlang/blob/main/docs/mcp.md#other-agents">configuration for Codex CLI, Cursor, VS Code and Gemini CLI</a>, with a section to copy into
+<code>AGENTS.md</code>. We use Quod with Claude Code and Claude Desktop; if you try it with another agent, <a href="https://github.com/quod-lang/quodlang/issues">tell us how it went</a>.
 Agents have written programs of up to 300 lines over three modules from the
 <a href="https://github.com/quod-lang/quodlang/blob/main/spec/quod-0.1.md">language reference</a> alone.
 A summary for language models is at <a href="llms.txt">llms.txt</a>.</p>

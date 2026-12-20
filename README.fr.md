@@ -28,8 +28,9 @@ demande qui le contredit plus tard s'arrête là.*
 - **Son propre compilateur.** Il est écrit en Quod et vérifié ([selfhost/](selfhost/)) : le `quod` que vous téléchargez est
   ce compilateur, compilé en code natif.
 - **Les agents.** À partir de la seule référence, ils y ont écrit des programmes de 300 lignes. Ce qui a été mesuré est
-  [plus bas](#ce-quon-a-appris-jusquici). Pour Claude Code, il y a un [plugin](plugins/quod/README.md) ; les autres agents
-  passent par le [serveur MCP](docs/mcp.fr.md).
+  [plus bas](#ce-quon-a-appris-jusquici). Quod marche avec tout agent capable de lancer un serveur MCP local : Claude Code a un
+  [plugin](plugins/quod/README.md), et le guide MCP donne la [configuration pour Codex CLI, Cursor, VS Code et
+  Gemini CLI](docs/mcp.fr.md#les-autres-agents).
 
 ## Thèse
 
@@ -235,8 +236,9 @@ quod check examples/binary_search.quod
 quod build examples/prefix_sums.quod --target python
 ```
 
-Depuis un agent IA, sans shell : `quod mcp` est un serveur MCP, voir [docs/mcp.fr.md](docs/mcp.fr.md)
-(une ligne pour Claude Code, et une section à copier dans AGENTS.md).
+Depuis un agent IA, sans shell : `quod mcp` est un serveur MCP. Le [guide](docs/mcp.fr.md) donne la configuration pour
+chaque agent, et une section à copier dans AGENTS.md. Nous utilisons Quod avec Claude Code et Claude Desktop ; si vous l'essayez avec un
+autre agent, [dites-nous ce que ça a donné](https://github.com/quod-lang/quodlang/issues).
 
 Le `quod` des releases est le compilateur de [selfhost/](selfhost/), construit par le workflow de release. Ce qui suit
 construit le premier compilateur, en F#, qui donne les mêmes résultats. Pour le compiler depuis les sources, il faut le [SDK .NET 10](https://dotnet.microsoft.com/download)

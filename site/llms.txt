@@ -13,7 +13,7 @@
 ## Docs
 
 - [Language reference](https://github.com/quod-lang/quodlang/blob/main/spec/quod-0.1.md): the whole language as it exists today (the file name says 0.1, the content is current)
-- [MCP guide](https://github.com/quod-lang/quodlang/blob/main/docs/mcp.md): using Quod from an agent, and a section to copy into AGENTS.md
+- [MCP guide](https://github.com/quod-lang/quodlang/blob/main/docs/mcp.md): using Quod from any agent that can start a local MCP server (Claude Code has a plugin; configuration for Codex CLI, Cursor, VS Code, Gemini CLI), and a section to copy into AGENTS.md
 - [README](https://github.com/quod-lang/quodlang/blob/main/README.md): overview, install, what was measured, roadmap
 - [How Quod differs](https://quod-lang.github.io/quodlang/compare.html): compared with Dafny, F*, Lean, Verus and run-time contracts
 

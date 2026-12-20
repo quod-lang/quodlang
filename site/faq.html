@@ -28,7 +28,7 @@
     { "@type": "Question", "name": "Can I use Quod in an existing project?",
       "acceptedAnswer": { "@type": "Answer", "text": "Yes. An application keeps its own technology, and Quod holds the rules that must be right in every case, such as prices, rights, quotas or dates. The generated Python, C# (with an MSBuild package) or Rust is called like any other code." } },
     { "@type": "Question", "name": "Which agents can write Quod?",
-      "acceptedAnswer": { "@type": "Answer", "text": "Any agent that uses MCP: quod mcp lets it check a program, read counterexamples and build the result without a shell. Claude Code has a plugin; for other agents, the MCP guide gives a section to copy into AGENTS.md. Agents have written programs of up to 300 lines over three modules from the language reference alone." } },
+      "acceptedAnswer": { "@type": "Answer", "text": "Any agent that can start a local MCP server: quod mcp lets it check a program, read counterexamples and build the result without a shell. Claude Code has a plugin; we use Quod with it and with Claude Desktop. For Codex CLI, Cursor, VS Code and Gemini CLI, the MCP guide gives the configuration, which we have not tried ourselves, and a section to copy into AGENTS.md. Agents have written programs of up to 300 lines over three modules from the language reference alone." } },
     { "@type": "Question", "name": "Is the Quod compiler itself verified?",
       "acceptedAnswer": { "@type": "Answer", "text": "The compiler is written in Quod, about 37,300 lines, and all of its 3,552 functions are proved like any Quod program: every index is in bounds, no division is by zero, every call meets its preconditions, and every loop and recursion ends. About 270 of them also state a fact about their result (ensures or property). It builds itself to the same code." } },
     { "@type": "Question", "name": "Is Quodlang free, and where can I try it?",
@@ -91,9 +91,9 @@ without reading the body.</p>
 rights, quotas, dates. The generated Python, C# (with an MSBuild package) or Rust is called like any other code.</p>
 
 <h2>Which agents can write Quod?</h2>
-<p>Any agent that uses MCP: <code>quod mcp</code> lets it check a program, read counterexamples and build the result
-without a shell. Claude Code has a plugin; for other agents, the
-<a href="https://github.com/quod-lang/quodlang/blob/main/docs/mcp.md">MCP guide</a> gives a section to copy into
+<p>Any agent that can start a local MCP server: <code>quod mcp</code> lets it check a program, read counterexamples and build the result
+without a shell. Claude Code has a plugin; we use Quod with it and with Claude Desktop. For Codex CLI, Cursor, VS Code and Gemini CLI, the
+<a href="https://github.com/quod-lang/quodlang/blob/main/docs/mcp.md#other-agents">MCP guide</a> gives the configuration, which we have not tried ourselves, and a section to copy into
 <code>AGENTS.md</code>. Agents have written programs of up to 300 lines over three modules from the
 <a href="https://github.com/quod-lang/quodlang/blob/main/spec/quod-0.1.md">language reference</a> alone.</p>
 
