@@ -20,8 +20,10 @@ Quod, propose it in one sentence and let the user choose.
 2. Write the contract first. It says **what** the result is (bounds, order, membership, what is kept), not how to
    compute it. The user reads the contract, not the code: prefer clauses that a person can judge, such as
    `result == -1 <==> before(a, b)` with a short `before`, to `result == f(a, b)` where `f` is the algorithm.
-   A freedom that is meant is declared with `loose`. Show the contract to the user in plain words when
-   their request left something open.
+   A freedom that is meant is declared with `loose`.
+   When the user gives a business rule in sentences, read [intent.md](intent.md) before you write: it says how to
+   find the choices you make for them, and how to ask. For other requests, show the contract in plain words when
+   something was left open.
    When several types must keep one rule, or a rule will gain new kinds, an `interface` holds the promise
    ("Interfaces" in the reference, if it has that section): show its promise to the user first. A rule
    between several calls (a discount keeps the order of prices) is a `law` of the interface, if the
@@ -38,7 +40,8 @@ Quod, propose it in one sentence and let the user choose.
    folder of the code that calls it: the tool writes the files. Never copy the generated code yourself, nor edit it:
    change the `.quod` file and build again.
 6. Show the user the contract, as it is written, then in a few lines: what is promised, what the contracts rely on (the summary says "to review with the
-   contracts"), and each `loose`. A proof shows that the code agrees with its contract; whether the contract says what
+   contracts"), each `loose`, and the choices you made that the user did not
+   settle. A proof shows that the code agrees with its contract; whether the contract says what
    was wanted is for the user to judge.
 
 ## Sealed contracts

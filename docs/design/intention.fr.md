@@ -1,6 +1,6 @@
 # Les questions qui révèlent l'intention : note de conception
 
-État au 19 décembre 2026 : **les cinq décisions sont prises** (à la fin), un essai à la main fait, rien n'est écrit dans le compilateur. Suite de `exemples-sceau.fr.md`, dont l'étape 1 (`quod examples`) existe.
+État au 22 décembre 2026 : **les cinq décisions sont prises** (à la fin), deux essais à la main et un test de la seconde lecture sont faits, rien n'est écrit dans le compilateur. Suite de `exemples-sceau.fr.md`, dont l'étape 1 (`quod examples`) existe.
 
 ## Le problème
 
@@ -93,11 +93,89 @@ Un contrat modifié qui contredit une réponse est refusé, avec la réponse en 
 
 Seule une personne répond, comme seule une personne scelle. Une réponse donnée par l'agent n'apprendrait rien.
 
+## La seconde lecture
+
+Les modifications mécaniques partent du contrat : elles ne trouvent que les erreurs voisines, et posent des questions même quand il est juste. Une seconde lecture part de la **demande** :
+
+1. un agent écrit le contrat, comme aujourd'hui ;
+2. un second agent reçoit seulement la phrase et la signature, jamais le premier contrat. Il écrit sa version, et dit quels mots la signature ne permet pas d'exprimer ;
+3. Quod compare les deux versions par un lemme « elles donnent le même résultat ».
+
+| Résultat de la comparaison | Suite |
+|---|---|
+| identiques, prouvé pour toutes les entrées | rien n'est acquis : voir le deuxième essai |
+| différentes | l'entrée qui les sépare devient une question, avec les deux résultats au choix |
+| pas de réponse du solveur | Quod le dit |
+
+Les modifications mécaniques restent en complément, surtout pour les bornes.
+
+### Le test du 22 décembre 2026
+
+Les trois règles du premier essai, lues chacune par un agent Opus et un agent Sonnet, sans outil ni accès aux contrats.
+
+| Règle | Contrat d'origine | Les deux lecteurs |
+|---|---|---|
+| Remise, 100,00 € pile | 0 € | 10 € |
+| Remboursement, personnalisé et défectueux, article à 100 € | 0 € | 100 € |
+| Paie, 36 heures à 20 € | 900 € | 725 € |
+| « Frais de port exclus » | absent | signalé comme non exprimable |
+
+Les trois divergences et l'oubli sont vus par les deux lecteurs. La lecture à 725 € est celle qu'aucune modification mécanique ne produit.
+
+Contre des contrats corrigés, cinq lectures sur six sont prouvées identiques pour toutes les entrées. La sixième lit « sous 14 jours » comme « avant le 14e jour » : une question, sur une vraie ambiguïté de la phrase.
+
+Ce que le test apprend :
+
+- **Une divergence en cache une autre.** Un contre-exemple n'en montre qu'une. Après chaque réponse, il faut comparer de nouveau en écartant le cas tranché.
+- **Les ambiguïtés listées par les lecteurs sont nombreuses** : de trois à six par règle, dont beaucoup d'arrondis. La conclusion tirée ce jour-là, n'interroger que sur les différences trouvées par Quod, a été démentie par le deuxième essai.
+- **Les mots non exprimables restent à trier.** Les frais de port ressortent, mais des points secondaires aussi.
+- **Le coût est dans la lecture** : environ 50 000 jetons par agent dans ce test, contre 0,1 seconde par comparaison.
+
+Ses limites : les phrases et les divergences viennent de Claude, et les lecteurs aussi sont des modèles Claude. Deux lecteurs peuvent partager une erreur. Leur accord ne prouve pas l'intention.
+
+## Le deuxième essai
+
+22 décembre 2026. Trois règles écrites par l'utilisateur, floues par endroits et parfois exprès : une prime de vacances, un intéressement, un droit au télétravail. Aucune divergence placée. Un agent Opus écrit chaque contrat, un agent Sonnet fait la seconde lecture. Six questions sont figées, puis l'utilisateur donne un résultat attendu par règle, puis il répond.
+
+Les contrats contenaient trois erreurs :
+
+| Erreur du contrat | Seconde lecture comparée | Ambiguïtés listées par les agents | Question posée | Résultat attendu |
+|---|---|---|---|---|
+| Intéressement calculé sur le net au lieu du brut | non | oui, par l'auteur | **oubliée** | **vue** |
+| Intéressement sur un mois au lieu de douze | non | oui, par les deux | **vue** | non : l'exemple contenait une erreur de calcul |
+| Un directeur proche aidant n'a aucun jour | non | oui, par les deux | **vue** | non : cas absent de l'exemple |
+
+Le contrat de la prime était juste. Quatre questions sur six ont confirmé le contrat, sur des points réellement ambigus. Les contrats corrigés donnent les huit réponses de l'utilisateur, vérifié par Quod.
+
+Ce que l'essai apprend :
+
+- **L'accord de deux lecteurs ne vaut rien ici.** Les trois secondes lectures sont prouvées identiques aux contrats, erreurs comprises. Devant une phrase floue, les deux agents font le même choix par défaut.
+- **Les agents savent où ils ont choisi.** Les trois erreurs figuraient dans leurs listes de choix. C'est cette liste qu'il faut transformer en questions : chaque choix devient une autre version du contrat, et Quod donne l'entrée qui les sépare.
+- **Demander d'abord un résultat attendu, avec son calcul.** Un seul exemple a révélé la base brute, que les questions avaient manquée. Le calcul comptait plus que le chiffre, qui était faux.
+- **Deux questions par règle peuvent être trop peu** : la base brute était dans la liste, et la limite l'a laissée dehors. L'ordre des questions devient le problème principal.
+- **`quod examples` ne montrait pas** le cas du directeur proche aidant. Pour l'intéressement, il montrait des montants que l'on pouvait trouver faibles, sans dire pourquoi. Il n'a pas été soumis à l'utilisateur.
+
+Le protocole qui en découle est écrit dans le plugin (`plugins/quod/skills/quod/intent.md`), essayé une fois (section suivante). Les réponses y sont gardées dans un lemme du programme, prouvé à chaque vérification mais pas scellé.
+
+Ses limites : trois règles, une personne, un seul résultat attendu par règle, deux modèles de la même famille. Les montants de deux questions ont été recalculés sur le brut après l'exemple.
+
+## Le protocole essayé
+
+22 décembre 2026. Une session neuve, avec le seul plugin, reçoit de l'utilisateur une règle nouvelle : qui assure le suivi des incidents aujourd'hui, avec un plafond par semaine, des alternants exclus et des nouveaux limités, « sauf si l'effectif l'impose ».
+
+- **Suivi** : quatre questions avant d'écrire, dont deux conflits entre règles montrés avec des personnes précises ; deux réponses gardées dans un lemme prouvé ; la liste des choix non tranchés.
+- **Manqué** : aucun résultat attendu demandé.
+- **Une erreur dans le contrat** : un alternant et un nouveau qui a déjà fait son jour du mois y sont à égalité. L'utilisateur veut l'alternant. L'agent avait déclaré ce choix, mais dans la liste finale, sans le demander.
+- **Un choix non signalé** : deux nouveaux au-delà de leur limite sont départagés sans compter leurs jours du mois.
+- **`quod examples` est illisible sur des structures** : les valeurs y sont presque toutes 100.
+
+Le protocole demande donc maintenant le résultat attendu à part et en premier, compare les exceptions deux à deux, et interdit de reléguer un conflit entre règles dans la liste finale. Cette version n'a pas été essayée.
+
 ## Ce qui revient à l'agent
 
 Les modifications mécaniques ne trouvent que les erreurs voisines du contrat. Aucune ne produit « seules les heures au-delà de 35 sont majorées ». L'agent, lui, a lu la demande. Il peut :
 
-- **proposer une autre lecture**, sous forme de contrat. Quod cherche l'entrée qui la sépare de la première, et la question est posée comme les autres ;
+- **proposer une autre lecture**, sous forme de contrat, de préférence par un second agent qui n'a pas vu le premier (section précédente). Quod cherche l'entrée qui la sépare de la première, et la question est posée comme les autres ;
 - **signaler les mots de la demande absents du contrat** : « frais de port exclus » n'y figure pas.
 
 S'il se trompe, il pose une question inutile. Il ne peut rien faire accepter. Sans lui, les questions mécaniques restent.
@@ -120,9 +198,9 @@ L'idée de préciser l'intention par des questions concrètes est étudiée. Lah
 
 ## Les étapes proposées
 
-1. **Deuxième essai à la main**, avec ce format : deux résultats au choix, démonstration, deux questions par règle. Des règles écrites par quelqu'un d'autre, et au moins une règle sans erreur, pour compter aussi les fausses alertes.
+1. **Deuxième essai à la main (fait)**, avec ce format : deux résultats au choix, démonstration, deux questions par règle. Des règles écrites par quelqu'un d'autre, avec des résultats attendus notés à part, et au moins une règle sans erreur, pour compter aussi les fausses alertes. On y compare `quod examples`, les questions mécaniques et la seconde lecture.
 2. **La démonstration dans `quod examples`** : la clause, le calcul, le voisin. Utile seule, et sans rien changer au sceau.
-3. **Les questions** calculées par Quod, et la lecture proposée par l'agent.
+3. **Les questions** : un résultat attendu d'abord, puis les choix que l'agent déclare, chacun séparé du contrat par Quod. La comparaison de deux lectures ne suffit pas.
 4. **Les réponses scellées.**
 
 L'étape 1 décide du reste : si elle ne révèle pas plus d'erreurs que `quod examples` aujourd'hui, on s'arrête à l'étape 2.

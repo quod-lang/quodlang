@@ -32,6 +32,9 @@ or Rust beside your code.
 - **The tools of `quod mcp`**: `quod_check` proves a program, `quod_build` writes it in Python, C# or Rust, `quod_run`
   runs a function on given values, `quod_reference` gives the reference of the language.
 - **A skill**, which Claude loads when a function has to be right in every case.
+- **Questions about what you meant.** A proof does not say whether the contract is the rule you had in mind. For a rule
+  given in sentences, Claude asks for one result you expect, then shows cases where two readings of your words differ,
+  and you choose. Your answers stay in the program, and each check proves them again.
 - **`/quod:prove`**, above.
 - **Claude writes, you seal.** `quod seal FILE` records the contracts you approve in `contracts.lock`. The compiler then
   refuses a program that weakens one of them, and the plugin stops Claude from editing that file or running `quod seal`
