@@ -30,7 +30,10 @@ Write down each point where the sentences allow another reading, or say nothing,
    exceptions, take them two by two, then two people or items under the same one. Treating them as equal is a choice too.
 3. **Silence**: the cases that no sentence covers, and that you filled with 0, `false` or a refusal.
 4. **Words you could not express**: something the signature does not receive, such as "shipping excluded".
-5. **The edges**: "from", "over", "until", "after".
+5. **The edges**: "from", "over", "until", "after". For a duration, say what the number counts: during the 13th month, 12
+   months are completed and the 13th is under way, so `> 12` is right for one count and a month late for the other. Ask
+   with dates ("hired on 1 January 2025, on 15 January 2026?"), never with "exactly 12 months", which has both meanings.
+   Then write in the program what the caller must pass.
 6. **Rounding.**
 
 A second agent that reads the same sentence and agrees with you proves nothing: it tends to make the same choices.

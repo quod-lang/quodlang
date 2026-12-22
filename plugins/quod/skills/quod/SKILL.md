@@ -53,7 +53,8 @@ run `quod seal`.
   possible, say what is in the way.
 - You may put a stronger contract in its place: `quod_check` proves that it refines the sealed one and says
   `proposal`. The user accepts it with `quod seal FILE --accept`.
-- When new contracts are ready, give the user the command: `quod seal FILE`.
+- When new contracts are ready, say which of your choices the user has not settled, then give them the command:
+  `quod seal FILE`.
 
 ## If the tools are missing
 

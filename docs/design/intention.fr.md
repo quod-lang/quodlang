@@ -169,7 +169,15 @@ Ses limites : trois règles, une personne, un seul résultat attendu par règle,
 - **Un choix non signalé** : deux nouveaux au-delà de leur limite sont départagés sans compter leurs jours du mois.
 - **`quod examples` est illisible sur des structures** : les valeurs y sont presque toutes 100.
 
-Le protocole demande donc maintenant le résultat attendu à part et en premier, compare les exceptions deux à deux, et interdit de reléguer un conflit entre règles dans la liste finale. Cette version n'a pas été essayée.
+Le protocole demande donc maintenant le résultat attendu à part et en premier, compare les exceptions deux à deux, et interdit de reléguer un conflit entre règles dans la liste finale.
+
+### La version corrigée, essayée le même jour
+
+Une autre session neuve reçoit la règle du télétravail, celle du deuxième essai. Elle demande d'abord un résultat attendu, puis pose les deux questions attendues : le directeur proche aidant, et l'aidant sans l'ancienneté. Le contrat donne les réponses de l'utilisateur, qui le scelle.
+
+**Un malentendu est resté, sur ce que compte un nombre.** La règle : après 12 mois, le droit s'ouvre au 13e. Le contrat dit `anciennete_mois > 12`. C'est juste si l'appelant transmet le mois en cours (13), et un mois trop tard s'il transmet les mois terminés (12), comme le demande le commentaire du programme. La question « exactement 12 mois d'ancienneté ? » avait les deux sens, et la réponse n'a rien révélé.
+
+Le protocole demande maintenant de poser les questions de durée avec des dates, et d'écrire dans le programme ce que l'appelant doit transmettre. Cet ajout n'a pas été essayé. La règle était connue de celui qui a écrit le protocole.
 
 ## Ce qui revient à l'agent
 
