@@ -19,7 +19,7 @@ la seule grammaire. Chacune est vérifiée, compile en Python, et passe les test
 Les lignes excluent commentaires et lignes vides. Les deux ⚠️ sont des formes canoniques (un codage
 par plages, une liste d'intervalles disjoints triés) : leur unicité demande une récurrence, et la
 vérification dit « non décidé » (un avertissement) plutôt que de deviner. En phase 0, notre contrôle
-de complétude des solutions Dafny ([dafny-complete](../../tools/dafny-complete)) avait donné la même
+de complétude des solutions Dafny ([dafny-complete](../dafny-complete)) avait donné la même
 fausse alerte sur ces deux tâches. Pour comparaison, la solution
 Dafny écrite par Opus pour merge_intervals fait 193 lignes.
 
@@ -94,7 +94,7 @@ le gain. Voir les corrections à la fin de la section suivante.
 
 [t6-haiku](../runs/t6-haiku) : Haiku, trois essais des six tâches dans chacun des trois bras, avec
 le compilateur 0.1.3. Le bras Dafny est celui de la phase 0 (shell, `dafny verify`) ; ses contrats
-ont ensuite été soumis à [dafny-complete](../../tools/dafny-complete/)
+ont ensuite été soumis à [dafny-complete](../dafny-complete/)
 ([résultats](../runs/t6-haiku/dafny-complete.jsonl)).
 
 Les bras ne mesurent pas la même chose. Dans les deux bras Quod, le contrôle de complétude fait

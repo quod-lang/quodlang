@@ -213,7 +213,6 @@ When a contract must also be watched where the code runs, `quod build --check-re
 | [spec/](spec/) | The language: [reference](spec/quod-0.1.md) (what exists, kept up to date although the file name says 0.1), [kernel draft](spec/kernel.md) (where it is going) |
 | [examples/](examples/) | Programs that verify, and [programs that must be rejected](examples/bugs/) |
 | [bench/](bench/) | **VerifBench**: Phase 0 (Python vs Dafny, written by agents), and [the six tasks in Quod](bench/quod/), by hand and by an agent |
-| [tools/dafny-complete/](tools/dafny-complete/) | The first building block, for Dafny: a spec-completeness checker that finds concrete witnesses of underspecified contracts |
 
 ## Install and try
 
@@ -284,8 +283,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
   was unsound, in any arm. What separated the arms is what could be checked: all 33 accepted Quod
   contracts could be tested against wrong results, against 25 of 36 in Dafny, and the tool
   itself established that 26 of 33 determine their result (or declare their freedom), against 12
-  of 36 for Dafny's. Dafny has no such check: those 12 were found by dafny-complete, Quod's
-  completeness check ported to Dafny, which one of the two Dafny arms had to use while writing
+  of 36 for Dafny's. Dafny has no such check: those 12 were found by applying Quod's own to the Dafny
+  contracts ([instrument](bench/dafny-complete/)), which one of the two Dafny arms had to use while writing
   (4 of 18 without it, 8 of 18 with it). Phase 0 shows what happens when the prompt does not ask: 5 of 8 contracts
   said almost nothing, and they verified. Quod does not depend on the prompt: a contract that says
   too little does not compile. Whether the contract says what was wanted is the person's part,
@@ -299,7 +298,6 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
 ## Roadmap
 
 0. **Measure** (done): does verification reduce escaped bugs, and at what cost?
-   First tool shipped, in this repository: [dafny-complete](tools/dafny-complete/), the completeness check for Dafny contracts.
 1. **Quod 0.1** ([released](https://github.com/quod-lang/quodlang/releases/tag/v0.1.0)): pure functions on integers, booleans,
    sequences and tuples, with contracts, lemmas (proofs erased from the generated code), the
    completeness check and a Python backend; since 0.1.1, an MCP server, so that agents write and

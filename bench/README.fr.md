@@ -86,9 +86,8 @@ prend la bonne réponse `a` et des réponses voisines `b`, et fait **prouver** p
 Séparation nette : les 6 contrats vraiment sous-spécifiés ont tous un témoin, les 3 « non
 conclu » n'en ont aucun. Quatre des cinq contrats quasi vides de Haiku portaient sur du code
 *correct* : les preuves étaient vertes mais ne garantissaient presque rien. Ces scripts sont
-devenus l'outil autonome [dafny-complete](../tools/dafny-complete/), qui fonctionne sur
-n'importe quel fichier `.dfy` et retrouve les mêmes verdicts sans oracle (il exécute la méthode
-elle-même).
+devenus l'instrument [dafny-complete](dafny-complete/), qui retrouve les mêmes verdicts sans
+oracle (il exécute la méthode elle-même).
 
 ## Utilisation
 

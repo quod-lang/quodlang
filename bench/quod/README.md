@@ -19,7 +19,7 @@ tests as the Python and Dafny arms of Phase 0).
 Lines exclude comments and blank lines. The two ⚠️ are canonical forms (a run-length encoding,
 a list of disjoint sorted intervals): their uniqueness needs an induction, and the check says
 "not decided" (a warning) rather than guessing. In Phase 0, our completeness check of the Dafny
-solutions ([dafny-complete](../../tools/dafny-complete)) gave the same false alarm on these two tasks. For comparison, the Dafny solution Opus wrote for merge_intervals is 193
+solutions ([dafny-complete](../dafny-complete)) gave the same false alarm on these two tasks. For comparison, the Dafny solution Opus wrote for merge_intervals is 193
 lines.
 
 To run one:
@@ -91,7 +91,7 @@ not confirm the gain. See the corrections at the end of the next section.
 
 [t6-haiku](../runs/t6-haiku): Haiku, three trials of the six tasks in each of three arms, with
 the 0.1.3 compiler. The Dafny arm is the one of Phase 0 (shell, `dafny verify`); its contracts
-were then given to [dafny-complete](../../tools/dafny-complete/)
+were then given to [dafny-complete](../dafny-complete/)
 ([results](../runs/t6-haiku/dafny-complete.jsonl)).
 
 The arms do not measure the same thing. In the two Quod arms the completeness check is part of

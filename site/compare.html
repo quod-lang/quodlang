@@ -47,7 +47,7 @@ contracts themselves: a contract must determine its result.</p>
     <tr><td>Dafny, F*, Verus</td><td>Yes, statically</td><td>Only by hand (a uniqueness lemma): a weak contract verifies</td><td>Humans</td></tr>
     <tr><td>Lean</td><td>Yes, by proofs</td><td>No: the theorem states what it states</td><td>Humans, now also agents</td></tr>
     <tr><td>Run-time contracts (Eiffel, assertion libraries)</td><td>Only on the inputs that run</td><td>No</td><td>Humans</td></tr>
-    <tr><td>Tools on Dafny specs (Lahiri 2024, MutDafny, dafny-complete)</td><td>Dafny does it</td><td>Yes, as a separate analysis</td><td>Researchers, reviewers</td></tr>
+    <tr><td>Tools on Dafny specs (Lahiri 2024, MutDafny)</td><td>Dafny does it</td><td>Yes, as a separate analysis</td><td>Researchers, reviewers</td></tr>
   </tbody>
 </table>
 
@@ -72,7 +72,7 @@ methods was wrong. That finding is
 
 <h2>Measured, and where Quod fits</h2>
 <ul>
-  <li>On 72 held-out runs where every prompt asked for complete contracts, no arm let an unsound contract through; the tool established that 26 of 33 accepted Quod contracts determine their result, against 12 of 36 for Dafny, which has no such check: those were found by dafny-complete, Quod's check ported to Dafny (4 of 18 without it in the writing loop, 8 with it). When the prompt does not ask, Dafny verifies contracts that say almost nothing (5 of 8 in Phase 0). What Quod adds is what Dafny leaves to people: refusing a contract that says too little, and sealing the promises.</li>
+  <li>On 72 held-out runs where every prompt asked for complete contracts, no arm let an unsound contract through; the tool established that 26 of 33 accepted Quod contracts determine their result, against 12 of 36 for Dafny, which has no such check: those were found by applying Quod's own check to the Dafny contracts (4 of 18 without it in the writing loop, 8 with it). When the prompt does not ask, Dafny verifies contracts that say almost nothing (5 of 8 in Phase 0). What Quod adds is what Dafny leaves to people: refusing a contract that says too little, and sealing the promises.</li>
   <li>Dafny, Lean and F* have richer types and years of use, in systems and in mathematics. Quod is made for one situation: agents write the code and its contracts, a person approves the promises, and the result runs as Python, C# or Rust. Its sequence encoding follows Dafny's axioms.</li>
   <li>Quod chooses composition over class inheritance: with inheritance, a proof about a caller has to hold for every override, even one written later. Its interfaces carry contracts: each implementation is proved to keep them, and a caller is proved once, for all of them.</li>
 </ul>
@@ -80,7 +80,6 @@ methods was wrong. That finding is
 <h2>Related work</h2>
 <ul>
   <li>Lahiri, <a href="https://arxiv.org/abs/2406.09757">symbolic testing of Dafny specifications</a> (FMCAD 2024): the direct ancestor of Quod's witness search.</li>
-  <li><a href="https://github.com/quod-lang/quodlang/tree/main/tools/dafny-complete">dafny-complete</a>: the same completeness check, as a separate tool for Dafny.</li>
   <li><a href="https://github.com/mv2a/warrant">Warrant</a>: a language-agnostic evidence protocol for agent-written code; Quod could produce proofs for it.</li>
   <li>A longer survey: <a href="https://github.com/quod-lang/quodlang/blob/main/docs/related-work.md">related work</a>.</li>
 </ul>

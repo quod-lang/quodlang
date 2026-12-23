@@ -87,9 +87,9 @@ correct answer `a` and neighbouring answers `b`, and has Dafny **prove** `Post(x
 
 Clean separation: the 6 truly underspecified contracts all have a witness, the 3 inconclusive
 ones have none. Four of Haiku's five near-empty contracts sat on *correct* code: the proofs
-were green but guaranteed almost nothing. These scripts became the standalone tool
-[dafny-complete](../tools/dafny-complete/), which works on any `.dfy` file and finds the same
-verdicts without an oracle (it runs the method itself).
+were green but guaranteed almost nothing. These scripts became the
+instrument [dafny-complete](dafny-complete/), which finds the same verdicts without an oracle (it
+runs the method itself).
 
 ## Usage
 

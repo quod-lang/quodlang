@@ -269,8 +269,7 @@ inconclusive one compiles with a warning; the agent can add a uniqueness lemma.
 To find a witness when the uniqueness proof fails, the compiler tries small concrete inputs and
 results neighbouring the answer the code actually produces. Measured in Phase 0 on 24 Dafny
 solutions: the 6 truly underspecified contracts all got a witness, the 3 false alarms (canonical
-forms whose uniqueness needs induction) got none. This check is available today for Dafny as
-[dafny-complete](../tools/dafny-complete/).
+forms whose uniqueness needs induction) got none.
 
 ```json
 {
@@ -324,7 +323,7 @@ decision** rather than an oversight.
 ## Open questions
 
 - **Complete specifications (pillar 5)**: measured on the 24 Dafny solutions of Phase 0 (see
-  [dafny-complete](../tools/dafny-complete/)): uniqueness is proved unaided for 15, and the 3
+  [dafny-complete](../bench/dafny-complete/)): uniqueness is proved unaided for 15, and the 3
   failures on complete specifications are canonical forms. Still to measure on real code: the
   share of functions that need `loose`, and scaling to rich structures (maps, sets, heap).
 - **Sealed contracts**: where do they live (next to the code, or in separate spec files)? Can a

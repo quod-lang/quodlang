@@ -206,7 +206,7 @@ def dafny_complete_on_path(where: Path) -> None:
     """`dafny-complete` for the agent, from the sources of this repository."""
     where = where.resolve()
     where.mkdir(parents=True, exist_ok=True)
-    src = ROOT.parent / "tools" / "dafny-complete" / "src"
+    src = ROOT / "dafny-complete" / "src"
     os.environ["PYTHONPATH"] = str(src) + os.pathsep + os.environ.get("PYTHONPATH", "")
     (where / "dafny-complete.cmd").write_text(f'@"{sys.executable}" -m dafny_complete %*\n', encoding="utf-8")
     script = where / "dafny-complete"

@@ -272,8 +272,7 @@ Une fonction sous-spécifiée **ne compile pas**, sauf liberté déclarée (ci-d
 Pour trouver un témoin quand la preuve d'unicité échoue, le compilateur essaie de petites entrées
 concrètes et des résultats voisins de la réponse produite par le code. Mesuré en Phase 0 sur les
 24 solutions Dafny : les 6 vraies sous-spécifications ont toutes un témoin, les 3 fausses alertes
-(formes canoniques dont l'unicité demande une induction) n'en ont aucun. Ce contrôle est
-disponible dès aujourd'hui pour Dafny : [dafny-complete](../tools/dafny-complete/).
+(formes canoniques dont l'unicité demande une induction) n'en ont aucun.
 
 ```json
 {
@@ -328,7 +327,7 @@ visible et vérifiée**, et non un oubli.
 ## Questions ouvertes
 
 - **Spécifications complètes (pilier 5)** : mesuré sur les 24 solutions Dafny de la Phase 0
-  (voir [dafny-complete](../tools/dafny-complete/)) : l'unicité est prouvée sans aide pour 15,
+  (voir [dafny-complete](../bench/dafny-complete/)) : l'unicité est prouvée sans aide pour 15,
   et les 3 échecs sur des specs complètes sont des formes canoniques. Restent à mesurer sur du
   code réel : la part de fonctions qui ont besoin de `loose`, et le passage à l'échelle sur des
   structures riches (cartes, ensembles, tas).

@@ -222,7 +222,6 @@ Pour surveiller aussi un contrat là où le code s'exécute, `quod build --check
 | [spec/](spec/) | Le langage : [référence](spec/quod-0.1.fr.md) (ce qui existe, tenue à jour bien que le nom du fichier dise 0.1), [brouillon du noyau](spec/kernel.fr.md) (où il va) |
 | [examples/](examples/) | Des programmes qui se vérifient, et [des programmes qui doivent être rejetés](examples/bugs/) |
 | [bench/](bench/README.fr.md) | **VerifBench** : la phase 0 (Python contre Dafny, écrits par des agents), et [les six tâches en Quod](bench/quod/README.fr.md), à la main et par un agent |
-| [tools/dafny-complete/](tools/dafny-complete/) | La première brique, pour Dafny : un contrôle de spec complète qui trouve des témoins concrets des contrats sous-spécifiés |
 
 ## Installer et essayer
 
@@ -297,8 +296,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
   contrat accepté n'était faux, dans aucun bras. Ce qui a séparé les bras, c'est ce qui pouvait être
   vérifié : les 33 contrats Quod acceptés ont tous pu être confrontés à des résultats faux, contre 25
   sur 36 en Dafny, et l'outil lui-même a établi que 26 sur 33 déterminent leur résultat (ou
-  déclarent leur liberté), contre 12 sur 36 pour ceux de Dafny. Dafny n'a pas ce contrôle : ces 12 ont été établis par
-  dafny-complete, le contrôle de complétude de Quod porté vers Dafny, que l'un des deux bras Dafny
+  déclarent leur liberté), contre 12 sur 36 pour ceux de Dafny. Dafny n'a pas ce contrôle : ces 12 ont été établis en
+  appliquant celui de Quod aux contrats Dafny ([instrument](bench/dafny-complete/)), que l'un des deux bras Dafny
   devait utiliser pendant l'écriture (4 sur 18 sans lui, 8 sur 18 avec). La phase 0 montre ce qui arrive quand la
   consigne ne le demande pas : 5 contrats sur 8 ne disaient presque rien, et ils étaient vérifiés.
   Quod ne dépend pas de la consigne : un contrat qui en dit trop peu ne compile pas. Dire si le contrat est bien
@@ -312,8 +311,7 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
 
 ## Feuille de route
 
-0. **Mesurer** (fait) : la vérification réduit-elle les bugs échappés, à quel coût ? Premier
-   outil livré, dans ce dépôt : [dafny-complete](tools/dafny-complete/), le contrôle de complétude des contrats Dafny.
+0. **Mesurer** (fait) : la vérification réduit-elle les bugs échappés, à quel coût ?
 1. **Quod 0.1** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v0.1.0)) : fonctions pures sur entiers, booléens,
    séquences et tuples, avec contrats, lemmes (des preuves, effacées du code généré), contrôle de
    complétude et génération Python ; depuis la 0.1.1, un serveur MCP, pour que les agents écrivent

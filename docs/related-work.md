@@ -1,6 +1,6 @@
 # Related work: checking the strength of (LLM-written) specifications
 
-*Written 2026-10-21 after publishing dafny-complete; MutDafny added 2026-10-22. Lahiri 2024 was read in its arXiv HTML
+*Written 2026-10-21 after publishing dafny-complete, Quod's completeness check applied to Dafny (now only [an instrument of the benchmark](../bench/dafny-complete/)); MutDafny added 2026-10-22. Lahiri 2024 was read in its arXiv HTML
 version; the other entries are summarized from their abstracts and from search results and should
 be read in full before being cited in detail.*
 
@@ -37,7 +37,7 @@ Same goal as dafny-complete, from the other end. The differences, as far as the 
 - MutDafny mutates the implementation; dafny-complete leaves the code alone and questions the
   contract directly (can two different results satisfy it?).
 - A surviving mutant is a *possible* weakness, to be confirmed by hand (it may be an equivalent
-  mutant); a dafny-complete witness is two distinct results whose acceptance Dafny has proved.
+  mutant); a dafny-complete witness is two distinct results that Dafny accepts.
 - For a mutant to survive, its proof (loop invariants, lemmas) must still go through, which a code
   change can break for reasons unrelated to the contract; dafny-complete never re-proves the body.
 - MutDafny's operators can reach properties the contract states about intermediate behaviour;
@@ -85,7 +85,7 @@ benchmark.
 | Needs tests (input/output pairs) | yes | yes | no | **no**: runs the method itself |
 | Mutates | expected outputs | reference code | the implementation | nothing (proves uniqueness, then probes outputs) |
 | Universal check over all inputs | no (per test) | no | yes (the mutant must verify) | **yes**: a uniqueness lemma, proved symbolically |
-| Meaning of a weakness verdict | verification *failed* ⇒ counted as killed (an unknown is read as a kill) | test-based | a mutant verifies ⇒ possible weakness, confirmed by hand | witness only when acceptance is **proved** ⇒ an UNDER verdict is certain |
+| Meaning of a weakness verdict | verification *failed* ⇒ counted as killed (an unknown is read as a kill) | test-based | a mutant verifies ⇒ possible weakness, confirmed by hand | witness only when Dafny reports no error on both results |
 | Output | a score per specification | a score | surviving mutants | per-method verdict with a concrete witness, CLI + JSON for agents |
 
 The empirical part (agent-written contracts in a Python-vs-Dafny benchmark, with hidden tests) is
