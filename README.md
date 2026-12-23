@@ -12,7 +12,7 @@ Quodlang is its full name, **Quod** for short; the command is `quod`. Site: [quo
 *A real session, 2 min 18: the agent writes the code and its proof, a person seals the contract, and a later request that
 contradicts it stops there.*
 
-> **Status: Quod 1.5.1, a young language that is moving.**
+> **Status: Quod 1.6.0, a young language that is moving.**
 > [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS; z3 is included), or
 > [try it in the browser](https://quod-lang.github.io/quodlang/playground/).
 > New here? [Your first rule](docs/first-rule.md) takes ten minutes, and starts in the browser.
@@ -67,9 +67,9 @@ and the contract**, and a person must be able to trust the result without readin
   that had never seen Quod wrote verified programs of up to 300 lines from it alone.
 - **One source, three targets.** The same proved functions compile to Python, C# (with an
   MSBuild package for .NET projects) and Rust.
-- **The compiler is written in Quod, and verified by Quod.** About 37,300 lines in 37 modules,
-  from the command line to the verifier and the three generators. In release 1.5.1, all of its
-  3,552 functions are proved like any Quod program: every index is in bounds, no division is by zero,
+- **The compiler is written in Quod, and verified by Quod.** About 37,800 lines in 38 modules,
+  from the command line to the verifier and the three generators. In release 1.6.0, all of its
+  3,607 functions are proved like any Quod program: every index is in bounds, no division is by zero,
   every call meets the preconditions of what it calls, and every loop and recursion ends. About 270 of them,
   most in the lexer and the parser, also state a fact about their result (`ensures` or `property`), proved too. The `quod` you download is that compiler, compiled to native code,
   and the playground runs it in the browser. It rebuilds itself to the same code; the translation to Python, C# and Rust is validated
@@ -323,6 +323,7 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
    **Quod 1.3** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.3.0)): the whole `quod` is written in Quod, from the command line to the exit code; about 200 lines of Rust give it its capabilities. The compiler is built by itself: the `quod` of the latest release writes it as Rust, the result writes it again, and the Rust must not change. The capability `process` (run a program allowed by whoever runs yours, or hold a dialogue with it), the arguments of the command line and the exit code; a time budget that z3 cannot exceed.
    **Quod 1.4** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.4.0)): interfaces that carry contracts: each implementation is proved to keep them, a caller is proved once, and a person can seal them. In C#, Python and Rust.
    **Quod 1.5** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.5.0)): laws, a promise of an interface that links several calls (a discount keeps the order of prices): each implementation proves it, a caller uses it as a proof step, and a person can seal it. Since 1.5.1, `quod run` proves again all that it runs, as `quod build` does.
+   **Quod 1.6** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.6.0)): a contract that contradicts itself is said to, with the clauses that conflict, instead of a proof that fails; `quod run FILE --function NAME -- VALUES` calls one function with values typed on the command line.
 11. **Next**: interfaces that contain others, and examples that show the person who approves a contract where each result comes from.
 
 Development happens in the open. If you write Dafny, or let agents write code you need to trust,

@@ -2253,7 +2253,7 @@ fn search_loop(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: ty
             else {
               match accepted_results(data, fns, f, distinct_values(same_type(f.params, values, f.ret, 0) + small_values(data, 100, 0, f.ret), 0, []), 0, eval.param_env(f.params, values, 0, map_of([])), [], ev1) {
                 Accepted(xs, ev2) =>
-                  if len(first_pair(data, fns, f, accepted_only, values, xs, 0)) > 0 { first_pair(data, fns, f, accepted_only, values, xs, 0) }
+                  if len(first_pair(data, fns, f, accepted_only, values, xs, 0, 0)) > 0 { first_pair(data, fns, f, accepted_only, values, xs, 0, 0) }
                   else { search_loop(data, fns, f, accepted_only, r1, ev2, tries + 1, ins + 1) },
               }
             }
@@ -2279,15 +2279,17 @@ fn accepted_results(data: map<string, typed.Data>, fns: map<string, typed.TFn>, 
   }
 }
 
-fn first_pair(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, accepted_only: bool, values: seq<eval.Value>, xs: seq<eval.Value>, k: nat) -> seq<string>
-  decreases len(xs) * len(xs) - k
+// The first two results, in the order (0, 0), (0, 1) ... (1, 0) ..., that differ and are confirmed
+fn first_pair(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, accepted_only: bool, values: seq<eval.Value>, xs: seq<eval.Value>, i: nat, j: nat) -> seq<string>
+  decreases len(xs) - i, len(xs) - j
 {
-  if k >= len(xs) * len(xs) || len(xs) == 0 { [] }
-  else if xs[k / len(xs)] == xs[k % len(xs)] { first_pair(data, fns, f, accepted_only, values, xs, k + 1) }
-  else if len(confirm_values(data, fns, f, values + [xs[k / len(xs)], xs[k % len(xs)]], accepted_only)) > 0 {
-    confirm_values(data, fns, f, values + [xs[k / len(xs)], xs[k % len(xs)]], accepted_only)
+  if i >= len(xs) { [] }
+  else if j >= len(xs) { first_pair(data, fns, f, accepted_only, values, xs, i + 1, 0) }
+  else if xs[i] == xs[j] { first_pair(data, fns, f, accepted_only, values, xs, i, j + 1) }
+  else if len(confirm_values(data, fns, f, values + [xs[i], xs[j]], accepted_only)) > 0 {
+    confirm_values(data, fns, f, values + [xs[i], xs[j]], accepted_only)
   }
-  else { first_pair(data, fns, f, accepted_only, values, xs, k + 1) }
+  else { first_pair(data, fns, f, accepted_only, values, xs, i, j + 1) }
 }
 
 fn same_type(ps: seq<typed.TParam>, vs: seq<eval.Value>, t: typed.Ty, k: nat) -> seq<eval.Value>

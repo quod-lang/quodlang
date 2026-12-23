@@ -81,6 +81,7 @@ install. Save the program of step 2 as `delivery.quod` in that folder, open a te
 ```
 ./quod check delivery.quod
 ./quod examples delivery.quod
+./quod run delivery.quod --function delivery_fee -- 3000
 ./quod build delivery.quod --target python
 ```
 
@@ -94,6 +95,8 @@ In PowerShell, write `.\quod` instead of `./quod`. On macOS, first run `xattr -d
     total = 5001  ->  0
     total = 4999  ->  490
 ```
+
+`run` calls your function with the values after `--`, one per parameter, and prints `490` here. Try yours: `5000`, `-1`, `49.90`.
 
 `build` writes `delivery.py`, an ordinary module:
 
@@ -114,7 +117,8 @@ print(delivery_fee(5000))  # 0
 | 15% of an amount | `total * 15 / 100`. For amounts that are not negative, `/` drops the remainder: if your rule rounds another way, say so in the promise. |
 | `total >= 5000 => ...` | "Then" is written `==>`. |
 | `fee += 1000` | `fee = fee + 1000`, with `fee` declared by `let mut fee = ...`. |
-| Code that looks right, and a promise that "cannot be proved" | Look at the counterexample: two of your promises may contradict each other. "Free for members" and "€4.90 below €50" cannot both hold for a member who orders for €30. |
+| Code that looks right, and a promise that "cannot be proved" | Follow your code by hand with the values of the counterexample, and compare with the promise: one of the two is not what you meant. |
+| "the contract contradicts itself" | Your code is not at fault: two promises cannot both hold. "Free for members" and "€4.90 below €50" conflict for a member who orders for €30. Say which one wins: `!member && total < 5000 ==> result == 490`. |
 
 ## Next
 

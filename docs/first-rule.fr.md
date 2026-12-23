@@ -82,6 +82,7 @@ terminal, et lancez :
 ```
 ./quod check delivery.quod
 ./quod examples delivery.quod
+./quod run delivery.quod --function delivery_fee -- 3000
 ./quod build delivery.quod --target python
 ```
 
@@ -95,6 +96,8 @@ Dans PowerShell, écrivez `.\quod` au lieu de `./quod`. Sous macOS, lancez d'abo
     total = 5001  ->  0
     total = 4999  ->  490
 ```
+
+`run` appelle votre fonction avec les valeurs placées après `--`, une par paramètre, et affiche ici `490`. Essayez les vôtres : `5000`, `-1`, `49.90`.
 
 `build` écrit `delivery.py`, un module ordinaire :
 
@@ -115,7 +118,8 @@ print(delivery_fee(5000))  # 0
 | 15 % d'un montant | `total * 15 / 100`. Pour des montants positifs ou nuls, `/` laisse tomber le reste : si votre règle arrondit autrement, dites-le dans la promesse. |
 | `total >= 5000 => ...` | « Alors » s'écrit `==>`. |
 | `fee += 1000` | `fee = fee + 1000`, avec `fee` déclaré par `let mut fee = ...`. |
-| Un code qui paraît juste, et une promesse qui « cannot be proved » | Regardez le contre-exemple : deux de vos promesses se contredisent peut-être. « Gratuit pour les abonnés » et « 4,90 € sous 50 € » ne peuvent pas être vraies toutes les deux pour un abonné qui commande pour 30 €. |
+| Un code qui paraît juste, et une promesse qui « cannot be proved » | Suivez votre code à la main avec les valeurs du contre-exemple, et comparez avec la promesse : l'un des deux ne dit pas ce que vous vouliez. |
+| « the contract contradicts itself » | Votre code n'y est pour rien : deux promesses ne peuvent pas être vraies ensemble. « Gratuit pour les abonnés » et « 4,90 € sous 50 € » se contredisent pour un abonné qui commande pour 30 €. Dites laquelle l'emporte : `!member && total < 5000 ==> result == 490`. |
 
 ## Ensuite
 
