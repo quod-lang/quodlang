@@ -1,0 +1,9 @@
+// Both functions are wrong, and neither contract contradicts itself. The mistake of `double` is told; what the solver
+// is told of it is false, and must not make the contract of g impossible.
+fn double(x: int) -> int
+  ensures result == 2 * x
+{ x + x + 1 }
+
+fn g(x: int) -> int
+  ensures result == double(x) + 1
+{ double(x) + 2 }

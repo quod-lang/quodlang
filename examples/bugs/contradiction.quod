@@ -1,0 +1,12 @@
+// Two promises that cannot both be kept: a member who orders for less than 50.00 must pay nothing, and 4.90.
+// The code is not at fault: `quod check` says that the contract contradicts itself, for which order, and names
+// the two clauses. (Amounts are in cents.)
+
+fn delivery_fee(total: int, member: bool) -> int
+  requires total >= 0
+  ensures member ==> result == 0
+  ensures total < 5000 ==> result == 490
+  ensures total >= 5000 ==> result == 0
+{
+  if member || total >= 5000 { 0 } else { 490 }
+}

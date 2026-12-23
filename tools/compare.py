@@ -27,7 +27,11 @@ def programs():
         return tests
     if "tests/examples" in sys.argv:
         return shown()
-    tests += [] if "--fsharp" in sys.argv else shown()
+    # contracts that contradict themselves, and mistakes that must not be called so: not in the F# compiler
+    contracts = sorted("tests/contracts/" + f for f in os.listdir(os.path.join(ROOT, "tests", "contracts")) if f.endswith(".quod"))
+    if "tests/contracts" in sys.argv:
+        return contracts
+    tests += [] if "--fsharp" in sys.argv else contracts + shown()
     return tests + sorted(f for f in examples if ".quod-cache" not in f) + [f for f in tracked[:44] if everything or "/rotate__quod-mcp" not in f]
 
 

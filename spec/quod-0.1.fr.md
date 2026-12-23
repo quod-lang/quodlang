@@ -578,6 +578,12 @@ Ce dont une preuve a besoin au-delà des contrats s'écrit dans le code, et se v
   les deux résultats), sans avoir à exécuter la fonction. `unknown` : ⚠️ non conclu (un
   avertissement, pas une erreur).
 - Une fonction sous-spécifiée ne compile pas, sauf liberté déclarée avec `loose`.
+- **Aucun résultat possible** (ajouté après la 1.5.1) : quand le code rompt un `ensures` sur une entrée, le compilateur demande à
+  Z3 si un résultat pourrait satisfaire le contrat pour cette entrée. Quand il est prouvé qu'aucun ne
+  le peut, le contrat est `contradictory` : c'est dit à la place de l'échec, avec les clauses en
+  conflit, car le code n'y est pour rien. Un tel contrat ne compile pas, même avec
+  `--runtime-checks`. Rien n'est dit quand une entrée contient une map ou un set, ni quand le contrat
+  repose sur une fonction non prouvée.
 - Les clauses `property` ne font pas partie du contrat que ce contrôle examine : elles énoncent des
   faits sur une définition, qui détermine le résultat.
 - Un `loose` qui déclare tout résultat acceptable est un **avertissement** (`loose-accepts-all`) :
@@ -665,7 +671,7 @@ Lisibles par un humain par défaut, en JSON avec `--json`. Une entrée par const
 {
   "file": "sums.quod", "fn": "sum_to", "line": 7, "col": 3, "endLine": 7, "endCol": 30,
   "kind": "proof | completeness | type | syntax | contract | loose | review",
-  "status": "refuted | underspecified | inconclusive | not-attempted | error | ...",
+  "status": "refuted | underspecified | contradictory | inconclusive | not-attempted | error | ...",
   "severity": "error | warning | note",
   "property": "invariant #2 is preserved by the loop body",
   "counterexample": { "n": "2" },
@@ -677,7 +683,7 @@ Lisibles par un humain par défaut, en JSON avec `--json`. Une entrée par const
 ```
 
 - `counterexample` (une obligation de preuve) : les entrées qui la violent. `witness` (complétude) :
-  l'entrée et les deux résultats différents que le contrat accepte.
+  l'entrée et les deux résultats différents que le contrat accepte (l'entrée seule quand il est `contradictory`).
 - `evidence`, avec un contre-exemple : `run` (la fonction a été exécutée sur ces entrées et
   l'obligation a été violée : c'est certain), `unconfirmed`, `solver`. Un modèle trouvé par le
   solveur est exécuté lui aussi : si l'obligation est violée, l'`evidence` est `run` ; si

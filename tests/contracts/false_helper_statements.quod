@@ -1,0 +1,13 @@
+// As false_helper.quod, through a function in between.
+fn double(x: int) -> int
+  ensures result == 2 * x
+{ x + x + 1 }
+
+fn twice(x: int) -> int { double(double(x)) }
+
+fn g(x: int) -> int
+  ensures result == twice(x) + 1
+{
+  let y = twice(x);
+  return y + 2;
+}

@@ -1,0 +1,8 @@
+// Clauses 2 and 3 conflict when b is negative; the others are not named.
+fn f(a: int, b: int) -> int
+  ensures result >= a
+  ensures result <= b
+  ensures result >= 0
+  ensures a <= b && a >= 0 ==> result == a
+  ensures a <= b && a < 0 && b >= 0 ==> result == 0
+{ if a >= 0 { a } else { 0 } }

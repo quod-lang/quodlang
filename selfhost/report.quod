@@ -312,7 +312,8 @@ fn summary(r: Report) -> string {
   + counted(", ", errors(r.diags, "proof", "inconclusive", [], 0), " not proved (inconclusive: no counterexample either)")
   + counted(", ", r.not_attempted, " not attempted (time budget used up)")
   + "; " + strings.int_to_string(r.determined) + " of " + strings.int_to_string(r.with_contract) + " contract(s) determine their result"
-  + counted(", ", errors(r.diags, "completeness", "", ["loose-accepts-all"], 0), " underspecified")
+  + counted(", ", errors(r.diags, "completeness", "", ["loose-accepts-all", "contradictory"], 0), " underspecified")
+  + counted(", ", errors(r.diags, "", "contradictory", [], 0), " contradictory")
   + counted(", ", errors(r.diags, "", "loose-accepts-all", [], 0), " with a 'loose' that accepts every result")
   + list_of("; contracts: ", styles(r))
   + counted("; ", r.lemmas, " lemma(s)")

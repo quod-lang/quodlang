@@ -3856,6 +3856,22 @@ fn comp_verdict(f: typed.TFn, answer: string, witness: seq<Pair>, timeout: nat) 
   }
 }
 
+// No result satisfies these clauses (their numbers, from 1) for this input: no code can keep the contract.
+fn contradiction(f: typed.TFn, clauses: seq<nat>, input: seq<Pair>) -> Diag {
+  Diag(f.start, f.stop, f.name, "the contract determines a unique result", "contradictory",
+       (if len(clauses) == 1 { "the contract asks for the impossible: no result can satisfy ensures #" + strings.int_to_string(clauses[0]) + " for the input below" }
+        else { "the contract contradicts itself: no result can satisfy " + clause_list(clauses, 0) + " together for the input below" })
+       + ", so no code can keep it. Change what the contract says for this input, or exclude the input with 'requires'",
+       input, "", "")
+}
+
+fn clause_list(clauses: seq<nat>, k: nat) -> string
+  decreases len(clauses) - k
+{
+  if k >= len(clauses) { "" }
+  else { (if k == 0 { "" } else if k + 1 == len(clauses) { " and " } else { ", " }) + "ensures #" + strings.int_to_string(clauses[k]) + clause_list(clauses, k + 1) }
+}
+
 fn loose_witness(f: typed.TFn, witness: seq<Pair>) -> option.Option<Diag> {
   if len(witness) == 0 { option.None }
   else {

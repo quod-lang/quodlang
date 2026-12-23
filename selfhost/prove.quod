@@ -602,6 +602,156 @@ fn completeness(p: process.Process, c: clock.Clock, r: Run, cx: smt.Ctx, v: smt.
   return (free.0, free.1, free.2 with { z3: closed, li: len(t.v.lines), qi: len(t.v.queries) }, t.v, a.3 == "unsat");
 }
 
+// The first postcondition of the function that a run was seen to break (its place in ds, len(ds) if none)
+fn broken_promise(ds: seq<smt.Diag>, name: string, k: nat) -> nat
+  decreases len(ds) - k
+{
+  if k >= len(ds) { len(ds) }
+  else if ds[k].fn_name == name && ds[k].evidence == "run" && strings.starts_with(ds[k].label, "postcondition (ensures #") { k }
+  else { broken_promise(ds, name, k + 1) }
+}
+
+// The clauses from the k-th, without the one of number `but` (0: with all of them)
+fn kept(post: seq<typed.TExpr>, numbers: seq<nat>, but: nat, k: nat) -> seq<typed.TExpr>
+  decreases len(numbers) - k
+{
+  if k >= len(numbers) { [] }
+  else if numbers[k] == but || numbers[k] < 1 || numbers[k] > len(post) { kept(post, numbers, but, k + 1) }
+  else { [post[numbers[k] - 1]] + kept(post, numbers, but, k + 1) }
+}
+
+fn numbers_but(numbers: seq<nat>, but: nat, k: nat) -> seq<nat>
+  decreases len(numbers) - k
+{
+  if k >= len(numbers) { [] } else { (if numbers[k] == but { [] } else { [numbers[k]] }) + numbers_but(numbers, but, k + 1) }
+}
+
+fn numbers_to(n: nat) -> seq<nat>
+  decreases n
+{
+  if n == 0 { [] } else { numbers_to(n - 1) + [n] }
+}
+
+// Is it proved that no result satisfies the contract of f (which has no `loose`)?
+fn impossible(p: process.Process, c: clock.Clock, r: Run, cx: smt.Ctx, v: smt.V, f: typed.TFn) -> (process.Process, clock.Clock, Run, smt.V, bool)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.proved >= r.proved
+  loose (a, b) => true
+{
+  let t = smt.completeness(cx, v, f, r.timeout);
+  let d = drain(p, c, r, t.v);
+  let n = without_result(d.0, d.1, d.2);
+  let r1 = n.2 with { li: len(t.v.lines), qi: len(t.v.queries) };
+  return (n.0, n.1, r1, t.v, n.3);
+}
+
+// After the commands of smt.completeness: out of the frame that says that two results differ, are the facts of these
+// results impossible? Out of both frames at the end.
+fn without_result(p: process.Process, c: clock.Clock, r: Run) -> (process.Process, clock.Clock, Run, bool)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.proved == r.proved
+  loose (a, b) => true
+{
+  let outer = solver.pop(r.z3);
+  let a = solver.check(p, c, outer);
+  let closed = solver.pop(a.2);
+  return (a.0, a.1, r with { z3: closed }, a.3 == "unsat");
+}
+
+// The clauses of g that conflict: each is left out in turn, for good when the others are enough.
+fn conflicting(p: process.Process, c: clock.Clock, r: Run, cx: smt.Ctx, v: smt.V, g: typed.TFn) -> (process.Process, clock.Clock, Run, smt.V, seq<nat>)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.proved >= r.proved
+  loose (a, b) => true
+{
+  let mut q = p;
+  let mut d = c;
+  let mut s = r;
+  let mut w = v;
+  let mut numbers = numbers_to(len(g.post));
+  let mut k: nat = 1;
+  while k <= len(g.post)
+    invariant process.ran(q) == process.ran(p)
+    invariant s.proved >= r.proved
+    decreases len(g.post) + 1 - k
+  {
+    let fewer = g with { post: kept(g.post, numbers, k, 0) };
+    let x = impossible(q, d, s, cx, w, fewer);
+    q = x.0;
+    d = x.1;
+    s = x.2;
+    w = x.3;
+    if x.4 {
+      numbers = numbers_but(numbers, k, 0);
+    }
+    k = k + 1;
+  }
+  return (q, d, s, w, numbers);
+}
+
+// Has the contract of g no result, though its input is possible without the ensures? (From false facts, anything would
+// follow.) Then the clauses that conflict, [] otherwise.
+fn conflict(p: process.Process, c: clock.Clock, r: Run, cx: smt.Ctx, v: smt.V, g: typed.TFn) -> (process.Process, clock.Clock, Run, smt.V, seq<nat>)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.proved >= r.proved
+  loose (a, b) => true
+{
+  let none: seq<nat> = [];
+  let bare = g with { post: [] };
+  let free = impossible(p, c, r, cx, v, bare);
+  if free.4 {
+    return (free.0, free.1, free.2, free.3, none);
+  }
+  let all = impossible(free.0, free.1, free.2, cx, free.3, g);
+  if !all.4 {
+    return (all.0, all.1, all.2, all.3, none);
+  }
+  return conflicting(all.0, all.1, all.2, cx, all.3, g);
+}
+
+// The failure of place `at` told as the contradiction of these clauses
+fn told_contradiction(r: Run, f: typed.TFn, at: nat, clauses: seq<nat>) -> Run
+  requires at < len(r.diags)
+  ensures result == (r with { diags: r.diags[..at] + r.diags[at + 1..] + [smt.contradiction(f, clauses, r.diags[at].cex)] })
+{
+  return r with { diags: r.diags[..at] + r.diags[at + 1..] + [smt.contradiction(f, clauses, r.diags[at].cex)] };
+}
+
+fn within(r: Run, ms: nat) -> Run
+  ensures result == (r with { z3: said_from(r.z3, smt.limits(ms), 0) })
+{
+  let s = say(r.z3, smt.limits(ms));
+  return r with { z3: s };
+}
+
+// A postcondition that fails when the code runs may be one that no code can keep: is there a result at all for that
+// input? When it is proved that there is none, this is said instead of the failure, with the clauses that conflict (none
+// of them can be left out). The last of the result: is the contract contradictory?
+fn contradicted(p: process.Process, c: clock.Clock, r: Run, cx: smt.Ctx, v: smt.V, f: typed.TFn) -> (process.Process, clock.Clock, Run, smt.V, bool)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.proved >= r.proved
+  loose (a, b) => true
+{
+  let at = broken_promise(r.diags, f.name, 0);
+  if at >= len(r.diags) {
+    return (p, c, r, v, false);
+  }
+  let input = r.diags[at].cex;
+  match concrete.fixed_at(r.data, r.fns, f with { relax: option.None }, names_of(input, 0), values_of(input, 0)) {
+    None => { return (p, c, r, v, false); }
+    Some(g) => {
+      let brief = within(r, if r.timeout < 2000 { r.timeout } else { 2000 });
+      let x = conflict(p, c, brief, cx, v, g);
+      let usual = within(x.2, r.timeout);
+      if len(x.4) == 0 || at >= len(usual.diags) {
+        return (x.0, x.1, usual, x.3, false);
+      }
+      let told = told_contradiction(usual, f, at, x.4);
+      return (x.0, x.1, told, x.3, true);
+    }
+  }
+}
+
 // What is said of the answer `word` to the completeness check, with two results when there are some.
 fn witnessed(p: process.Process, c: clock.Clock, r: Run, f: typed.TFn, ps: seq<smt.Sym>, word: string) -> (process.Process, clock.Clock, Run)
   ensures process.ran(result.0) == process.ran(p)

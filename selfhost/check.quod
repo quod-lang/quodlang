@@ -928,6 +928,20 @@ fn proved(p: process.Process, c: clock.Clock, j: Job, f: typed.TFn, ending: bool
   return (e.0, e.1, credited(j with { r: told, v: v }, f, j.r.proved));
 }
 
+// The functions with a failure: what the solver is told of them may be false
+fn failed_ones(ds: seq<smt.Diag>, k: nat, acc: set<string>) -> set<string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc }
+  else { failed_ones(ds, k + 1, if ds[k].status == "contradictory" || !of_completeness(ds[k].label) { add(acc, ds[k].fn_name) } else { acc }) }
+}
+
+// May the contract of f be said contradictory? Only when nothing that it rests on has failed, or was not proved.
+fn can_contradict(j: Job, f: typed.TFn) -> bool {
+  !is_open(f) && j.base.settings.only == option.None && j.r.not_attempted == 0
+  && !any_in(style.calls_all(100, f.pre + f.post, 0), style.grow(j.base.prog.fns, failed_ones(j.r.diags, 0, set_of([])), len(j.base.prog.fns) + 1), 0)
+}
+
 // Does the contract of f determine its result?
 fn completed(p: process.Process, c: clock.Clock, j: Job, f: typed.TFn, stopped: bool) -> (process.Process, clock.Clock, Job)
   ensures process.ran(result.0) == process.ran(p)
@@ -937,8 +951,9 @@ fn completed(p: process.Process, c: clock.Clock, j: Job, f: typed.TFn, stopped: 
   if o.1 || stopped {
     return (p, o.0, j with { r: prove.completeness_skipped(j.r, f) });
   }
-  let d = prove.completeness(p, o.0, j.r, j.cx, j.v, f);
-  let more: nat = if d.4 && is_counted(f) && has_contract(j.base.prog.fns, f) && !is_left_open(j.base.prog.fns, f.name) { 1 } else { 0 };
+  let d0 = prove.completeness(p, o.0, j.r, j.cx, j.v, f);
+  let d = if can_contradict(j, f) { prove.contradicted(d0.0, d0.1, d0.2, j.cx, d0.3, f) } else { (d0.0, d0.1, d0.2, d0.3, false) };
+  let more: nat = if d0.4 && !d.4 && is_counted(f) && has_contract(j.base.prog.fns, f) && !is_left_open(j.base.prog.fns, f.name) { 1 } else { 0 };
   return (d.0, d.1, credited(j with { r: d.2, v: d.3, determined: j.determined + more }, f, j.r.proved));
 }
 

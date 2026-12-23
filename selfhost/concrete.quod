@@ -2033,6 +2033,120 @@ fn replayed(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed
   }
 }
 
+// --- a contract that contradicts itself, for one input ------------------------------------------
+
+// f for these inputs only (as shown): each parameter equal to its value is added to the requires. None when an input
+// is missing, does not satisfy the requires, or holds a map or a set.
+fn fixed_at(data: map<string, typed.Data>, fns: map<string, typed.TFn>, f: typed.TFn, names: seq<string>, shown: seq<string>) -> option.Option<typed.TFn> {
+  if len(names) != len(f.params) { option.None }
+  else {
+    match model_inputs(data, f.params, names, shown, 0, []) {
+      Some(vs) =>
+        match requires_true(eval.Cx(data, fns, false, 0, [], 1000000), f.pre, 0, eval.param_env(f.params, vs, 0, map_of([])), eval.fresh()) {
+          Held(ok, _) => if ok { pinned_to(f, literals(data, 100, param_tys(f.params, 0), vs, 0, [])) } else { option.None },
+        },
+      None => option.None,
+    }
+  }
+}
+
+fn pinned_to(f: typed.TFn, values: option.Option<seq<typed.TExpr>>) -> option.Option<typed.TFn> {
+  match values {
+    Some(es) => option.Some(f with { pre: f.pre + equal_to(f.params, es, 0) }),
+    None => option.None,
+  }
+}
+
+// Each parameter equal to its value
+fn equal_to(ps: seq<typed.TParam>, es: seq<typed.TExpr>, k: nat) -> seq<typed.TExpr>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(es) { [] }
+  else {
+    [typed.TExpr(typed.KEq(typed.TExpr(typed.KVar(ps[k].name), ps[k].ty, ps[k].start, ps[k].stop), es[k]), typed.TBool, ps[k].start, ps[k].stop)]
+    + equal_to(ps, es, k + 1)
+  }
+}
+
+// A value, as an expression of the program (None for a map, a set, or a value that is not of the type)
+fn literal(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, v: eval.Value) -> option.Option<typed.TExpr>
+  decreases fuel, 0
+{
+  if fuel == 0 { option.None }
+  else {
+    match v {
+      VInt(n) => option.Some(typed.TExpr(typed.KInt(n), t, 0, 0)),
+      VBool(b) => option.Some(typed.TExpr(typed.KBool(b), t, 0, 0)),
+      VChar(c) => option.Some(typed.TExpr(typed.KInt(c), t, 0, 0)),
+      VSeq(xs) =>
+        match t {
+          TSeq(e) => seq_literal(t, literals(data, fuel - 1, same_ty(e, len(xs)), xs, 0, [])),
+          _ => option.None,
+        },
+      VTuple(xs) =>
+        match t {
+          TTuple(ts) => tuple_literal(t, literals(data, fuel - 1, ts, xs, 0, [])),
+          _ => option.None,
+        },
+      VData(name, xs) =>
+        match t {
+          TData(n) => if n in data { case_literal(data, fuel - 1, t, data[n], name, xs) } else { option.None },
+          _ => option.None,
+        },
+      VMap(_, _) => option.None,
+      VSet(_) => option.None,
+    }
+  }
+}
+
+fn case_literal(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, d: typed.Data, name: string, xs: seq<eval.Value>) -> option.Option<typed.TExpr>
+  decreases fuel, 2
+{
+  if eval.case_index(d, name, 0) < len(d.cases) {
+    cons_literal(t, eval.case_index(d, name, 0), literals(data, fuel, eval.field_tys(d.cases[eval.case_index(d, name, 0)].fields, 0), xs, 0, []))
+  } else { option.None }
+}
+
+fn literals(data: map<string, typed.Data>, fuel: nat, ts: seq<typed.Ty>, vs: seq<eval.Value>, k: nat, acc: seq<typed.TExpr>) -> option.Option<seq<typed.TExpr>>
+  decreases fuel, 1, len(ts) - k
+{
+  if len(ts) != len(vs) { option.None }
+  else if k >= len(ts) { option.Some(acc) }
+  else {
+    match literal(data, fuel, ts[k], vs[k]) {
+      Some(e) => literals(data, fuel, ts, vs, k + 1, acc + [e]),
+      None => option.None,
+    }
+  }
+}
+
+fn same_ty(t: typed.Ty, n: nat) -> seq<typed.Ty>
+  decreases n
+{
+  if n == 0 { [] } else { [t] + same_ty(t, n - 1) }
+}
+
+fn seq_literal(t: typed.Ty, es: option.Option<seq<typed.TExpr>>) -> option.Option<typed.TExpr> {
+  match es {
+    Some(xs) => option.Some(typed.TExpr(typed.KSeq(xs), t, 0, 0)),
+    None => option.None,
+  }
+}
+
+fn tuple_literal(t: typed.Ty, es: option.Option<seq<typed.TExpr>>) -> option.Option<typed.TExpr> {
+  match es {
+    Some(xs) => option.Some(typed.TExpr(typed.KTuple(xs), t, 0, 0)),
+    None => option.None,
+  }
+}
+
+fn cons_literal(t: typed.Ty, case: nat, es: option.Option<seq<typed.TExpr>>) -> option.Option<typed.TExpr> {
+  match es {
+    Some(xs) => option.Some(typed.TExpr(typed.KCons(case, xs), t, 0, 0)),
+    None => option.None,
+  }
+}
+
 // --- completeness: two results the contract accepts ----------------------------------------------
 
 // A candidate of the solver (the inputs, then two results, as shown) confirmed by evaluation: the

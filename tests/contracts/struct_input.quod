@@ -1,0 +1,9 @@
+// A string, a struct and an enum in the input.
+enum Plan { Free, Paid(int) }
+struct User { name: string, plan: Plan }
+fn label(u: User) -> string
+  requires len(u.name) > 0
+  ensures len(result) == len(u.name)
+  ensures u.plan == Free ==> result == "free"
+  ensures u.plan != Free ==> result == u.name
+{ if u.plan == Free { "free" } else { u.name } }

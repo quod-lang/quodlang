@@ -1,0 +1,9 @@
+// `double` is wrong for 1000 only, and g for every input: the code of g fails on inputs where `double` is right. Its
+// contract has a result, and must not be called contradictory.
+fn double(x: int) -> int
+  ensures result == 2 * x
+{ if x == 1000 { 0 } else { x + x } }
+
+fn g(x: int) -> int
+  ensures result == double(x) + 1
+{ double(x) + 2 }

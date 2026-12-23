@@ -33,6 +33,9 @@ fn relying(p: typed.TProgram, failed: set<string>) -> seq<string> {
 fn unproved(r: report.Report, p: typed.TProgram, runtime_checks: bool) -> option.Result<seq<string>, string> {
   let names = relying(p, failing(r.diags, 0, set_of([])));
   if has_error(r.diags, "contract", 0) { option.Err("not built: --require-contracts refuses a contract, as said above") }
+  else if report.errors(r.diags, "", "contradictory", [], 0) > 0 {
+    option.Err("not built: a contract that contradicts itself cannot be compiled, since no code can keep it (fix it, or exclude the input with 'requires')")
+  }
   else if has_error(r.diags, "completeness", 0) {
     option.Err("not built: an underspecified contract cannot be compiled (fix it, or declare the freedom with 'loose')")
   }

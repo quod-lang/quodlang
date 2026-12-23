@@ -603,6 +603,11 @@ What a proof needs beyond the contracts is written in the code, and checked like
   and the two results), with no need to run the function. `unknown`: ⚠️ inconclusive (a warning,
   not an error).
 - An underspecified function does not compile, unless its freedom is declared with `loose`.
+- **No result at all** (added after 1.5.1): when the code breaks an `ensures` on an input, the compiler asks Z3 whether any
+  result could satisfy the contract for that input. When it is proved that none can, the contract
+  is `contradictory`: this is reported instead of the failure, with the clauses that conflict, since
+  the code is not at fault. Such a contract does not compile, even with `--runtime-checks`. Nothing
+  is said when an input holds a map or a set, or when the contract rests on a function not proved.
 - `property` clauses are not part of the contract that the check looks at: they state facts about a
   definition, which determines the result.
 - A `loose` that declares every result acceptable is a **warning** (`loose-accepts-all`): a
@@ -691,7 +696,7 @@ Human-readable by default, JSON with `--json`. One entry per finding:
 {
   "file": "sums.quod", "fn": "sum_to", "line": 7, "col": 3, "endLine": 7, "endCol": 30,
   "kind": "proof | completeness | type | syntax | contract | loose | review",
-  "status": "refuted | underspecified | inconclusive | not-attempted | error | ...",
+  "status": "refuted | underspecified | contradictory | inconclusive | not-attempted | error | ...",
   "severity": "error | warning | note",
   "property": "invariant #2 is preserved by the loop body",
   "counterexample": { "n": "2" },
@@ -703,7 +708,7 @@ Human-readable by default, JSON with `--json`. One entry per finding:
 ```
 
 - `counterexample` (a proof obligation): the inputs that break it. `witness` (completeness): the
-  input and the two different results the contract accepts.
+  input and the two different results the contract accepts (the input alone when it is `contradictory`).
 - `evidence`, with a counterexample: `run` (the function was run on these inputs and the
   obligation broke: certain), `unconfirmed`, `solver`. A model the solver finds is run too: if the
   obligation breaks, the evidence is `run`; if the run breaks nothing, the model is a state the code

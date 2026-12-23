@@ -1,0 +1,4 @@
+// One clause is enough: a nat is never negative.
+fn f(x: int) -> nat
+  ensures result == x
+{ if x < 0 { 0 } else { x } }
