@@ -1,0 +1,8 @@
+// Not proved: nothing of it runs.
+fn delivery_fee(total: int) -> int
+  requires total >= 0
+  ensures total >= 5000 ==> result == 0
+  ensures total < 5000 ==> result == 490
+{
+  if total > 5000 { 0 } else { 490 }
+}

@@ -1,0 +1,241 @@
+// `quod run FILE --function NAME -- VALUES`: one function of a proved program, called with values given on the command
+// line. A value is written as in Quod, which is also how a counterexample shows it: 3000, true, [1, 2], Gold,
+// User("Ana", Gold), option.Some(3), map_of([(1, 2)]). A string is the argument itself, without quotes.
+
+import codegen
+import eval
+import lexer
+import mcp
+import option
+import parser
+import strings
+import tree
+import typecheck
+import typed
+import values
+
+// --- a value from its text ---------------------------------------------------------------------
+
+// The value that the expression writes, or None: names and calls are taken as cases, and the type says after
+// whether they are.
+fn value_of(fuel: nat, e: tree.Expr) -> option.Option<eval.Value>
+  decreases fuel, 0
+{
+  if fuel == 0 { option.None }
+  else {
+    match e.kind {
+      EInt(n) => option.Some(eval.VInt(n)),
+      EBool(b) => option.Some(eval.VBool(b)),
+      EChar(c) => option.Some(eval.VChar(code(c))),
+      EStr(s) => option.Some(values.of_text(s)),
+      EVar(n) => option.Some(eval.VData(n, [])),
+      EField(m, n) => of_module(m, n),
+      EUnary(op, x) => if op == "-" { opposite(value_of(fuel - 1, x)) } else { option.None },
+      ESeq(xs) => values.sequence(values_of(fuel - 1, xs, 0, [])),
+      ETuple(xs) => values.tuple(values_of(fuel - 1, xs, 0, [])),
+      ECall(n, xs) => made(n, values_of(fuel - 1, xs, 0, [])),
+      _ => option.None,
+    }
+  }
+}
+
+fn values_of(fuel: nat, es: seq<tree.Expr>, k: nat, acc: seq<eval.Value>) -> option.Option<seq<eval.Value>>
+  decreases fuel, 1, len(es) - k
+{
+  if k >= len(es) { option.Some(acc) }
+  else {
+    match value_of(fuel, es[k]) {
+      Some(v) => values_of(fuel, es, k + 1, acc + [v]),
+      None => option.None,
+    }
+  }
+}
+
+// A case without a value of an imported module: `option.None`
+fn of_module(m: tree.Expr, name: string) -> option.Option<eval.Value> {
+  match m.kind {
+    EVar(a) => option.Some(eval.VData(a + "." + name, [])),
+    _ => option.None,
+  }
+}
+
+fn opposite(v: option.Option<eval.Value>) -> option.Option<eval.Value> {
+  match v {
+    Some(x) => match x { VInt(n) => option.Some(eval.VInt(-n)), _ => option.None },
+    None => option.None,
+  }
+}
+
+// A map, a set, or a case with its values
+fn made(name: string, given: option.Option<seq<eval.Value>>) -> option.Option<eval.Value> {
+  match given {
+    None => option.None,
+    Some(vs) =>
+      if name == "map_of" || name == "set_of" { if len(vs) == 1 { collected(name, vs[0]) } else { option.None } }
+      else { option.Some(eval.VData(name, vs)) },
+  }
+}
+
+fn collected(name: string, v: eval.Value) -> option.Option<eval.Value> {
+  match v {
+    VSeq(xs) => if name == "set_of" { option.Some(eval.VSet(values.elements(xs, 0, []))) } else if all_pairs(xs, 0) { values.map_read(option.Some(xs)) } else { option.None },
+    _ => option.None,
+  }
+}
+
+fn all_pairs(xs: seq<eval.Value>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k >= len(xs) || (is_pair(xs[k]) && all_pairs(xs, k + 1))
+}
+
+fn is_pair(v: eval.Value) -> bool {
+  match v {
+    VTuple(xs) => len(xs) == 2,
+    _ => false,
+  }
+}
+
+fn written(s: string) -> option.Option<eval.Value> {
+  read_all(lexer.lex(s), len(s))
+}
+
+fn read_all(toks: seq<lexer.Token>, size: nat) -> option.Option<eval.Value> {
+  if len(toks) > 0 && option.is_some(parser.bad(toks[len(toks) - 1])) { option.None }
+  else { whole(toks + [lexer.Token(lexer.End, size, size)]) }
+}
+
+fn whole(ts: seq<lexer.Token>) -> option.Option<eval.Value>
+  requires parser.ok(ts)
+{
+  match parser.expr(ts, 0) {
+    Got(e, n) => if n == len(ts) - 1 { value_of(values.deep(), e) } else { option.None },
+    Stuck(_, _) => option.None,
+  }
+}
+
+fn read(t: typed.Ty, s: string) -> option.Option<eval.Value> {
+  if t == values.text_ty() { option.Some(values.of_text(s)) }
+  else if t == typed.TChar && len(s) == 1 { option.Some(eval.VChar(code(s[0]))) }
+  else { written(s) }
+}
+
+// --- what is wrong with the values -------------------------------------------------------------
+
+fn field_texts(fs: seq<typed.DField>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k].name + ": " + codegen.ty_text(fs[k].ty)] + field_texts(fs, k + 1) }
+}
+
+fn case_texts(d: typed.Data, k: nat) -> seq<string>
+  decreases len(d.cases) - k
+{
+  if k >= len(d.cases) { [] }
+  else {
+    [d.cases[k].name + (if len(d.cases[k].fields) == 0 { "" } else { "(" + strings.join(field_texts(d.cases[k].fields, 0), ", ") + ")" })]
+      + case_texts(d, k + 1)
+  }
+}
+
+// The shells take the quotes away from an argument that is not quoted itself: said when the value has a string
+fn quoted(cases: string) -> string {
+  cases + (if strings.find(cases, "string") >= 0 { ", with a string between double quotes" } else { "" })
+}
+
+// How a value of the type is written, or ""
+fn way(data: map<string, typed.Data>, t: typed.Ty, s: string) -> string {
+  match t {
+    TBool => ": write true or false",
+    TSeq(_) => ": write a sequence as [1, 2]",
+    TMap(_, _) => ": write a map as map_of([(1, 2)])",
+    TSet(_) => ": write a set as set_of([1, 2])",
+    TTuple(_) => ": write a tuple as (1, 2)",
+    TData(n) => if n in data { ": write " + quoted(strings.join(case_texts(data[n], 0), " or ")) } else { "" },
+    TNat => ": a nat is a whole number, 0 or more",
+    _ => if (strings.find(s, ".") >= 0) || (strings.find(s, ",") >= 0) { ": Quod has whole numbers only, so count in the smallest unit (cents, minutes)" } else { "" },
+  }
+}
+
+fn param_names(ps: seq<typed.TParam>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { ["<" + ps[k].name + ">"] + param_names(ps, k + 1) }
+}
+
+fn takes(path: string, f: typed.TFn) -> string {
+  if len(f.params) == 0 { "'" + f.name + "' takes no value: quod run " + path + " --function " + f.name }
+  else {
+    "'" + f.name + "' takes " + strings.int_to_string(len(f.params)) + " value(s), " + strings.join(mcp.param_texts(f.params, 0), ", ")
+      + ": quod run " + path + " --function " + f.name + " -- " + strings.join(param_names(f.params, 0), " ")
+  }
+}
+
+fn all_read(data: map<string, typed.Data>, ps: seq<typed.TParam>, args: seq<string>, k: nat, acc: seq<eval.Value>) -> option.Result<seq<eval.Value>, string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(args) { option.Ok(acc) }
+  else {
+    match read(ps[k].ty, args[k]) {
+      Some(v) =>
+        if eval.fits(data, values.deep(), ps[k].ty, v) { all_read(data, ps, args, k + 1, acc + [v]) }
+        else { option.Err(unfit(data, ps[k], args[k])) },
+      None => option.Err(unfit(data, ps[k], args[k])),
+    }
+  }
+}
+
+fn unfit(data: map<string, typed.Data>, p: typed.TParam, s: string) -> string {
+  "'" + p.name + "' is not " + mcp.a_type(p.ty) + ": " + s + way(data, p.ty, s)
+}
+
+// --- the call ----------------------------------------------------------------------------------
+
+// What the function returns, written as in Quod; or the exit code and why not: 2 when the values are not ones that it
+// takes, 1 when it does not end.
+fn call(cx: eval.Cx, path: string, f: typed.TFn, args: seq<string>) -> option.Result<string, (int, string)> {
+  if len(args) != len(f.params) { option.Err((2, takes(path, f))) }
+  else {
+    match all_read(cx.data, f.params, args, 0, []) {
+      Err(why) => option.Err((2, why)),
+      Ok(vs) => allowed(cx, f, vs, eval.param_env(f.params, vs, 0, map_of([]))),
+    }
+  }
+}
+
+// The caller owes the `requires`: no proof made here covers values that break them.
+fn allowed(cx: eval.Cx, f: typed.TFn, vs: seq<eval.Value>, env: map<string, eval.Value>) -> option.Result<string, (int, string)> {
+  let no = mcp.first_false(cx, f.pre, 0, env);
+  if no < len(f.pre) {
+    option.Err((2, "'" + f.name + "' does not take these values: "
+      + (if values.holds(cx, f.pre[no], env) == option.Some(false) { "they break" } else { "this could not be computed for them:" })
+      + " requires " + typecheck.etext(cx.data, f.pre[no])))
+  }
+  else { said(f, eval.run(cx, values.deep(), f, vs, eval.fresh())) }
+}
+
+fn said(f: typed.TFn, r: eval.R) -> option.Result<string, (int, string)> {
+  match r {
+    Ok(v, _) => option.Ok(text(f, v)),
+    Returned(v, _, _, _) => option.Ok(text(f, v)),
+    Broken(label, _, _, _) => option.Err((1, "'" + f.name + "' stopped: " + label)),
+    Cannot(why, _) => option.Err((1, "could not run '" + f.name + "': " + why)),
+  }
+}
+
+fn text(f: typed.TFn, v: eval.Value) -> string {
+  if f.ret == values.text_ty() && v == eval.VSeq([]) { "\"\"" } else { eval.value_text(values.deep(), v) }
+}
+
+// The functions that a person may name: those of the file, without the hidden ones
+fn callable(fs: seq<typed.TFn>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else { (if fs[k].is_lemma || (strings.find(fs[k].name, "$") >= 0) || (strings.find(fs[k].name, ".") >= 0) { [] } else { [fs[k].name] }) + callable(fs, k + 1) }
+}
+
+fn missing(path: string, fs: seq<typed.TFn>, name: string) -> string {
+  path + " has no function '" + name + "' to run"
+    + (if len(callable(fs, 0)) == 0 { "" } else { ": name one of its functions with --function (" + strings.join(callable(fs, 0), ", ") + "), and give its values after --" })
+}

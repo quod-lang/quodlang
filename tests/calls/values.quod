@@ -1,0 +1,60 @@
+// Called by tools/calls.py with `quod run FILE --function NAME -- VALUES`.
+import option
+
+enum Tier { Free, Gold }
+
+struct User { name: string, tier: Tier }
+
+fn delivery_fee(total: int) -> int
+  requires total >= 0
+  ensures total >= 5000 ==> result == 0
+  ensures total < 5000 ==> result == 490
+{
+  if total >= 5000 { 0 } else { 490 }
+}
+
+fn price(total: nat, tier: Tier, first: bool) -> int {
+  if first || tier == Gold { 0 } else { total }
+}
+
+fn upgraded(u: User) -> User {
+  u with { tier: Gold }
+}
+
+fn shout(s: string) -> string {
+  s + "!"
+}
+
+fn sum(xs: seq<int>, k: nat) -> int
+  decreases len(xs) - k
+{
+  if k >= len(xs) { 0 } else { xs[k] + sum(xs, k + 1) }
+}
+
+fn or_zero(o: option.Option<int>) -> int {
+  option.value_or(o, 0)
+}
+
+fn look(m: map<int, string>, k: int) -> string {
+  if k in m { m[k] } else { "" }
+}
+
+fn small(x: i32) -> i32 {
+  x
+}
+
+fn swap(p: (int, bool)) -> (bool, int) {
+  (p.1, p.0)
+}
+
+fn has(s: set<int>, x: int) -> bool {
+  x in s
+}
+
+fn answer() -> int {
+  42
+}
+
+fn initial(c: char) -> char {
+  c
+}

@@ -2,6 +2,7 @@
 // said; the files are those of --files, written back at the end. The evaluator is pure: at a call to a capability that has
 // not been answered yet it stops, the call is made here, and the program runs again from the start with one answer more.
 // What it does is the same up to there, for it is a function of its inputs and of the answers.
+import calling
 import capabilities
 import cli
 import clock
@@ -92,6 +93,17 @@ fn without_code(ts: seq<typed.Ty>) -> seq<typed.Ty> {
 fn is_runnable(f: typed.TFn) -> bool {
   (len(f.params) > 0 || is_code(f.ret)) && all_capabilities(without_arguments(param_types(f.params, 0)), 0)
     && all_capabilities(without_code(parts(f.ret)), 0) && (len(without_code(parts(f.ret))) > 0 || len(parts(f.ret)) == 1)
+}
+
+// Called with the values of the command line: it takes no capability, and it is not a `main` that runs as a program
+fn is_called(f: typed.TFn) -> bool {
+  no_capability(param_types(f.params, 0), 0) && !(f.name == "main" && is_runnable(f))
+}
+
+fn no_capability(ts: seq<typed.Ty>, k: nat) -> bool
+  decreases len(ts) - k
+{
+  k >= len(ts) || (capability(ts[k]) == "" && no_capability(ts, k + 1))
 }
 
 fn wants(f: typed.TFn, name: string) -> bool {
@@ -864,15 +876,37 @@ fn initial(f: files.Files, w: World, o: cli.Opts, g: typed.TFn) -> (files.Files,
   }
 }
 
+fn context(p: typed.TProgram) -> eval.Cx {
+  eval.Cx(codegen.data_map(p.types, 0, map_of([])), fn_map(p.fns, 0, map_of([])), false, 0, [], no_end())
+}
+
+// What the function returns, on the standard output, or why it was not called
+fn called(c: console.Console, p: typed.TProgram, path: string, g: typed.TFn, args: seq<string>) -> (console.Console, int) {
+  match calling.call(context(p), path, g, args) {
+    Ok(said) => {
+      let d = console.say(c, said);
+      return (d, 0);
+    }
+    Err(e) => {
+      let d = console.say_error(c, "error: " + e.1);
+      return (d, e.0);
+    }
+  }
+}
+
 // Runs the function `name` of a proved program; the exit code
 fn run(c: console.Console, f: files.Files, tools: process.Process, guest: process.Process, t: clock.Clock, r: rand.Rand, w: World, o: cli.Opts, path: string, p: typed.TProgram, name: string) -> (console.Console, files.Files, int)
 {
   match find(p.fns, name, 0) {
     None => {
-      let d = console.say_error(c, "error: " + path + " has no function '" + name + "' to run (quod run FILE [--function NAME] [--files DIR])");
+      let d = console.say_error(c, "error: " + calling.missing(path, p.fns, name));
       return (d, f, 2);
     }
     Some(g) => {
+      if is_called(g) {
+        let d = called(c, p, path, g, o.program_args);
+        return (d.0, f, d.1);
+      }
       if !is_runnable(g) {
         let d = console.say_error(c, not_runnable(name));
         return (d, f, 2);
@@ -887,7 +921,7 @@ fn run(c: console.Console, f: files.Files, tools: process.Process, guest: proces
           let d = with_input(c, w, g);
           let start = start_values(param_types(g.params, 0), o.program_args, before, d.1, 0);
           // a program runs as long as it needs
-          let cx = eval.Cx(codegen.data_map(p.types, 0, map_of([])), fn_map(p.fns, 0, map_of([])), false, 0, [], no_end());
+          let cx = context(p);
           let e = run_to_end(d.0, tools, guest, t, r, w, o, Program(cx, g, start));
           let l = left_by(e.0, i.0, w, o, before, e.1);
           return (l.0, l.1, l.2);

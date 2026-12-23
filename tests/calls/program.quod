@@ -1,0 +1,14 @@
+// A program: `main` keeps its arguments and its exit code, the other functions are called with values.
+import console
+
+fn double(x: int) -> int {
+  2 * x
+}
+
+fn shown(c: console.Console) -> console.Console {
+  console.say(c, "shown")
+}
+
+fn main(args: seq<string>) -> int {
+  len(args)
+}
