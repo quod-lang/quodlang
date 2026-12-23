@@ -15,6 +15,7 @@ demande qui le contredit plus tard s'arrête là.*
 > **État : Quod 1.5.1, un langage jeune, qui avance.**
 > [Le télécharger](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS ; z3 est inclus), ou
 > [l'essayer dans le navigateur](https://quod-lang.github.io/quodlang/playground/).
+> Première visite ? [Votre première règle](docs/first-rule.fr.md) prend dix minutes, et commence dans le navigateur.
 > **Les retours et les rapports de bogues sont ce qui l'aide le plus.**
 
 ## Ce qui marche aujourd'hui
@@ -227,13 +228,15 @@ Pour surveiller aussi un contrat là où le code s'exécute, `quod build --check
 
 [Télécharger le paquet de votre système](https://github.com/quod-lang/quodlang/releases/latest) (Windows x64, Linux x64, macOS
 sur puce Apple), le décompresser, et lancer `quod` depuis ce dossier : z3 est à côté, rien d'autre
-à installer. `quod` n'est pas dans votre `PATH` : depuis le dossier décompressé, lancez `./quod` (`.\quod` dans PowerShell), ou ajoutez le dossier à votre `PATH`. Les `examples/` ci-dessous sont dans ce dépôt (`git clone`), pas dans le paquet. Sous macOS, les binaires ne sont pas signés : lancer d'abord
+à installer. `quod` n'est pas dans votre `PATH` : depuis le dossier décompressé, lancez `./quod` (`.\quod` dans PowerShell), ou ajoutez le dossier à votre `PATH`. Les `examples/` ci-dessous sont dans le paquet. Sous macOS, les binaires ne sont pas signés : lancer d'abord
 `xattr -d com.apple.quarantine quod z3` dans le dossier.
 
 ```bash
-quod check examples/binary_search.quod
-quod build examples/prefix_sums.quod --target python
+./quod check examples/binary_search.quod
+./quod build examples/prefix_sums.quod --target python
 ```
+
+Puis écrivez la vôtre : [Votre première règle](docs/first-rule.fr.md).
 
 Depuis un agent IA, sans shell : `quod mcp` est un serveur MCP. Le [guide](docs/mcp.fr.md) donne la configuration pour
 chaque agent, et une section à copier dans AGENTS.md. Nous utilisons Quod avec Claude Code et Claude Desktop ; si vous l'essayez avec un

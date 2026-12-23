@@ -29,6 +29,7 @@
   <a class="name" href="./">Quodlang</a>
   <nav>
     <a href="#install">Install</a>
+    <a href="https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md">First rule</a>
     <a href="#agents">For agents</a>
     <a href="compare.html">How it differs</a>
     <a href="faq.html">FAQ</a>
@@ -110,11 +111,12 @@ is just <code>x</code>:</p>
 <h2 id="install">Install</h2>
 <p><a href="https://github.com/quod-lang/quodlang/releases/latest">Download the package</a> for your
 system (Windows x64, Linux x64, macOS on Apple silicon), unpack it and run <code>quod</code> from that folder.</p>
-<pre><code>quod check examples/binary_search.quod
-quod build examples/prefix_sums.quod --target python
-quod run program.quod</code></pre>
-<p>The examples are in the <a href="https://github.com/quod-lang/quodlang/tree/main/examples">repository</a>.
+<pre><code>./quod check examples/binary_search.quod
+./quod build examples/prefix_sums.quod --target python
+./quod run examples/console/hello.quod</code></pre>
+<p>In PowerShell, write <code>.\quod</code>. The examples are in the package.
 On macOS, run <code>xattr -d com.apple.quarantine quod z3</code> in the folder first.</p>
+<p>Then write one of your own: <a href="https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md">your first rule</a> takes ten minutes, and starts in the browser.</p>
 
 <h2 id="agents">For AI agents</h2>
 <p><code>quod mcp</code> is an MCP server: an agent writes Quod, checks it, reads the counterexamples and builds

@@ -155,7 +155,10 @@ jobs:
 
           doc/quod-0.1.md is the language specification (CC BY 4.0: doc/LICENSE).
           z3 ${Z3_VERSION} is next to quod (MIT license: LICENSE-z3.txt). quod is Apache-2.0
-          (LICENSE, NOTICE). Try: quod check examples/binary_search.quod
+          (LICENSE, NOTICE).
+
+          Try, from this folder: ./quod check examples/binary_search.quod  (.\\quod in PowerShell)
+          Your first rule, in ten minutes: https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md
           EOF
           if [ "$RUNNER_OS" = "Windows" ]; then
             7z a -tzip "$pkg.zip" "$pkg" > /dev/null

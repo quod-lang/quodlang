@@ -12,6 +12,7 @@
 
 ## Docs
 
+- [Your first rule](https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md): a ten-minute tutorial, from a contract that says too little to a proved Python function; amounts of money are counted in cents, since Quod has no decimals
 - [Language reference](https://github.com/quod-lang/quodlang/blob/main/spec/quod-0.1.md): the whole language as it exists today (the file name says 0.1, the content is current)
 - [MCP guide](https://github.com/quod-lang/quodlang/blob/main/docs/mcp.md): using Quod from any agent that can start a local MCP server (Claude Code has a plugin; configuration for Codex CLI, Cursor, VS Code, Gemini CLI), and a section to copy into AGENTS.md
 - [README](https://github.com/quod-lang/quodlang/blob/main/README.md): overview, install, what was measured, roadmap

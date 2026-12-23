@@ -15,6 +15,7 @@ contradicts it stops there.*
 > **Status: Quod 1.5.1, a young language that is moving.**
 > [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS; z3 is included), or
 > [try it in the browser](https://quod-lang.github.io/quodlang/playground/).
+> New here? [Your first rule](docs/first-rule.md) takes ten minutes, and starts in the browser.
 > **Feedback and bug reports are what helps it most.**
 
 ## What works today
@@ -218,13 +219,15 @@ When a contract must also be watched where the code runs, `quod build --check-re
 
 [Download the package for your system](https://github.com/quod-lang/quodlang/releases/latest) (Windows x64, Linux x64,
 macOS on Apple silicon), unpack it, and run `quod` from that folder: z3 is next to it, nothing else
-to install. `quod` is not on your `PATH`: from the unpacked folder, run `./quod` (`.\quod` in PowerShell), or add the folder to your `PATH`. The `examples/` below are in this repository (`git clone` it), not in the package. On macOS the binaries are not signed: run `xattr -d com.apple.quarantine quod z3` in
+to install. `quod` is not on your `PATH`: from the unpacked folder, run `./quod` (`.\quod` in PowerShell), or add the folder to your `PATH`. The `examples/` below are in the package. On macOS the binaries are not signed: run `xattr -d com.apple.quarantine quod z3` in
 the folder first.
 
 ```bash
-quod check examples/binary_search.quod
-quod build examples/prefix_sums.quod --target python
+./quod check examples/binary_search.quod
+./quod build examples/prefix_sums.quod --target python
 ```
+
+Then write one of your own: [Your first rule](docs/first-rule.md).
 
 From an AI agent, without a shell: `quod mcp` is an MCP server. The [guide](docs/mcp.md) has the configuration for
 each agent, and a [section to copy into AGENTS.md](docs/mcp.md#for-the-agent-a-section-for-agentsmd-or-claudemd). We use
