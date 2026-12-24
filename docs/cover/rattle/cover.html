@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Who's the boss now?!</title>
+<style>*{margin:0;padding:0}html,body{width:1000px;height:420px;overflow:hidden;background:#0b1020}svg{display:block}
+.s{font-family:"Segoe UI",system-ui,sans-serif}.m{font-family:"Cascadia Mono",Consolas,monospace}</style></head><body>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420">
+<defs>
+ <radialGradient id="bg" cx=".75" cy="0" r="1"><stop offset="0" stop-color="#1b2547"/><stop offset="1" stop-color="#0b1020"/></radialGradient>
+ <linearGradient id="steel" x1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b6a8c"/><stop offset="1" stop-color="#2a3554"/></linearGradient>
+ <linearGradient id="steel2" x1="0" x2="1" y2="1"><stop offset="0" stop-color="#43507a"/><stop offset="1" stop-color="#1f2945"/></linearGradient>
+ <linearGradient id="beam" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff3c4" stop-opacity=".38"/><stop offset="1" stop-color="#fff3c4" stop-opacity=".07"/></linearGradient>
+ <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe28a"/><stop offset="1" stop-color="#e0a526"/></linearGradient>
+</defs>
+<rect width="1000" height="420" fill="url(#bg)"/>
+
+<!-- the giant -->
+<g>
+ <path d="M640 420 Q650 318 742 306 H900 Q992 318 1010 420Z" fill="url(#steel2)"/>
+ <rect x="784" y="272" width="76" height="46" fill="#1a2239"/>
+ <path d="M784 284h76M784 296h76" stroke="#33405f" stroke-width="4"/>
+ <path d="M822 66V34" stroke="#5b6a8c" stroke-width="8"/><circle cx="822" cy="28" r="11" fill="#ff8a5c"/>
+ <rect x="672" y="140" width="26" height="72" rx="10" fill="#33405f"/><rect x="946" y="140" width="26" height="72" rx="10" fill="#33405f"/>
+ <rect x="692" y="62" width="260" height="218" rx="46" fill="url(#steel)"/>
+ <rect x="714" y="98" width="216" height="146" rx="32" fill="#0d1428"/>
+ <!-- eyes, looking down at the champion -->
+ <g fill="#e9f1ff"><circle cx="772" cy="166" r="31"/><circle cx="872" cy="166" r="31"/></g>
+ <g fill="#0d1428"><circle cx="761" cy="176" r="14"/><circle cx="861" cy="176" r="14"/></g>
+ <g fill="#fff"><circle cx="757" cy="171" r="4.5"/><circle cx="857" cy="171" r="4.5"/></g>
+ <path d="M744 126 L798 129" stroke="#9fb0d6" stroke-width="9" stroke-linecap="round"/>
+ <path d="M842 116 Q872 100 902 114" stroke="#9fb0d6" stroke-width="9" stroke-linecap="round" fill="none"/>
+ <path d="M800 222 Q820 227 840 219" stroke="#9fb0d6" stroke-width="6" stroke-linecap="round" fill="none"/>
+ <text class="m" x="822" y="372" text-anchor="middle" font-size="21" fill="#9fb0d6">proved down to</text>
+ <text class="m" x="822" y="398" text-anchor="middle" font-size="21" fill="#9fb0d6">the machine code</text>
+</g>
+
+<!-- spotlight and podium -->
+<path d="M520 0 H586 L640 336 H466Z" fill="url(#beam)"/>
+<ellipse cx="553" cy="336" rx="87" ry="12" fill="#fff3c4" opacity=".28"/>
+<path d="M482 336 H624 V420 H482Z" fill="#2b3658"/><rect x="474" y="328" width="158" height="16" rx="5" fill="#4a5a88"/>
+<text class="s" x="553" y="398" text-anchor="middle" font-size="46" font-weight="800" fill="url(#gold)">1</text>
+
+<!-- the champion -->
+<g>
+ <path d="M529 246 Q500 290 492 326 Q520 316 553 322 Q588 316 616 326 Q606 290 577 246Z" fill="#c93a4b"/>
+ <path d="M541 300V324M565 300V324" stroke="#2c8a40" stroke-width="9" stroke-linecap="round"/>
+ <path d="M534 326h12M561 326h12" stroke="#e9f1ff" stroke-width="8" stroke-linecap="round"/>
+ <path d="M524 262 L502 276 L522 290M582 262 L604 276 L584 290" stroke="#2c8a40" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+ <rect x="521" y="232" width="64" height="74" rx="18" fill="#3fb950"/>
+ <circle cx="542" cy="254" r="7.5" fill="#fff"/><circle cx="566" cy="254" r="7.5" fill="#fff"/>
+ <circle cx="544" cy="252" r="3.6" fill="#0b1020"/><circle cx="568" cy="252" r="3.6" fill="#0b1020"/>
+ <path d="M533 243 L548 246M575 243 L560 246" stroke="#14532d" stroke-width="3.5" stroke-linecap="round"/>
+ <path d="M543 267 Q557 277 568 264" stroke="#14532d" stroke-width="3.5" stroke-linecap="round" fill="none"/>
+ <rect x="517" y="281" width="72" height="13" fill="#7a4b12"/>
+ <rect x="522" y="275" width="62" height="25" rx="8" fill="url(#gold)" stroke="#8a5a12" stroke-width="1.5"/>
+ <text class="m" x="553" y="292" text-anchor="middle" font-size="12.5" font-weight="700" fill="#4a2c05">n=101</text>
+ <g transform="rotate(12 556 226)"><path d="M530 234 L526 203 L542 217 L555 197 L568 217 L584 203 L580 234Z" fill="url(#gold)" stroke="#8a5a12" stroke-width="1.5"/><circle cx="555" cy="225" r="4" fill="#c93a4b"/></g>
+</g>
+
+<!-- speech bubble -->
+<path d="M66 64 H434 Q458 64 458 88 V196 L506 240 L430 224 H66 Q42 224 42 200 V88 Q42 64 66 64Z" fill="#f0f6fc"/>
+<text class="s" x="250" y="134" text-anchor="middle" font-size="56" font-weight="800" fill="#0b1020" letter-spacing="-1">Who's the</text>
+<text class="s" x="250" y="194" text-anchor="middle" font-size="56" font-weight="800" fill="#0b1020" letter-spacing="-1"><tspan fill="#c93a4b">boss</tspan> now?!</text>
+<text class="s" x="46" y="290" font-size="25" fill="#c9d1d9">World champion of formal</text>
+<text class="s" x="46" y="322" font-size="25" fill="#c9d1d9">verification<tspan fill="#f2cc60">*</tspan></text>
+<text class="s" x="46" y="384" font-size="18" fill="#9aa4b2"><tspan fill="#f2cc60">*</tspan> in the category "exactly one thing"</text>
+</svg></body></html>

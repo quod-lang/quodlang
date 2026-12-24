@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="479 188 150 150">
+<title>The Quod champion</title>
+<defs><linearGradient id="gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe28a"/><stop offset="1" stop-color="#e0a526"/></linearGradient></defs>
+<!-- the text on the belt can be edited: a new witness, a new belt -->
+<g>
+ <path d="M529 246 Q500 290 492 326 Q520 316 553 322 Q588 316 616 326 Q606 290 577 246Z" fill="#c93a4b"/>
+ <path d="M541 300V324M565 300V324" stroke="#2c8a40" stroke-width="9" stroke-linecap="round"/>
+ <path d="M534 326h12M561 326h12" stroke="#e9f1ff" stroke-width="8" stroke-linecap="round"/>
+ <path d="M524 262 L502 276 L522 290M582 262 L604 276 L584 290" stroke="#2c8a40" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+ <rect x="521" y="232" width="64" height="74" rx="18" fill="#3fb950"/>
+ <circle cx="542" cy="254" r="7.5" fill="#fff"/><circle cx="566" cy="254" r="7.5" fill="#fff"/>
+ <circle cx="544" cy="252" r="3.6" fill="#0b1020"/><circle cx="568" cy="252" r="3.6" fill="#0b1020"/>
+ <path d="M533 243 L548 246M575 243 L560 246" stroke="#14532d" stroke-width="3.5" stroke-linecap="round"/>
+ <path d="M543 267 Q557 277 568 264" stroke="#14532d" stroke-width="3.5" stroke-linecap="round" fill="none"/>
+ <rect x="517" y="281" width="72" height="13" fill="#7a4b12"/>
+ <rect x="522" y="275" width="62" height="25" rx="8" fill="url(#gold)" stroke="#8a5a12" stroke-width="1.5"/>
+ <text font-family="'Cascadia Mono',Consolas,monospace" x="553" y="292" text-anchor="middle" font-size="12.5" font-weight="700" fill="#4a2c05">n=101</text>
+ <g transform="rotate(12 556 226)"><path d="M530 234 L526 203 L542 217 L555 197 L568 217 L584 203 L580 234Z" fill="url(#gold)" stroke="#8a5a12" stroke-width="1.5"/><circle cx="555" cy="225" r="4" fill="#c93a4b"/></g>
+</g>
+
+</svg>
