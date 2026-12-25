@@ -6,6 +6,7 @@ import cache
 import capabilities
 import clock
 import concrete
+import eval
 import files
 import habits
 import modules
@@ -23,6 +24,7 @@ import style
 import tree
 import typecheck
 import typed
+import witness
 
 // The program, the modules next to it (the path and the text of each) and those of the standard library.
 struct Sources {
@@ -1034,7 +1036,9 @@ fn kept_notes(s: Settings, ns: seq<style.Note>, raised: bool, k: nat, acc: seq<s
 fn contract_notes(j: Job) -> seq<style.Note> {
   let s = j.base.settings;
   let fs = j.base.prog.fns;
-  kept_notes(s, style.diagnostics(j.r.data, fs) + style.by_lemmas(fs, lemma_names(j.base.sealing)), s.require_contracts, 0, []) + (if s.require_contracts { style.required(fs) } else { [] })
+  let hidden = lemma_names(j.base.sealing);
+  let promised = witness.shown(eval.Cx(j.r.data, j.r.fns, false, 0, [], 200000), fs, hidden, kept_notes(s, style.by_lemmas(fs, hidden), false, 0, []), 0);
+  kept_notes(s, style.diagnostics(j.r.data, fs) + promised, s.require_contracts, 0, []) + (if s.require_contracts { style.required(fs) } else { [] })
     + kept_notes(s, style.review(j.r.data, fs), false, 0, [])
 }
 

@@ -1,5 +1,5 @@
 // A rule promised by a lemma only: the lemma holds, and says nothing of the step to the left.
-// A warning is expected for `step` (although `played` calls it) and `played`, not for `moved` (a part of it) nor for `inside` (a predicate).
+// A warning with a wrong result is expected for `step`, not for `played`, which applies it again and again, nor for `moved` (a part of it) nor for `inside` (a predicate).
 
 enum Key { Left, Right }
 

@@ -1,0 +1,48 @@
+// Which functions promised by lemmas only are open to a wrong result? A warning is expected for `turned` (the direction
+// after a turn to the left is not promised) and for `doubled` (its lemma gives a bound), none for `moved`, whose lemmas
+// say the whole result, nor for `opposite`: its lemma speaks of two inputs, so nothing is found out.
+// The robots are those that the program makes: a robot off the line, which the lemmas set aside, is not a witness.
+
+enum Turn { Back, Stay }
+
+struct Robot { place: int, right: bool, steps: nat }
+
+fn on_line(r: Robot) -> bool { 0 <= r.place && r.place <= 100 }
+
+fn placed(place: nat) -> Robot { Robot(place % 101, true, 0) }
+
+fn turned(r: Robot, t: Turn) -> Robot {
+  match t {
+    Back => r with { right: !r.right },
+    Stay => r,
+  }
+}
+
+lemma turning_does_not_move(r: Robot, t: Turn)
+  requires on_line(r)
+  ensures turned(r, t).place == r.place && turned(r, t).steps == r.steps
+  ensures turned(r, Stay) == r
+{ }
+
+fn moved(r: Robot) -> Robot {
+  if r.right && r.place < 100 { r with { place: r.place + 1, steps: r.steps + 1 } } else { r }
+}
+
+lemma moves_when_it_can(r: Robot)
+  requires on_line(r)
+  ensures r.right && r.place < 100 ==> moved(r).place == r.place + 1 && moved(r).steps == r.steps + 1
+  ensures !r.right || r.place >= 100 ==> moved(r) == r
+  ensures moved(r).right == r.right
+{ }
+
+fn doubled(x: nat) -> nat { x + x }
+
+lemma at_least(x: nat)
+  ensures doubled(x) >= x
+{ }
+
+fn opposite(x: int) -> int { -x }
+
+lemma twice_is_nothing(x: int, y: int)
+  ensures opposite(opposite(x)) == x && (x <= y ==> opposite(y) <= opposite(x))
+{ }

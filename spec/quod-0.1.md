@@ -640,16 +640,19 @@ as a `note` in the JSON (`"kind": "contract"`):
   result, and its callers, who know it by its contract only, know nothing about it. (An expression
   function without `ensures` is not classified, unless lemmas speak of it: the verifier knows its definition.) With
   `--require-contracts` (`check`, `build`, `mcp`) it is an **error**, as are an expression function
-  without `ensures` that no other function calls or that only lemmas promise, a `loose` that accepts every result, a lemma written
+  without `ensures` that no other function calls or whose lemmas are seen to accept a wrong result, a `loose` that accepts every result, a lemma written
   as a function, a `requires` that fixes a parameter to one value or a sequence to a length of 0 or 1 (a fixed
   length of 2 or more is a record), and a `requires` that already gives the `ensures` for an argument returned unchanged,
   so `verified` means that something was proved about each result.
 - **promised by lemmas only** (`by-lemmas`, *new in 1.8*): an expression function without `ensures`, when the `ensures` of
-  a lemma speaks of it. A **warning**: each lemma is proved, but the completeness check does not look at lemmas, so nothing
-  says that together they leave no result out. In a game whose rules were proved this way, the left key could go right.
-  State the result with `ensures`, or read what the lemmas leave out. Nothing is said of a predicate, of a function that
-  contracts are stated with (it is listed to be reviewed), or of one that the body of another such
-  function calls, unless that other one is recursive.
+  a lemma speaks of it. Each lemma is proved, but the completeness check does not look at lemmas, so nothing says that
+  together they leave no result out. The compiler looks for a result that they do: it runs the lemmas with a copy of the
+  function that is wrong on one input, an input made of values that the program itself makes. When every lemma still
+  holds, it is a **warning**, with the input and the two results: in a game whose rules were proved this way, the left key
+  could go right, and `x` is 2 where the lemmas would hold with 4. State the result with `ensures`, or add the lemma that
+  refuses the wrong one. Finding none proves nothing, and is a note: only `ensures` is proved to determine the result.
+  Nothing is said of a predicate, of a function that contracts are stated with (it is listed to be reviewed), or of one
+  that the body of another such function calls, unless that other one is recursive.
 - **lemma written as a function** (`lemma-as-function`): a statement function returning `bool`
   that returns `true` on every path, or says `ensures result`, its other `ensures` being facts,
   and whose value the program never uses (`if feature_enabled() { ... }` uses it; a lemma could

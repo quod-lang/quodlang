@@ -615,17 +615,20 @@ dans le JSON (`"kind": "contract"`) :
   rien. (Une fonction-expression sans `ensures` n'est pas classée, sauf si des lemmes parlent d'elle : le vérificateur connaît sa
   définition.) Avec
   `--require-contracts` (`check`, `build`, `mcp`), c'est une **erreur**, tout comme une
-  fonction-expression sans `ensures` qu'aucune autre fonction n'appelle ou que seuls des lemmes promettent, un `loose` qui accepte tout
+  fonction-expression sans `ensures` qu'aucune autre fonction n'appelle ou dont les lemmes acceptent, vu à l'exécution, un mauvais résultat, un `loose` qui accepte tout
   résultat, un lemme écrit comme une fonction, un `requires` qui fixe un paramètre à une valeur ou une séquence à une
   longueur de 0 ou 1, et un `requires` qui donne déjà l'`ensures` pour un argument renvoyé tel quel : `verified` signifie alors
   que quelque chose a été prouvé sur chaque résultat.
 - **promise par des lemmes seulement** (`by-lemmas`, *nouveau en 1.8*) : une fonction-expression sans `ensures`, quand
-  l'`ensures` d'un lemme parle d'elle. Un **avertissement** : chaque lemme est prouvé, mais le contrôle de complétude ne
-  regarde pas les lemmes, donc rien ne dit qu'ensemble ils n'oublient aucun résultat. Dans un jeu dont les règles étaient
-  prouvées ainsi, la touche gauche pouvait aller à droite. Dire le résultat avec `ensures`, ou lire ce que les lemmes ne
-  disent pas. Rien n'est dit d'un prédicat, d'une fonction avec laquelle des contrats sont écrits (elle est citée parmi
-  celles à relire), ni de celle que le corps d'une autre de ces fonctions appelle, sauf si cette autre
-  est récursive.
+  l'`ensures` d'un lemme parle d'elle. Chaque lemme est prouvé, mais le contrôle de complétude ne regarde pas les lemmes,
+  donc rien ne dit qu'ensemble ils n'oublient aucun résultat. Le compilateur en cherche un : il exécute les lemmes avec une
+  copie de la fonction fausse sur une seule entrée, faite de valeurs que le programme produit lui-même. Si tous les lemmes
+  tiennent encore, c'est un **avertissement**, avec l'entrée et les deux résultats : dans un jeu dont les règles étaient
+  prouvées ainsi, la touche gauche pouvait aller à droite, et `x` vaut 2 là où les lemmes tiendraient avec 4. Dire le
+  résultat avec `ensures`, ou ajouter le lemme qui refuse le mauvais. N'en trouver aucun ne prouve rien, et n'est qu'une
+  note : seul un `ensures` est prouvé déterminer le résultat. Rien n'est dit d'un prédicat, d'une fonction avec laquelle
+  des contrats sont écrits (elle est citée parmi celles à relire), ni de celle que le corps d'une autre de ces fonctions
+  appelle, sauf si cette autre est récursive.
 - **lemme écrit comme une fonction** (`lemma-as-function`) : une fonction à instructions qui
   renvoie un `bool`, `true` sur tous les chemins, ou qui dit `ensures result`, ses autres `ensures`
   étant des faits, et dont le programme n'utilise jamais la valeur (`if feature_enabled() { ... }`

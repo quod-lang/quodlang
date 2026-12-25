@@ -345,7 +345,7 @@ let private callees (f: TFn) : string list =
        | TStmtBody body -> List.collect stmt body)
 
 /// The expression functions without ensures that lemmas state facts about: the completeness check does not look at
-/// lemmas. Left out: a predicate (facts are said with it), a function that contracts are stated with (`review` asks to
+/// lemmas. (The compiler in Quod also looks for a wrong result that they accept, and warns then: selfhost/witness.quod.) Left out: a predicate (facts are said with it), a function that contracts are stated with (`review` asks to
 /// read it), and a function that the body of another one of these calls, unless that one is recursive (`played` applies
 /// `step` again and again, and `step` is the rule to read).
 let byLemmas (file: string) (prog: TProgram) : Diagnostic list =
@@ -364,9 +364,9 @@ let byLemmas (file: string) (prog: TProgram) : Diagnostic list =
     subjects
     |> List.filter (fun f -> not (inside.Contains f.Name))
     |> List.map (fun f ->
-        { File = file; Span = f.Span; Kind = "contract"; Status = "by-lemmas"; Severity = Warning
+        { File = file; Span = f.Span; Kind = "contract"; Status = "by-lemmas"; Severity = Info
           Fn = Some f.Name; Property = Some "contract style"; Counterexample = []; Reason = None; Evidence = None
-          Message = "no ensures, and lemmas state facts about it: a lemma is proved, but nothing checks that together the lemmas say enough, so a wrong result that none of them speaks of is accepted. State the result with ensures, which is checked to determine it, or read what the lemmas leave out" })
+          Message = "no ensures, and lemmas state facts about it: each is proved, but it is not proved that together they say enough. State the result with ensures, which is checked to determine it, or read what the lemmas leave out" })
 
 /// `--require-contracts`: a function without a contract is an error, so a verdict of `verified`
 /// means that something was proved about the result. (VerifBench run t6-qwen3-30b: 6 of the 8
@@ -383,7 +383,7 @@ let required (file: string) (prog: TProgram) (found: Diagnostic list) : Diagnost
         |> List.map (fun d ->
             if d.Kind = "contract" && d.Status = "none" then { d with Severity = Error; Message = message }
             elif d.Kind = "completeness" && d.Status = "loose-accepts-all" then { d with Severity = Error }
-            elif d.Kind = "contract" && (d.Status = "lemma-as-function" || d.Status = "by-lemmas") then { d with Severity = Error }
+            elif d.Kind = "contract" && (d.Status = "lemma-as-function" || (d.Status = "by-lemmas" && d.Severity = Warning)) then { d with Severity = Error }
             else d)
     let called = prog.Fns |> List.collect (fun f -> callees f |> List.filter (fun g -> g <> f.Name)) |> Set.ofList
     let entries =

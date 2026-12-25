@@ -9,8 +9,8 @@
 //   as the code: the model is what to review;
 // - restated: `result == e` where e is, word for word, a value the body returns;
 // - none: a statement function without ensures (a warning);
-// - by-lemmas: an expression function without ensures that lemmas state facts about (a warning: the
-//   completeness check does not look at lemmas);
+// - by-lemmas: an expression function without ensures that lemmas state facts about (a warning when
+//   witness.quod finds a wrong result that they accept);
 // - lemma-as-function: a statement function that returns `true` on every path, its ensures being
 //   the facts it proves (a warning: `lemma` says the same and is erased).
 
@@ -789,8 +789,8 @@ fn lemma_notes(fs: seq<typed.TFn>, names: set<string>, inside: set<string>, k: n
 {
   if k >= len(fs) { [] }
   else if fs[k].name in names && !(fs[k].name in inside) {
-    [Note(fs[k].start, fs[k].stop, fs[k].name, "contract", "by-lemmas", "warning", "contract style",
-          "no ensures, and lemmas state facts about it: a lemma is proved, but nothing checks that together the lemmas say enough, so a wrong result that none of them speaks of is accepted. State the result with ensures, which is checked to determine it, or read what the lemmas leave out")] + lemma_notes(fs, names, inside, k + 1)
+    [Note(fs[k].start, fs[k].stop, fs[k].name, "contract", "by-lemmas", "info", "contract style",
+          "no ensures, and lemmas state facts about it: each is proved, but it is not proved that together they say enough. State the result with ensures, which is checked to determine it, or read what the lemmas leave out")] + lemma_notes(fs, names, inside, k + 1)
   }
   else { lemma_notes(fs, names, inside, k + 1) }
 }
@@ -833,6 +833,6 @@ fn uncalled(fs: seq<typed.TFn>, called: set<string>, k: nat) -> seq<Note>
 // The severity and message of a note under --require-contracts.
 fn raised(n: Note) -> Note {
   if n.kind == "contract" && n.status == "none" { n with { severity: "error", message: required_message() } }
-  else if n.kind == "contract" && (n.status == "lemma-as-function" || n.status == "by-lemmas") { n with { severity: "error" } }
+  else if n.kind == "contract" && (n.status == "lemma-as-function" || (n.status == "by-lemmas" && n.severity == "warning")) { n with { severity: "error" } }
   else { n }
 }

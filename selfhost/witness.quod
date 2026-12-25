@@ -1,0 +1,644 @@
+// A function promised by lemmas only (style.by_lemmas): do they leave its result open? The program is run with a copy
+// of the function that is wrong on one input. When every lemma that speaks of the function still holds, that wrong
+// result is a witness: the lemmas accept it as well as the right one. Nothing is asked of the solver, and finding no
+// witness proves nothing.
+//
+// The inputs are values that the program makes: a game drawn at random is not one, a game that `begin` and `step` give
+// is. Of the inputs that differ only by such values, those the lemmas say the most about are kept, so a witness is not
+// an input that the lemmas set aside with their requires.
+import concrete
+import eval
+import examples
+import option
+import strings
+import style
+import typecheck
+import typed
+
+// --- the lemmas ----------------------------------------------------------------------------------
+
+// A call of the function in one ensures of a lemma (law: the lemma with this ensures alone): it is looked at where this
+// call is made on the input.
+struct Site {
+  law: typed.TFn,
+  args: seq<typed.TExpr>,
+  key: string,
+}
+
+fn bare(e: typed.TExpr) -> typed.TExpr {
+  match e.kind {
+    KToNat(a) => a,
+    KConvert(a) => a,
+    _ => e,
+  }
+}
+
+fn calls_of(fuel: nat, name: string, es: seq<typed.TExpr>, k: nat) -> seq<seq<typed.TExpr>>
+  decreases fuel, len(es) - k
+{
+  if fuel == 0 || k >= len(es) { [] }
+  else {
+    (match es[k].kind { KCall(g, xs) => if g == name { [xs] } else { [] }, _ => [] })
+      + calls_of(fuel - 1, name, style.children(es[k]), 0) + calls_of(fuel, name, es, k + 1)
+  }
+}
+
+fn texts(data: map<string, typed.Data>, es: seq<typed.TExpr>, k: nat) -> seq<string>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] } else { [typecheck.etext(data, es[k])] + texts(data, es, k + 1) }
+}
+
+fn has_key(ss: seq<Site>, key: string, k: nat) -> bool
+  decreases len(ss) - k
+{
+  k < len(ss) && (ss[k].key == key || has_key(ss, key, k + 1))
+}
+
+fn sites_in(data: map<string, typed.Data>, law: typed.TFn, cs: seq<seq<typed.TExpr>>, k: nat, acc: seq<Site>) -> seq<Site>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { acc }
+  else {
+    let key = law.name + "|" + strings.join(texts(data, law.post, 0), "|") + "|" + strings.join(texts(data, cs[k], 0), "|");
+    sites_in(data, law, cs, k + 1, if has_key(acc, key, 0) { acc } else { acc + [Site(law, cs[k], key)] })
+  }
+}
+
+fn by_clause(data: map<string, typed.Data>, law: typed.TFn, name: string, k: nat, acc: seq<Site>) -> seq<Site>
+  decreases len(law.post) - k
+{
+  if k >= len(law.post) { acc }
+  else { by_clause(data, law, name, k + 1, sites_in(data, law with { post: [law.post[k]] }, calls_of(100, name, [law.post[k]], 0), 0, acc)) }
+}
+
+fn sites(data: map<string, typed.Data>, fs: seq<typed.TFn>, hidden: set<string>, name: string, k: nat, acc: seq<Site>) -> seq<Site>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else { sites(data, fs, hidden, name, k + 1, if fs[k].is_lemma && !(fs[k].name in hidden) { by_clause(data, fs[k], name, 0, acc) } else { acc }) }
+}
+
+fn place_of(args: seq<typed.TExpr>, name: string, k: nat) -> nat
+  decreases len(args) - k
+{
+  if k >= len(args) { len(args) } else if concrete.var_name(bare(args[k])) == name { k } else { place_of(args, name, k + 1) }
+}
+
+// Does the call give every parameter that the lemma reads? If not, the lemma speaks of the input in more ways than can be tried
+fn is_whole(s: Site, k: nat) -> bool
+  decreases len(s.law.params) - k
+{
+  k >= len(s.law.params)
+    || ((place_of(s.args, s.law.params[k].name, 0) < len(s.args) || !style.reads_any(100, s.law.params[k].name, s.law.pre + s.law.post, 0)) && is_whole(s, k + 1))
+}
+
+fn all_whole(ss: seq<Site>, k: nat) -> bool
+  decreases len(ss) - k
+{
+  k >= len(ss) || (is_whole(ss[k], 0) && all_whole(ss, k + 1))
+}
+
+fn law_values(data: map<string, typed.Data>, s: Site, vs: seq<eval.Value>, k: nat) -> seq<eval.Value>
+  decreases len(s.law.params) - k
+{
+  if k >= len(s.law.params) { [] }
+  else {
+    let i = place_of(s.args, s.law.params[k].name, 0);
+    [if i < len(vs) { vs[i] } else { concrete.zero_value(data, s.law.params[k].ty) }] + law_values(data, s, vs, k + 1)
+  }
+}
+
+enum Said { Silent, Holds, Refuses }
+
+// Are they all true? Silent: one is false; Refuses: one cannot be computed.
+fn truth(cx: eval.Cx, es: seq<typed.TExpr>, k: nat, env: map<string, eval.Value>) -> Said
+  decreases len(es) - k
+{
+  if k >= len(es) { Holds }
+  else {
+    match eval.expr(cx, 1000000000, es[k], env, eval.fresh()) {
+      Ok(v, _) => if v == eval.VBool(true) { truth(cx, es, k + 1, env) } else { Silent },
+      _ => Refuses,
+    }
+  }
+}
+
+// Is the call made on these values? An argument that is not computed (it may be under a quantifier) does not say no.
+fn is_made(cx: eval.Cx, s: Site, vs: seq<eval.Value>, env: map<string, eval.Value>, k: nat) -> bool
+  decreases len(s.args) - k
+{
+  k >= len(s.args) || k >= len(vs)
+    || ((match eval.expr(cx, 1000000000, s.args[k], env, eval.fresh()) { Ok(v, _) => v == vs[k], _ => true }) && is_made(cx, s, vs, env, k + 1))
+}
+
+// What the lemma says of the input vs, with the functions of cx
+fn said(cx: eval.Cx, s: Site, vs: seq<eval.Value>) -> Said {
+  let ws = law_values(cx.data, s, vs, 0);
+  let env = eval.param_env(s.law.params, ws, 0, map_of([]));
+  if !concrete.all_fit_params(cx.data, s.law.params, ws, 0) || !is_made(cx, s, vs, env, 0) { Silent }
+  else {
+    match truth(cx, s.law.pre, 0, env) {
+      Holds => if truth(cx, s.law.post, 0, env) == Holds { Holds } else { Refuses },
+      Silent => Silent,
+      Refuses => Refuses,
+    }
+  }
+}
+
+// How many lemmas speak of the input, all of them holding; -1 when one refuses it
+fn accepted(cx: eval.Cx, ss: seq<Site>, vs: seq<eval.Value>, k: nat, n: nat) -> int
+  decreases len(ss) - k
+{
+  if k >= len(ss) { n }
+  else {
+    match said(cx, ss[k], vs) {
+      Silent => accepted(cx, ss, vs, k + 1, n),
+      Holds => accepted(cx, ss, vs, k + 1, n + 1),
+      Refuses => -1,
+    }
+  }
+}
+
+// --- the values that the program makes -------------------------------------------------------------
+
+struct Made {
+  ty: typed.Ty,
+  value: eval.Value,
+}
+
+fn is_built(data: map<string, typed.Data>, t: typed.Ty) -> bool {
+  match t {
+    TData(n) => n in data && data[n].is_struct,
+    TSeq(e) => e != typed.TChar,
+    _ => false,
+  }
+}
+
+fn count_of(ms: seq<Made>, t: typed.Ty, k: nat) -> nat
+  decreases len(ms) - k
+{
+  if k >= len(ms) { 0 } else { (if ms[k].ty == t { 1 } else { 0 }) + count_of(ms, t, k + 1) }
+}
+
+fn is_there(ms: seq<Made>, m: Made, k: nat) -> bool
+  decreases len(ms) - k
+{
+  k < len(ms) && (ms[k] == m || is_there(ms, m, k + 1))
+}
+
+// The value, and the structs and the sequences in its fields
+fn kept(data: map<string, typed.Data>, fuel: nat, ms: seq<Made>, t: typed.Ty, v: eval.Value) -> seq<Made>
+  decreases fuel, 0
+{
+  if fuel == 0 || !is_built(data, t) { ms }
+  else {
+    let more = if count_of(ms, t, 0) >= 40 || is_there(ms, Made(t, v), 0) { ms } else { ms + [Made(t, v)] };
+    match t {
+      TData(n) => if n in data && len(data[n].cases) == 1 { kept_fields(data, fuel - 1, more, data[n].cases[0].fields, eval.items_of(v), 0) } else { more },
+      _ => more,
+    }
+  }
+}
+
+fn kept_fields(data: map<string, typed.Data>, fuel: nat, ms: seq<Made>, fs: seq<typed.DField>, vs: seq<eval.Value>, k: nat) -> seq<Made>
+  decreases fuel, 1, len(fs) - k
+{
+  if k >= len(fs) || k >= len(vs) { ms } else { kept_fields(data, fuel, kept(data, fuel, ms, fs[k].ty, vs[k]), fs, vs, k + 1) }
+}
+
+fn holds_ty(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, wanted: seq<typed.Ty>) -> bool
+  decreases fuel, 0
+{
+  fuel > 0 && (has_ty(wanted, t, 0)
+    || match t { TData(n) => n in data && data[n].is_struct && len(data[n].cases) == 1 && field_holds(data, fuel - 1, data[n].cases[0].fields, wanted, 0), _ => false })
+}
+
+fn field_holds(data: map<string, typed.Data>, fuel: nat, fs: seq<typed.DField>, wanted: seq<typed.Ty>, k: nat) -> bool
+  decreases fuel, 1, len(fs) - k
+{
+  k < len(fs) && (holds_ty(data, fuel, fs[k].ty, wanted) || field_holds(data, fuel, fs, wanted, k + 1))
+}
+
+fn has_ty(ts: seq<typed.Ty>, t: typed.Ty, k: nat) -> bool
+  decreases len(ts) - k
+{
+  k < len(ts) && (ts[k] == t || has_ty(ts, t, k + 1))
+}
+
+fn built_only(data: map<string, typed.Data>, ps: seq<typed.TParam>, k: nat) -> seq<typed.Ty>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { (if is_built(data, ps[k].ty) { [ps[k].ty] } else { [] }) + built_only(data, ps, k + 1) }
+}
+
+// The functions that make a value of one of these types
+fn makers(data: map<string, typed.Data>, fs: seq<typed.TFn>, wanted: seq<typed.Ty>, k: nat) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else {
+    (if !fs[k].is_lemma && !typed.is_promise(fs[k].name) && !examples.uses_capability(fs[k].params, 0) && holds_ty(data, 4, fs[k].ret, wanted) { [fs[k]] } else { [] })
+      + makers(data, fs, wanted, k + 1)
+  }
+}
+
+// A value for a parameter: one that the program made, when there are some
+fn drawn(data: map<string, typed.Data>, r: concrete.Rnd, ints: seq<int>, ms: seq<Made>, t: typed.Ty) -> concrete.RV {
+  let n = count_of(ms, t, 0);
+  if n == 0 { examples.drawn(data, r, ints, t, 0, 100) }
+  else {
+    let d = concrete.below(r, n);
+    concrete.RV(nth(ms, t, d.value, 0), d.rnd)
+  }
+}
+
+fn nth(ms: seq<Made>, t: typed.Ty, n: int, k: nat) -> eval.Value
+  decreases len(ms) - k
+{
+  if k >= len(ms) { eval.VInt(0) }
+  else if ms[k].ty == t { if n <= 0 { ms[k].value } else { nth(ms, t, n - 1, k + 1) } }
+  else { nth(ms, t, n, k + 1) }
+}
+
+fn drawn_all(data: map<string, typed.Data>, r: concrete.Rnd, ints: seq<int>, ms: seq<Made>, ps: seq<typed.TParam>, k: nat, acc: seq<eval.Value>) -> concrete.RVs
+  decreases len(ps) - k
+{
+  if k >= len(ps) { concrete.RVs(acc, r) }
+  else {
+    let d = drawn(data, r, ints, ms, ps[k].ty);
+    drawn_all(data, d.rnd, ints, ms, ps, k + 1, acc + [d.value])
+  }
+}
+
+// The result of f on an input that its requires accept
+fn result_of(cx: eval.Cx, f: typed.TFn, vs: seq<eval.Value>) -> option.Option<eval.Value> {
+  if !concrete.all_fit_params(cx.data, f.params, vs, 0) || truth(cx, f.pre, 0, eval.param_env(f.params, vs, 0, map_of([]))) != Holds { option.None }
+  else { match eval.run(cx, 1000000000, f, vs, eval.fresh()) { Ok(v, _) => option.Some(v), _ => option.None } }
+}
+
+fn made(cx: eval.Cx, makes: seq<typed.TFn>, ints: seq<int>, r: concrete.Rnd, ms: seq<Made>, tries: nat) -> seq<Made>
+  decreases tries
+{
+  if tries == 0 || len(makes) == 0 { ms }
+  else {
+    let f = makes[tries % len(makes)];
+    let d = drawn_all(cx.data, r, ints, ms, f.params, 0, []);
+    made(cx, makes, ints, d.rnd, match result_of(cx, f, d.values) { Some(v) => kept(cx.data, 5, ms, f.ret, v), None => ms }, tries - 1)
+  }
+}
+
+// --- the inputs --------------------------------------------------------------------------------------
+
+// An input, its result, how many lemmas speak of it, and its kind: the values of its parameters that are a plain choice
+struct Shot {
+  values: seq<eval.Value>,
+  out: eval.Value,
+  spoken: int,
+  kind: string,
+}
+
+fn is_plain(data: map<string, typed.Data>, t: typed.Ty) -> bool {
+  match t {
+    TBool => true,
+    TData(n) => n in data && !data[n].is_struct && no_fields(data[n].cases, 0),
+    _ => false,
+  }
+}
+
+fn no_fields(cs: seq<typed.DCase>, k: nat) -> bool
+  decreases len(cs) - k
+{
+  k >= len(cs) || (len(cs[k].fields) == 0 && no_fields(cs, k + 1))
+}
+
+fn kind_of(data: map<string, typed.Data>, ps: seq<typed.TParam>, vs: seq<eval.Value>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(vs) { [] }
+  else { (if is_plain(data, ps[k].ty) { [ps[k].name + " = " + eval.text(vs[k])] } else { [] }) + kind_of(data, ps, vs, k + 1) }
+}
+
+fn is_shot(xs: seq<Shot>, vs: seq<eval.Value>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k].values == vs || is_shot(xs, vs, k + 1))
+}
+
+fn shots(cx: eval.Cx, f: typed.TFn, ss: seq<Site>, ints: seq<int>, ms: seq<Made>, r: concrete.Rnd, tries: nat, acc: seq<Shot>) -> seq<Shot>
+  decreases tries
+{
+  if tries == 0 { acc }
+  else {
+    let d = drawn_all(cx.data, r, ints, ms, f.params, 0, []);
+    let more = if is_shot(acc, d.values, 0) { acc }
+      else {
+        match result_of(cx, f, d.values) {
+          Some(v) => with_shot(acc, Shot(d.values, v, accepted(cx, ss, d.values, 0, 0), strings.join(kind_of(cx.data, f.params, d.values, 0), ", "))),
+          None => acc,
+        }
+      };
+    shots(cx, f, ss, ints, ms, d.rnd, tries - 1, more)
+  }
+}
+
+fn with_shot(xs: seq<Shot>, x: Shot) -> seq<Shot> {
+  if x.spoken <= 0 { xs } else { xs + [x] }
+}
+
+fn most(xs: seq<Shot>, kind: string, k: nat) -> int
+  decreases len(xs) - k
+{
+  if k >= len(xs) { 0 }
+  else {
+    let rest = most(xs, kind, k + 1);
+    if xs[k].kind == kind && xs[k].spoken > rest { xs[k].spoken } else { rest }
+  }
+}
+
+// --- the wrong results -------------------------------------------------------------------------------
+
+// Values close to v: one part of it changed
+fn changed(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, v: eval.Value) -> seq<eval.Value>
+  decreases fuel, 0
+{
+  if fuel == 0 { [] }
+  else {
+    match v {
+      VInt(n) => [eval.VInt(n + 1), eval.VInt(n - 1)],
+      VBool(b) => [eval.VBool(!b)],
+      VChar(c) => [eval.VChar(if c == 97 { 98 } else { 97 })],
+      VSeq(xs) =>
+        match t {
+          TSeq(e) =>
+            if len(xs) == 0 { [eval.VSeq([concrete.zero_value(data, e)])] }
+            else { in_seq(xs, changed(data, fuel - 1, e, xs[len(xs) - 1]), 0) + [eval.VSeq(xs[..len(xs) - 1])] },
+          _ => [],
+        },
+      VData(name, xs) =>
+        match t {
+          TData(n) =>
+            if !(n in data) { [] }
+            else if data[n].is_struct && len(data[n].cases) == 1 { in_fields(data, fuel - 1, name, eval.field_tys(data[n].cases[0].fields, 0), xs, 0) }
+            else { concrete.take_values(concrete.small_values(data, 100, 0, t), 12, 0) },
+          _ => [],
+        },
+      _ => [],
+    }
+  }
+}
+
+fn in_seq(xs: seq<eval.Value>, ws: seq<eval.Value>, k: nat) -> seq<eval.Value>
+  requires len(xs) > 0
+  decreases len(ws) - k
+{
+  if k >= len(ws) { [] } else { [eval.VSeq(xs[..len(xs) - 1] + [ws[k]])] + in_seq(xs, ws, k + 1) }
+}
+
+fn in_fields(data: map<string, typed.Data>, fuel: nat, name: string, ts: seq<typed.Ty>, xs: seq<eval.Value>, k: nat) -> seq<eval.Value>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) || k >= len(ts) { [] }
+  else { in_field(name, xs, k, changed(data, fuel, ts[k], xs[k]), 0) + in_fields(data, fuel, name, ts, xs, k + 1) }
+}
+
+fn in_field(name: string, xs: seq<eval.Value>, k: nat, ws: seq<eval.Value>, j: nat) -> seq<eval.Value>
+  requires k < len(xs)
+  decreases len(ws) - j
+{
+  if j >= len(ws) { [] } else { [eval.VData(name, xs[..k] + [ws[j]] + xs[k + 1..])] + in_field(name, xs, k, ws, j + 1) }
+}
+
+// What f gives when another choice is made: the right key instead of the left one
+fn other_choices(cx: eval.Cx, f: typed.TFn, vs: seq<eval.Value>, k: nat) -> seq<eval.Value>
+  decreases len(f.params) - k
+{
+  if k >= len(f.params) || k >= len(vs) { [] }
+  else {
+    (if is_plain(cx.data, f.params[k].ty) { chosen(cx, f, vs, k, concrete.small_values(cx.data, 100, 0, f.params[k].ty), 0) } else { [] })
+      + other_choices(cx, f, vs, k + 1)
+  }
+}
+
+fn chosen(cx: eval.Cx, f: typed.TFn, vs: seq<eval.Value>, k: nat, cs: seq<eval.Value>, j: nat) -> seq<eval.Value>
+  requires k < len(vs)
+  decreases len(cs) - j
+{
+  if j >= len(cs) { [] }
+  else { (match result_of(cx, f, vs[..k] + [cs[j]] + vs[k + 1..]) { Some(v) => [v], None => [] }) + chosen(cx, f, vs, k, cs, j + 1) }
+}
+
+// f, but its result is `wrong` on the input vs
+fn wrong_at(data: map<string, typed.Data>, f: typed.TFn, vs: seq<eval.Value>, wrong: eval.Value) -> option.Option<typed.TFn> {
+  match f.body {
+    TExprBody(body) =>
+      match concrete.literals(data, 100, concrete.param_tys(f.params, 0), vs, 0, []) {
+        Some(es) =>
+          match concrete.literal(data, 100, f.ret, wrong) {
+            Some(w) => option.Some(f with { body: typed.TExprBody(unless(body, w, concrete.equal_to(f.params, es, 0), 0)), run_by: option.None }),
+            None => option.None,
+          },
+        None => option.None,
+      },
+    TStmtBody(_) => option.None,
+  }
+}
+
+fn unless(body: typed.TExpr, w: typed.TExpr, cs: seq<typed.TExpr>, k: nat) -> typed.TExpr
+  decreases len(cs) - k
+{
+  if k >= len(cs) { w } else { typed.TExpr(typed.KIf(cs[k], unless(body, w, cs, k + 1), body), body.ty, body.start, body.stop) }
+}
+
+fn is_accepted(cx: eval.Cx, f: typed.TFn, ss: seq<Site>, x: Shot, wrong: eval.Value) -> bool {
+  wrong != x.out && eval.fits(cx.data, 100, f.ret, wrong)
+    && truth(cx, f.props, 0, put(eval.param_env(f.params, x.values, 0, map_of([])), "result", wrong)) == Holds
+    && match wrong_at(cx.data, f, x.values, wrong) {
+         Some(g) => accepted(cx with { fns: put(cx.fns, f.name, g) }, ss, x.values, 0, 0) >= x.spoken,
+         None => false,
+       }
+}
+
+fn first_accepted(cx: eval.Cx, f: typed.TFn, ss: seq<Site>, x: Shot, ws: seq<eval.Value>, k: nat) -> option.Option<eval.Value>
+  decreases len(ws) - k
+{
+  if k >= len(ws) { option.None } else if is_accepted(cx, f, ss, x, ws[k]) { option.Some(ws[k]) } else { first_accepted(cx, f, ss, x, ws, k + 1) }
+}
+
+struct Witness {
+  shot: Shot,
+  wrong: eval.Value,
+}
+
+fn has_kind(ws: seq<Witness>, kind: string, k: nat) -> bool
+  decreases len(ws) - k
+{
+  k < len(ws) && (ws[k].shot.kind == kind || has_kind(ws, kind, k + 1))
+}
+
+fn before(xs: seq<Shot>, kind: string, k: nat) -> nat
+  decreases k
+{
+  if k == 0 || k > len(xs) { 0 } else { (if xs[k - 1].kind == kind { 1 } else { 0 }) + before(xs, kind, k - 1) }
+}
+
+fn best_only(xs: seq<Shot>, all: seq<Shot>, k: nat) -> seq<Shot>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { (if xs[k].spoken == most(all, xs[k].kind, 0) { [xs[k]] } else { [] }) + best_only(xs, all, k + 1) }
+}
+
+// One witness for each kind of input, at most; five inputs of a kind are tried. The wrong results: what another choice
+// gives (by_choice), or the right one with a part changed.
+fn witnesses(cx: eval.Cx, f: typed.TFn, ss: seq<Site>, xs: seq<Shot>, by_choice: bool, k: nat, acc: seq<Witness>) -> seq<Witness>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc }
+  else if has_kind(acc, xs[k].kind, 0) || before(xs, xs[k].kind, k) >= 5 { witnesses(cx, f, ss, xs, by_choice, k + 1, acc) }
+  else {
+    match first_accepted(cx, f, ss, xs[k], if by_choice { other_choices(cx, f, xs[k].values, 0) } else { changed(cx.data, 5, f.ret, xs[k].out) }, 0) {
+      Some(w) => witnesses(cx, f, ss, xs, by_choice, k + 1, acc + [Witness(xs[k], w)]),
+      None => witnesses(cx, f, ss, xs, by_choice, k + 1, acc),
+    }
+  }
+}
+
+fn search(cx: eval.Cx, fs: seq<typed.TFn>, hidden: set<string>, f: typed.TFn) -> seq<Witness> {
+  let ss = sites(cx.data, fs, hidden, f.name, 0, []);
+  if len(ss) == 0 || !all_whole(ss, 0) || examples.uses_capability(f.params, 0) { [] }
+  else {
+    let ints = examples.pool_of(cx.fns, f);
+    let ms = made(cx, makers(cx.data, fs, built_only(cx.data, f.params, 0), 0), ints, concrete.new_rnd(11), [], 150);
+    let xs = shots(cx, f, ss, ints, ms, concrete.new_rnd(7), 150, []);
+    let best = best_only(xs, xs, 0);
+    witnesses(cx, f, ss, best, false, 0, witnesses(cx, f, ss, best, true, 0, []))
+  }
+}
+
+// --- what is said -----------------------------------------------------------------------------------
+
+// A value in a line: a long sequence is told by its length
+fn short(fuel: nat, v: eval.Value) -> string
+  decreases fuel, 0
+{
+  if fuel == 0 { "..." }
+  else {
+    match v {
+      VSeq(xs) => if len(xs) > 0 && !eval.all_chars(xs, 0) && len(eval.text(v)) > 40 { "[" + strings.int_to_string(len(xs)) + " items]" } else { eval.text(v) },
+      VData(name, xs) => if len(xs) == 0 || len(eval.text(v)) <= 40 { eval.text(v) } else { name + "(" + strings.join(shorts(fuel - 1, xs, 0), ", ") + ")" },
+      _ => eval.text(v),
+    }
+  }
+}
+
+fn shorts(fuel: nat, xs: seq<eval.Value>, k: nat) -> seq<string>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] } else { [short(fuel, xs[k])] + shorts(fuel, xs, k + 1) }
+}
+
+fn inputs_text(ps: seq<typed.TParam>, vs: seq<eval.Value>, k: nat) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(vs) { [] } else { [ps[k].name + " = " + short(20, vs[k])] + inputs_text(ps, vs, k + 1) }
+}
+
+// Where two results differ: the path to the one part that does
+struct Difference {
+  path: string,
+  right: eval.Value,
+  wrong: eval.Value,
+}
+
+fn differing(xs: seq<eval.Value>, ys: seq<eval.Value>, k: nat) -> seq<nat>
+  decreases len(xs) - k
+{
+  if k >= len(xs) || k >= len(ys) { [] } else { (if xs[k] == ys[k] { [] } else { [k] }) + differing(xs, ys, k + 1) }
+}
+
+fn difference(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, path: string, a: eval.Value, b: eval.Value) -> Difference
+  decreases fuel
+{
+  let xs = eval.items_of(a);
+  let ys = eval.items_of(b);
+  let ds = differing(xs, ys, 0);
+  if fuel == 0 || len(ds) != 1 || len(xs) != len(ys) { Difference(path, a, b) }
+  else {
+    let k = ds[0];
+    match t {
+      TData(n) =>
+        if n in data && data[n].is_struct && len(data[n].cases) == 1 && k < len(data[n].cases[0].fields) && k < len(xs) && k < len(ys) {
+          difference(data, fuel - 1, data[n].cases[0].fields[k].ty, path + "." + data[n].cases[0].fields[k].name, xs[k], ys[k])
+        }
+        else { Difference(path, a, b) },
+      TSeq(e) => if k < len(xs) && k < len(ys) { difference(data, fuel - 1, e, path + "[" + strings.int_to_string(k) + "]", xs[k], ys[k]) } else { Difference(path, a, b) },
+      _ => Difference(path, a, b),
+    }
+  }
+}
+
+fn kinds(ws: seq<Witness>, but: string, k: nat) -> seq<string>
+  decreases len(ws) - k
+{
+  if k >= len(ws) { [] } else { (if ws[k].shot.kind == but { [] } else { [ws[k].shot.kind] }) + kinds(ws, but, k + 1) }
+}
+
+fn length_told(data: map<string, typed.Data>, f: typed.TFn, w: Witness) -> nat {
+  let d = difference(data, 100, f.ret, "", w.shot.out, w.wrong);
+  len(short(20, d.right)) + len(short(20, d.wrong))
+}
+
+// The witness that is the shortest to tell: one number that changes rather than a whole game
+fn plainest(data: map<string, typed.Data>, f: typed.TFn, ws: seq<Witness>, k: nat, best: Witness) -> Witness
+  decreases len(ws) - k
+{
+  if k >= len(ws) { best }
+  else { plainest(data, f, ws, k + 1, if length_told(data, f, ws[k]) < length_told(data, f, best) { ws[k] } else { best }) }
+}
+
+fn told(data: map<string, typed.Data>, f: typed.TFn, ws: seq<Witness>) -> string
+  requires len(ws) > 0
+{
+  let w = plainest(data, f, ws, 0, ws[0]);
+  let d = difference(data, 100, f.ret, "result", w.shot.out, w.wrong);
+  "no ensures, and the lemmas that speak of it accept a wrong result: for " + strings.join(inputs_text(f.params, w.shot.values, 0), ", ") + ", " + d.path + " is "
+    + short(20, d.right) + ", and they would all hold with " + short(20, d.wrong)
+    + (if len(ws) > 1 { " (another result is accepted for " + strings.join(kinds(ws, w.shot.kind, 0), "; ") + " too)" } else { "" })
+    + ". State the result with ensures, which is checked to determine it, or add the lemma that refuses this one"
+}
+
+fn with_name(fs: seq<typed.TFn>, name: string, k: nat) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else if fs[k].name == name { [fs[k]] } else { with_name(fs, name, k + 1) }
+}
+
+fn noted(ns: seq<style.Note>, k: nat) -> seq<string>
+  decreases len(ns) - k
+{
+  if k >= len(ns) { [] } else { [ns[k].fn_name] + noted(ns, k + 1) }
+}
+
+fn other_in(names: seq<string>, reached: set<string>, own: string, k: nat) -> bool
+  decreases len(names) - k
+{
+  k < len(names) && ((names[k] != own && names[k] in reached) || other_in(names, reached, own, k + 1))
+}
+
+// Does f apply another of these functions again and again, as `played` does `step`? It is that one that is looked at
+fn is_replay(cx: eval.Cx, names: seq<string>, f: typed.TFn) -> bool {
+  style.listed(style.body_calls(f), f.name, 0) && other_in(names, style.closure(cx.fns, set_of([]), style.body_calls(f), len(cx.fns) + 1), f.name, 0)
+}
+
+// The notes of style.by_lemmas: a warning, with the wrong result, where one is found
+fn shown(cx: eval.Cx, fs: seq<typed.TFn>, hidden: set<string>, ns: seq<style.Note>, k: nat) -> seq<style.Note>
+  decreases len(ns) - k
+{
+  if k >= len(ns) { [] }
+  else if ns[k].status != "by-lemmas" { [ns[k]] + shown(cx, fs, hidden, ns, k + 1) }
+  else {
+    let found = with_name(fs, ns[k].fn_name, 0);
+    let ws: seq<Witness> = if len(found) == 0 || is_replay(cx, noted(ns, 0), found[0]) { [] } else { search(cx, fs, hidden, found[0]) };
+    [if len(ws) > 0 && len(found) > 0 { ns[k] with { severity: "warning", message: told(cx.data, found[0], ws) } } else { ns[k] }] + shown(cx, fs, hidden, ns, k + 1)
+  }
+}
