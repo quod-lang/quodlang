@@ -86,12 +86,13 @@ h1 { margin-top: 1.4rem; }
   <li>A piece never leaves the board, and never covers a filled cell.</li>
   <li>Laying a piece adds exactly four cells, and changes none of those already there.</li>
   <li>No full row is ever left, and exactly ten cells go for each full row.</li>
-  <li>The score goes up by 100 for each row. Moving, turning and pausing do not touch it.</li>
+  <li>Left goes left, right goes right, and a drop goes all the way down, through nothing.</li>
+  <li>The score goes up by 100 for each row, and nothing else touches it.</li>
   <li>When a piece is laid, the game ends if, and only if, the next one has no room to enter.</li>
   <li>The piece announced is the one that comes.</li>
 </ul>
 <p>The rules are written once, in <a href="../">Quod</a>, a language where the compiler proves what each function promises, with the
-Z3 solver: about 700 lines and 1,007 proof obligations, promises and proofs included. From them, <code>quod build</code> writes Python, C# and Rust. This page runs
+Z3 solver: about 800 lines and 1,140 proof obligations, promises and proofs included. From them, <code>quod build</code> writes Python, C# and Rust. This page runs
 the Rust, compiled to 32 KB of WebAssembly.</p>
 <p>This game was born in pseudocode: it takes its pieces, colours and pace from the
 <a href="https://pseudonet-lang.github.io/gallery/#tetris">Tetris of Pseudo.NET</a>, by the same author.</p>
@@ -127,8 +128,11 @@ the Rust, compiled to 32 KB of WebAssembly.</p>
 <p>The game would start, and play. Quod refuses it, and says for which piece (the T is piece 2, before any turn):</p>
 <pre><code><span class="out-bad">error: in four_cells: cannot prove: postcondition (ensures #2): it fails when the function runs on the inputs below
     counterexample: kind = 2, turn = 0</span></code></pre>
-<p>Twelve bugs were planted this way, one at a time: a row counted full at nine cells, a turn that is not checked, a wrong score... All
-twelve are refused. It does not always come with a case as clear as this one: for most of them, Quod only says that it cannot prove the promise.</p>
+<p>Twenty-two bugs are planted this way, one at a time: a row counted full at nine cells, a turn that is not checked, a wrong score... All
+are refused. It does not always come with a case as clear as this one: for most of them, Quod only says that it cannot prove the promise.</p>
+<p>Seven of them went through at first. The rules were right, but no promise spoke of what these bugs break: the "next" box could show
+the wrong piece, and left could go right. Six were found by claude.ai, which was given an article about this game. A proof holds you to
+what you promised: so the promises are what you have to read.</p>
 
 <div class="buttons">
   <a class="primary" href="https://github.com/quod-lang/quodlang/tree/main/examples/tetris">Read the rules</a>

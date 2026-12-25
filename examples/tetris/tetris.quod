@@ -128,6 +128,31 @@ lemma step_is_right(g: Game, e: Event)
   }
 }
 
+// PROMISE: each key does what it says when there is room, and nothing when there is not
+lemma keys_do_what_they_say(g: Game)
+  requires right(g) && !g.over && !g.paused
+  ensures step(g, Left).game == (if pieces.fits(g.board, g.piece with { x: g.piece.x - 1 }) { g with { piece: g.piece with { x: g.piece.x - 1 } } } else { g })
+  ensures step(g, Right).game == (if pieces.fits(g.board, g.piece with { x: g.piece.x + 1 }) { g with { piece: g.piece with { x: g.piece.x + 1 } } } else { g })
+  ensures step(g, Turn).game == (if pieces.fits(g.board, g.piece with { turn: (g.piece.turn + 1) % 4 }) { g with { piece: g.piece with { turn: (g.piece.turn + 1) % 4 } } } else { g })
+{ }
+
+// PROMISE: the piece goes down by one and nothing else changes, or it is laid; a drop lays it as low as it falls
+lemma falls_do_what_they_say(g: Game)
+  requires right(g) && !g.over && !g.paused
+  ensures pieces.fits(g.board, pieces.below(g.piece)) ==> step(g, Down).game == g with { piece: pieces.below(g.piece) }
+  ensures !pieces.fits(g.board, pieces.below(g.piece)) ==> step(g, Down) == settled(g)
+  ensures step(g, Drop) == settled(g with { piece: pieces.landed(g.board, g.piece) })
+{ }
+
+// PROMISE: a pause stops everything but itself, the end stops everything, and a new game is always possible
+lemma pauses_do_what_they_say(g: Game, e: Event)
+  requires right(g)
+  ensures step(g, Restart).game == begin(g.seed)
+  ensures !g.over ==> step(g, Pause).game == g with { paused: !g.paused }
+  ensures g.over && e != Restart ==> step(g, e).game == g
+  ensures g.paused && e != Restart && e != Pause ==> step(g, e).game == g
+{ }
+
 // PROMISE: moving, turning and pausing change neither the board nor the score
 lemma only_landing_changes_the_board(g: Game, e: Event)
   requires len(g.board) == 20 && (e == Left || e == Right || e == Turn || e == Pause)

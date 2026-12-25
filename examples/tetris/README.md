@@ -7,7 +7,8 @@ Three small windows draw what `view` gives and pass the keys to `step`. They dec
 - `window.py` (tkinter), `cs/` (Avalonia), `rust/` (egui): the windows. `gen/`, `cs/gen/` and `rust/src/` hold the generated code.
 - `web/`: the same Rust as WebAssembly, for [the page where you can play it](https://quod-lang.github.io/quodlang/tetris/).
 - `test.py`: drives the three windows, and compares the three languages on the games of `games.txt` (played by `record.py`).
-- `bugs.py`: plants twelve bugs in the rules, one at a time; the proof refuses each of them.
+- `bugs.py`: plants 22 bugs in the rules, one at a time; the proof refuses each of them. `bugs.py --full` proves the whole game
+  again for each one: to try a bug of your own, that no promise may be aimed at.
 
 ## Who does what
 
@@ -44,7 +45,7 @@ Arrows to move and turn, space to drop, P to pause, R to restart.
 
 ## Prove, and build again
 
-    quod check tetris.quod --timeout 15
+    quod check tetris.quod --timeout 15 --budget 1200
     quod build tetris.quod --target python -o gen
     quod build tetris.quod --target csharp -o cs/gen
     quod build tetris.quod --target rust -o rust/src
@@ -54,14 +55,30 @@ The check takes a few minutes the first time.
 ## What is proved, for every game, however long
 
 - The piece never leaves the board and never covers a filled cell (`every_game`).
-- Laying a piece adds exactly four cells and changes none of those already laid (`placing_is_right`).
-- No full row is left, and exactly ten cells go for each full row (`clearing_is_right`).
-- The score goes up by 100 for each row; moving, turning and pausing do not touch it.
+- Each key does what it says when there is room, and nothing when there is not (`keys_do_what_they_say`).
+- The clock takes the piece down by one and changes nothing else, or lays it; a drop lays it where it lands
+  (`falls_do_what_they_say`), without going through anything (`falls_through_nothing`).
+- A piece is laid where it is, in its colour, and nothing else on the board changes (`laid_where_it_is`).
+- No full row is left, and exactly ten cells go for each full row (`clearing_is_right`). Empty rows come in by the top, and
+  the others come down in their order (`empty_rows_come_by_the_top`, `the_others_come_down`).
+- The score goes up by 100 for each row (`settling_is_right`), and nothing else touches it until a new game.
+- A pause stops everything but itself, the end stops everything but a new game (`pauses_do_what_they_say`).
 - When a piece is laid, the game ends if, and only if, the next one has no room to enter (`settling_is_right`).
 - A fall always stops, where the piece cannot go lower (`landed`).
 - T, J and L turn by a true quarter; every piece is always four different cells.
 - The computed screen tells the truth: every laid cell in its colour, the piece in its place, and the piece announced is
   the one that comes (`the_screen_is_true`, `the_next_is_true`).
+
+## Promises that were missing
+
+The first version of these rules was right, and said too little. The "next" box could show the wrong piece: planting that bug
+showed that no promise spoke of it. Then claude.ai, given the article about this game, looked for more, and found six bugs that
+the proof let through: left going right, a turn that gives another piece, a point for each step down, 50 points for a drop, a
+drop that leaves the piece in the air, empty rows coming by the bottom. The promises above now refuse them all, and `bugs.py`
+keeps them.
+
+`quod check` did give a hint: `0 of 0 contract(s) determine their result`. The rules here are promised by lemmas, and Quod checks
+that a contract says enough only when it is written on the function, with `ensures`.
 
 ## What is not
 

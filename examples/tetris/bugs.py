@@ -1,5 +1,8 @@
-"""Plants a bug in the rules, one at a time, and asks quod whether it still proves the lemma concerned."""
-import concurrent.futures as cf, os, shutil, subprocess, tempfile
+"""Plants a bug in the rules, one at a time, and asks quod whether it still proves the lemma concerned.
+With --full, the whole game is proved again for each bug: slower, and it also tells of a bug that no lemma is aimed at."""
+import concurrent.futures as cf, os, shutil, subprocess, sys, tempfile
+
+FULL = "--full" in sys.argv
 
 BUGS = [
     ("a full row is counted at nine cells", "board", "filled(r, len(r)) == len(r)", "filled(r, len(r)) + 1 >= len(r)", "board", "kept_is_right"),
@@ -14,6 +17,18 @@ BUGS = [
     ("a move wins a point", "tetris", "g with { piece: p }", "g with { piece: p, score: g.score + 1 }", "tetris", "only_landing_changes_the_board"),
     ("the screen shows the piece in the next one's colour", "tetris", "{ g.piece.kind + 1 }", "{ g.next + 1 }", "tetris", "colour_is_true"),
     ("the next piece shown is not the one that comes", "tetris", "pieces.shape(g.next, 0), g.next + 1, s", "pieces.shape(g.piece.kind, 0), g.next + 1, s", "tetris", "next_shown"),
+    # the next six went through the first promises: found by claude.ai
+    ("left goes right", "tetris", "{ x: g.piece.x - 1 }), Silent),\n      Right", "{ x: g.piece.x + 1 }), Silent),\n      Right", "tetris", "keys_do_what_they_say"),
+    ("a turn gives another piece", "tetris", "Turn => Step(tried(g, g.piece with { turn: (g.piece.turn + 1) % 4 }), Silent)", "Turn => Step(tried(g, g.piece with { kind: (g.piece.kind + 1) % 7 }), Silent)", "tetris", "keys_do_what_they_say"),
+    ("going down wins a point", "tetris", "Step(g with { piece: pieces.below(g.piece) }, Silent) }", "Step(g with { piece: pieces.below(g.piece), score: g.score + 1 }, Silent) }", "tetris", "falls_do_what_they_say"),
+    ("a drop wins 50 points", "tetris", "Drop => settled(g with { piece: pieces.landed(g.board, g.piece) })", "Drop => settled(g with { piece: pieces.landed(g.board, g.piece), score: g.score + 50 })", "tetris", "falls_do_what_they_say"),
+    ("a drop leaves the piece in the air", "tetris", "Drop => settled(g with { piece: pieces.landed(g.board, g.piece) })", "Drop => settled(g)", "tetris", "falls_do_what_they_say"),
+    ("empty rows come by the bottom", "board", "empty_rows(full_rows(b, len(b))) + kept(b, len(b))", "kept(b, len(b)) + empty_rows(full_rows(b, len(b)))", "board", "empty_rows_come_by_the_top"),
+    # and these, looked for afterwards
+    ("the turn key does nothing", "tetris", "Turn => Step(tried(g, g.piece with { turn: (g.piece.turn + 1) % 4 }), Silent)", "Turn => Step(g, Silent)", "tetris", "keys_do_what_they_say"),
+    ("the rows that stay are upside down", "board", "kept(b, k - 1) + (if is_full(b[k - 1]) { [] } else { [b[k - 1]] })", "(if is_full(b[k - 1]) { [] } else { [b[k - 1]] }) + kept(b, k - 1)", "board", "kept_in_order"),
+    ("a laid piece has a cell of another colour", "pieces", "p.y + s.d.y, p.kind + 1)\n}", "p.y + s.d.y, 1)\n}", "pieces", "laid_where_it_is"),
+    ("a falling piece jumps over a filled cell", "pieces", "{ landed(b, below(p)) } else { p }", "{ landed(b, below(p)) } else if p.y < 20 && fits(b, below(below(p))) { landed(b, below(below(p))) } else { p }", "pieces", "falls_through_nothing"),
 ]
 TS = "if turn == 0 { Four(At(1, 0), At(0, 1), At(1, 1), At(2, 1)) }"
 BUGS[3] = BUGS[3][:2] + (TS, TS.replace("At(2, 1)", "At(1, 1)")) + BUGS[3][4:]
@@ -31,7 +46,7 @@ def one(bug):
             t = open(p, encoding="utf-8").read()
             assert t.count(old) == 1, (what, t.count(old))
             open(p, "w", encoding="utf-8", newline="\n").write(t.replace(old, new))
-        r = subprocess.run(["quod", "check", where + ".quod", "--function", lemma, "--timeout", "4"], cwd=d, capture_output=True, text=True, encoding="utf-8")
+        r = subprocess.run(["quod", "check"] + (["tetris.quod", "--timeout", "15"] if FULL else [where + ".quod", "--function", lemma, "--timeout", "4"]), cwd=d, capture_output=True, text=True, encoding="utf-8")
         out = r.stdout + r.stderr
         return what, lemma, "accepted" if r.returncode == 0 else "REFUSED" if "proof obligation" in out else "?? " + out[:200]
 
@@ -39,7 +54,7 @@ def one(bug):
 if __name__ == "__main__":
     with cf.ThreadPoolExecutor(4) as pool:
         # without a bug, each of these lemmas is proved: else a refusal would say nothing
-        for r in pool.map(one, [("no bug", None, None, None, w, l) for w, l in sorted({b[4:] for b in BUGS})]):
+        for r in pool.map(one, [("no bug", None, None, None, w, l) for w, l in sorted({b[4:] for b in BUGS})[:1 if FULL else None]]):
             assert r[2] == "accepted", r
         for r in pool.map(one, BUGS):
             print("%-52s %-32s %s" % r)

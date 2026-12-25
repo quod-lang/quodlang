@@ -201,3 +201,42 @@ fn landed(b: seq<seq<nat>>, p: Piece) -> Piece
 {
   if p.y < 20 && fits(b, below(p)) { landed(b, below(p)) } else { p }
 }
+
+// PROMISE: a falling piece goes through nothing: it has room at every height on its way
+lemma falls_through_nothing(b: seq<seq<nat>>, p: Piece, y: int)
+  requires len(b) == 20 && fits(b, p) && p.y <= y && y <= landed(b, p).y
+  ensures fits(b, p with { y: y })
+  decreases if p.y < 20 { 20 - p.y } else { 0 }
+{
+  if y == p.y { assert p with { y: y } == p; }
+  else {
+    falls_through_nothing(b, below(p), y);
+    assert below(p) with { y: y } == p with { y: y };
+  }
+}
+
+// PROMISE: a piece is laid where it is, in its colour, and nowhere else
+lemma laid_where_it_is(b: seq<seq<nat>>, p: Piece, x: nat, y: nat)
+  requires board.is_board(b) && fits(b, p) && p.kind <= 6 && x < 10 && y < 20
+  ensures board.is_board(placed(b, p))
+  ensures placed(b, p)[y][x] == (if has(shape(p.kind, p.turn), x - p.x, y - p.y) { p.kind + 1 } else { b[y][x] })
+{
+  let s = shape(p.kind, p.turn);
+  let c = p.kind + 1;
+  placing_is_right(b, p);
+  four_cells(p.kind, p.turn);
+  let b1 = put(b, p.x + s.a.x, p.y + s.a.y, c);
+  put_is_right(b, p.x + s.a.x, p.y + s.a.y, c);
+  still_free(b, p.x + s.a.x, p.y + s.a.y, c, p.x + s.b.x, p.y + s.b.y);
+  still_free(b, p.x + s.a.x, p.y + s.a.y, c, p.x + s.c.x, p.y + s.c.y);
+  still_free(b, p.x + s.a.x, p.y + s.a.y, c, p.x + s.d.x, p.y + s.d.y);
+  let b2 = put(b1, p.x + s.b.x, p.y + s.b.y, c);
+  put_is_right(b1, p.x + s.b.x, p.y + s.b.y, c);
+  still_free(b1, p.x + s.b.x, p.y + s.b.y, c, p.x + s.c.x, p.y + s.c.y);
+  still_free(b1, p.x + s.b.x, p.y + s.b.y, c, p.x + s.d.x, p.y + s.d.y);
+  let b3 = put(b2, p.x + s.c.x, p.y + s.c.y, c);
+  put_is_right(b2, p.x + s.c.x, p.y + s.c.y, c);
+  still_free(b2, p.x + s.c.x, p.y + s.c.y, c, p.x + s.d.x, p.y + s.d.y);
+  put_is_right(b3, p.x + s.d.x, p.y + s.d.y, c);
+  assert placed(b, p) == put(b3, p.x + s.d.x, p.y + s.d.y, c);
+}
