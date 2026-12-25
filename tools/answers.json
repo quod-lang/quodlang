@@ -21,7 +21,7 @@
  ],
  "bench/runs/t10-proportional/work/i64__claude-haiku-5-5__0/discounts.quod": [
   0,
-  "verified: 10 proof obligation(s) proved; 0 of 0 contract(s) determine their result; 3 lemma(s)\n"
+  "verified: 10 proof obligation(s) proved; 0 of 0 contract(s) determine their result; contracts: 2 promised by lemmas only; 3 lemma(s)\nbench/runs/t10-proportional/work/i64__claude-haiku-5-5__0/discounts.quod(24,1): warning: in customer_discount: no ensures, and lemmas state facts about it: a lemma is proved, but nothing checks that together the lemmas say enough, so a wrong result that none of them speaks of is accepted. State the result with ensures, which is checked to determine it, or read what the lemmas leave out\nbench/runs/t10-proportional/work/i64__claude-haiku-5-5__0/discounts.quod(33,1): warning: in coupon_discount: no ensures, and lemmas state facts about it: a lemma is proved, but nothing checks that together the lemmas say enough, so a wrong result that none of them speaks of is accepted. State the result with ensures, which is checked to determine it, or read what the lemmas leave out\n"
  ],
  "bench/runs/t10-proportional/work/i64__claude-sonnet-5-5__0/solution.quod": [
   0,
@@ -129,7 +129,7 @@
  ],
  "bench/runs/t7-heldout/work/next_permutation__quod-mcp__claude-haiku-5-5__1/solution.quod": [
   0,
-  "verified: 403 proof obligation(s) proved; 0 of 1 contract(s) determine their result; contracts: 1 by properties; 18 lemma(s); to review with the contracts: cnt (next_permutation)\nbench/runs/t7-heldout/work/next_permutation__quod-mcp__claude-haiku-5-5__1/solution.quod(278,1): warning: in next_permutation: completeness not decided within the limit of --timeout 10 (a count of solver operations: about 10 s a try as a rule, 160 s at most) (the contract may well be complete)\n"
+  "verified: 403 proof obligation(s) proved; 0 of 1 contract(s) determine their result; contracts: 1 by properties, 1 promised by lemmas only; 18 lemma(s); to review with the contracts: cnt (next_permutation)\nbench/runs/t7-heldout/work/next_permutation__quod-mcp__claude-haiku-5-5__1/solution.quod(278,1): warning: in next_permutation: completeness not decided within the limit of --timeout 10 (a count of solver operations: about 10 s a try as a rule, 160 s at most) (the contract may well be complete)\nbench/runs/t7-heldout/work/next_permutation__quod-mcp__claude-haiku-5-5__1/solution.quod(23,1): warning: in swap_rev: no ensures, and lemmas state facts about it: a lemma is proved, but nothing checks that together the lemmas say enough, so a wrong result that none of them speaks of is accepted. State the result with ensures, which is checked to determine it, or read what the lemmas leave out\n"
  ],
  "bench/runs/t7-heldout/work/two_sum_sorted__quod__claude-haiku-5-5__1/solution.quod": [
   0,
@@ -169,7 +169,7 @@
  ],
  "bench/runs/t9-billing/work/int__claude-sonnet-5-5__2/catalog.quod": [
   0,
-  "verified: 45 proof obligation(s) proved; 0 of 0 contract(s) determine their result; 7 lemma(s)\n"
+  "verified: 45 proof obligation(s) proved; 0 of 0 contract(s) determine their result; contracts: 4 promised by lemmas only; 7 lemma(s)\nbench/runs/t9-billing/work/int__claude-sonnet-5-5__2/catalog.quod(20,1): warning: in line_net: no ensures, and lemmas state facts about it: a lemma is proved, but nothing checks that together the lemmas say enough, so a wrong result that none of them speaks of is accepted. State the result with ensures, which is checked to determine it, or read what the lemmas leave out\nbench/runs/t9-billing/work/int__claude-sonnet-5-5__2/catalog.quod(30,1): warning: in sum_net: no ensures, and lemmas state facts about it: a lemma is proved, but nothing checks that together the lemmas say enough, so a wrong result that none of them speaks of is accepted. State the result with ensures, which is checked to determine it, or read what the lemmas leave out\nbench/runs/t9-billing/work/int__claude-sonnet-5-5__2/catalog.quod(40,1): warning: in cat_net: no ensures, and lemmas state facts about it: a lemma is proved, but nothing checks that together the lemmas say enough, so a wrong result that none of them speaks of is accepted. State the result with ensures, which is checked to determine it, or read what the lemmas leave out\nbench/runs/t9-billing/work/int__claude-sonnet-5-5__2/catalog.quod(48,1): warning: in weight: no ensures, and lemmas state facts about it: a lemma is proved, but nothing checks that together the lemmas say enough, so a wrong result that none of them speaks of is accepted. State the result with ensures, which is checked to determine it, or read what the lemmas leave out\n"
  ],
  "examples tests/examples/booking.quod": [
   0,
@@ -233,11 +233,15 @@
  ],
  "examples/trees.quod": [
   0,
-  "verified: 20 proof obligation(s) proved; 2 of 2 contract(s) determine their result; contracts: 1 by properties, 1 by a model; 1 lemma(s); to review with the contracts: sum (total)\n"
+  "verified: 20 proof obligation(s) proved; 2 of 2 contract(s) determine their result; contracts: 1 by properties, 1 by a model, 1 promised by lemmas only; 1 lemma(s); to review with the contracts: sum (total)\nexamples/trees.quod(28,1): warning: in mirror: no ensures, and lemmas state facts about it: a lemma is proved, but nothing checks that together the lemmas say enough, so a wrong result that none of them speaks of is accepted. State the result with ensures, which is checked to determine it, or read what the lemmas leave out\n"
  ],
  "stdlib/process.quod": [
   0,
   "verified: 44 proof obligation(s) proved; 5 of 5 contract(s) determine their result; contracts: 5 by properties; loose: run, start, write, read_line, stop; to review with the contracts: ran (run, start, write, read_line, stop), started (run, start, write, read_line, stop), sent (run, start, write, read_line, stop)\n"
+ ],
+ "tests/contracts/by_lemmas.quod": [
+  0,
+  "verified: 11 proof obligation(s) proved; 0 of 0 contract(s) determine their result; contracts: 2 promised by lemmas only; 2 lemma(s)\ntests/contracts/by_lemmas.quod(10,1): warning: in step: no ensures, and lemmas state facts about it: a lemma is proved, but nothing checks that together the lemmas say enough, so a wrong result that none of them speaks of is accepted. State the result with ensures, which is checked to determine it, or read what the lemmas leave out\ntests/contracts/by_lemmas.quod(22,1): warning: in played: no ensures, and lemmas state facts about it: a lemma is proved, but nothing checks that together the lemmas say enough, so a wrong result that none of them speaks of is accepted. State the result with ensures, which is checked to determine it, or read what the lemmas leave out\n"
  ],
  "tests/contracts/false_helper.quod": [
   1,

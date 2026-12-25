@@ -1,0 +1,37 @@
+// A rule promised by a lemma only: the lemma holds, and says nothing of the step to the left.
+// A warning is expected for `step` (although `played` calls it) and `played`, not for `moved` (a part of it) nor for `inside` (a predicate).
+
+enum Key { Left, Right }
+
+fn inside(x: int) -> bool { 0 <= x && x < 10 }
+
+fn moved(x: int, d: int) -> int { if inside(x + d) { x + d } else { x } }
+
+fn step(x: int, k: Key) -> int {
+  match k {
+    Left => moved(x, 1),
+    Right => moved(x, 1),
+  }
+}
+
+lemma stays_inside(x: int, k: Key)
+  requires inside(x)
+  ensures inside(step(x, k)) && (inside(x + 1) ==> moved(x, 1) == x + 1)
+{ }
+
+fn played(x: int, ks: seq<Key>) -> int
+  decreases len(ks)
+{
+  if len(ks) == 0 { x } else { played(step(x, ks[0]), ks[1..]) }
+}
+
+lemma always_inside(x: int, ks: seq<Key>)
+  requires inside(x)
+  ensures inside(played(x, ks))
+  decreases len(ks)
+{
+  if len(ks) > 0 {
+    stays_inside(x, ks[0]);
+    always_inside(step(x, ks[0]), ks[1..]);
+  }
+}

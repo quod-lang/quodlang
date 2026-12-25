@@ -9,6 +9,8 @@
 //   as the code: the model is what to review;
 // - restated: `result == e` where e is, word for word, a value the body returns;
 // - none: a statement function without ensures (a warning);
+// - by-lemmas: an expression function without ensures that lemmas state facts about (a warning: the
+//   completeness check does not look at lemmas);
 // - lemma-as-function: a statement function that returns `true` on every path, its ensures being
 //   the facts it proves (a warning: `lemma` says the same and is erased).
 
@@ -741,6 +743,58 @@ fn users_of(us: seq<Use>, model: string, k: nat) -> seq<string>
   if k >= len(us) { [] } else if us[k].model == model { [us[k].user] + users_of(us, model, k + 1) } else { users_of(us, model, k + 1) }
 }
 
+// --- functions promised by lemmas ----------------------------------------------------------------
+
+// A rule of the program can be promised by lemmas instead of an ensures. The completeness check does not
+// see them: in a Tetris whose rules were proved this way, the left key could go right. Left out: a predicate
+// (it is what facts are said with), a function that contracts are stated with (`review` asks to read it), and
+// a function that the body of another one of these calls (it is a part of it), unless that one is recursive:
+// `played` applies `step` again and again, and `step` is the rule to read.
+fn by_lemmas(fs: seq<typed.TFn>, hidden: set<string>) -> seq<Note> {
+  notes_on(fs, subjects(fs, added(set_of([]), stated(fs, hidden, 0), 0), users(by_name(fs, 0, map_of([])), fs, 0), 0, set_of([])))
+}
+
+fn notes_on(fs: seq<typed.TFn>, names: set<string>) -> seq<Note> {
+  lemma_notes(fs, names, parts(fs, names, 0, set_of([])), 0)
+}
+
+// The functions that the ensures of the lemmas call; hidden: the lemmas that the compiler wrote.
+fn stated(fs: seq<typed.TFn>, hidden: set<string>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else { (if fs[k].is_lemma && !(fs[k].name in hidden) { calls_all(100, fs[k].post, 0) } else { [] }) + stated(fs, hidden, k + 1) }
+}
+
+fn subjects(fs: seq<typed.TFn>, names: set<string>, us: seq<Use>, k: nat, acc: set<string>) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else {
+    subjects(fs, names, us, k + 1,
+      if fs[k].name in names && !fs[k].is_lemma && fs[k].is_expr_fn && len(fs[k].post) == 0 && fs[k].ret != typed.TBool
+         && !typed.is_promise(fs[k].name) && !typed.is_implementation(fs[k].name) && len(users_of(us, fs[k].name, 0)) == 0 { add(acc, fs[k].name) } else { acc })
+  }
+}
+
+fn parts(fs: seq<typed.TFn>, names: set<string>, k: nat, acc: set<string>) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else { parts(fs, names, k + 1, if fs[k].name in names && !(fs[k].name in added(set_of([]), body_calls(fs[k]), 0)) { added(acc, body_calls(fs[k]), 0) } else { acc }) }
+}
+
+fn lemma_notes(fs: seq<typed.TFn>, names: set<string>, inside: set<string>, k: nat) -> seq<Note>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else if fs[k].name in names && !(fs[k].name in inside) {
+    [Note(fs[k].start, fs[k].stop, fs[k].name, "contract", "by-lemmas", "warning", "contract style",
+          "no ensures, and lemmas state facts about it: a lemma is proved, but nothing checks that together the lemmas say enough, so a wrong result that none of them speaks of is accepted. State the result with ensures, which is checked to determine it, or read what the lemmas leave out")] + lemma_notes(fs, names, inside, k + 1)
+  }
+  else { lemma_notes(fs, names, inside, k + 1) }
+}
+
 // --- --require-contracts -------------------------------------------------------------------------
 
 // A function without a contract is an error, so is a `loose` that accepts every result and a lemma
@@ -779,6 +833,6 @@ fn uncalled(fs: seq<typed.TFn>, called: set<string>, k: nat) -> seq<Note>
 // The severity and message of a note under --require-contracts.
 fn raised(n: Note) -> Note {
   if n.kind == "contract" && n.status == "none" { n with { severity: "error", message: required_message() } }
-  else if n.kind == "contract" && n.status == "lemma-as-function" { n with { severity: "error" } }
+  else if n.kind == "contract" && (n.status == "lemma-as-function" || n.status == "by-lemmas") { n with { severity: "error" } }
   else { n }
 }

@@ -97,6 +97,20 @@ let ``a statement function that always returns true is a lemma written as a func
     Assert.Equal(LemmaAsFunction, s.["split2"])
     Assert.Equal(Properties, s.["nonneg"])
 
+[<Fact>]
+let ``a function that only lemmas promise is told, not its parts, its predicates or the models of contracts`` () =
+    let src =
+        "fn inside(x: int) -> bool { 0 <= x && x < 10 }\n"
+        + "fn moved(x: int, d: int) -> int { if inside(x + d) { x + d } else { x } }\n"
+        + "fn step(x: int, left: bool) -> int { if left { moved(x, 1) } else { moved(x, 1) } }\n"
+        + "fn played(x: int, ks: seq<bool>) -> int decreases len(ks) { if len(ks) == 0 { x } else { played(step(x, ks[0]), ks[1..]) } }\n"
+        + "fn twice(x: int) -> int { 2 * x }\n"
+        + "fn doubled(x: int) -> int ensures result == twice(x) { return x + x; }\n"
+        + "lemma facts(x: int, left: bool) requires inside(x) ensures inside(step(x, left)) ensures moved(x, 0) == x ensures twice(x) >= x ensures played(x, []) == x { }\n"
+    let typed, errs = Quod.Typecheck.check "test.quod" (Quod.Parser.parseProgram "test.quod" src)
+    Assert.True(errs.IsEmpty)
+    Assert.Equal<string option list>([ Some "step"; Some "played" ], byLemmas "test.quod" typed |> List.map (fun d -> d.Fn))
+
 let private reviewOf (src: string) =
     let typed, errs = Quod.Typecheck.check "test.quod" (Quod.Parser.parseProgram "test.quod" src)
     Assert.True(errs.IsEmpty)

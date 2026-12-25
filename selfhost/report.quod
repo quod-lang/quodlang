@@ -226,7 +226,7 @@ fn style(r: Report, status: string, said: string) -> seq<string> {
 
 fn styles(r: Report) -> seq<string> {
   style(r, "properties", " by properties") + style(r, "model", " by a model") + style(r, "restated", " restating the body")
-  + style(r, "none", " missing (no ensures)") + style(r, "lemma-as-function", " lemma written as a function")
+  + style(r, "none", " missing (no ensures)") + style(r, "by-lemmas", " promised by lemmas only") + style(r, "lemma-as-function", " lemma written as a function")
   + style(r, "pinned-input", " input fixed by its requires") + style(r, "returns-argument", " already guaranteed by its requires")
 }
 

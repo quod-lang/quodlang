@@ -1034,7 +1034,7 @@ fn kept_notes(s: Settings, ns: seq<style.Note>, raised: bool, k: nat, acc: seq<s
 fn contract_notes(j: Job) -> seq<style.Note> {
   let s = j.base.settings;
   let fs = j.base.prog.fns;
-  kept_notes(s, style.diagnostics(j.r.data, fs), s.require_contracts, 0, []) + (if s.require_contracts { style.required(fs) } else { [] })
+  kept_notes(s, style.diagnostics(j.r.data, fs) + style.by_lemmas(fs, lemma_names(j.base.sealing)), s.require_contracts, 0, []) + (if s.require_contracts { style.required(fs) } else { [] })
     + kept_notes(s, style.review(j.r.data, fs), false, 0, [])
 }
 

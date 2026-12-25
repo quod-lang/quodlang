@@ -154,7 +154,7 @@ let check (file: string) (src: string) (s: Settings) : Outcome =
                             || (d.Kind = "review" && d.Property |> Option.exists (fun p ->
                                     p.StartsWith ContractStyle.reviewProperty
                                     && p.Substring(ContractStyle.reviewProperty.Length).Split(", ") |> Array.contains f)))
-                let found = verified.Diagnostics @ ofOnly (ContractStyle.diagnostics file typed)
+                let found = verified.Diagnostics @ ofOnly (ContractStyle.diagnostics file typed @ ContractStyle.byLemmas file typed)
                 let found = if s.RequireContracts then ContractStyle.required file typed found else found
                 // a generic nothing uses was neither type-checked nor proved: "verified" says nothing of it
                 let unused =
@@ -281,7 +281,7 @@ and private styleSummary (r: Vcgen.VerifyResult) =
     let count status = r.Diagnostics |> List.filter (fun d -> d.Kind = "contract" && d.Status = status && not (d.Fn |> Option.exists Modules.isStandard)) |> List.length
     let parts =
         [ count "properties", " by properties"; count "model", " by a model"; count "restated", " restating the body"
-          count "none", " missing (no ensures)"; count "lemma-as-function", " lemma written as a function"
+          count "none", " missing (no ensures)"; count "by-lemmas", " promised by lemmas only"; count "lemma-as-function", " lemma written as a function"
           count "pinned-input", " input fixed by its requires"
           count "returns-argument", " already guaranteed by its requires" ]
         |> List.filter (fun (n, _) -> n > 0)

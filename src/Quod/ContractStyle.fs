@@ -344,6 +344,30 @@ let private callees (f: TFn) : string list =
        | TExprBody e -> calls e
        | TStmtBody body -> List.collect stmt body)
 
+/// The expression functions without ensures that lemmas state facts about: the completeness check does not look at
+/// lemmas. Left out: a predicate (facts are said with it), a function that contracts are stated with (`review` asks to
+/// read it), and a function that the body of another one of these calls, unless that one is recursive (`played` applies
+/// `step` again and again, and `step` is the rule to read).
+let byLemmas (file: string) (prog: TProgram) : Diagnostic list =
+    let stated = prog.Fns |> List.filter (fun f -> f.IsLemma) |> List.collect (fun f -> f.Ensures |> List.collect calls) |> Set.ofList
+    let read = review file prog |> List.filter (fun d -> d.Kind = "review") |> List.choose (fun d -> d.Fn) |> Set.ofList
+    let subjects = prog.Fns |> List.filter (fun f -> stated.Contains f.Name && not (read.Contains f.Name) && not f.IsLemma && f.IsExprFn && f.Ensures.IsEmpty && f.Ret <> TyBool)
+    let inside =
+        subjects
+        |> List.collect (fun f ->
+            let called =
+                match f.Body with
+                | TExprBody e -> calls e
+                | TStmtBody items -> callsIn items
+            if List.contains f.Name called then [] else called)
+        |> Set.ofList
+    subjects
+    |> List.filter (fun f -> not (inside.Contains f.Name))
+    |> List.map (fun f ->
+        { File = file; Span = f.Span; Kind = "contract"; Status = "by-lemmas"; Severity = Warning
+          Fn = Some f.Name; Property = Some "contract style"; Counterexample = []; Reason = None; Evidence = None
+          Message = "no ensures, and lemmas state facts about it: a lemma is proved, but nothing checks that together the lemmas say enough, so a wrong result that none of them speaks of is accepted. State the result with ensures, which is checked to determine it, or read what the lemmas leave out" })
+
 /// `--require-contracts`: a function without a contract is an error, so a verdict of `verified`
 /// means that something was proved about the result. (VerifBench run t6-qwen3-30b: 6 of the 8
 /// files accepted had no ensures at all, and a warning did not stop the agent.) An expression
@@ -359,7 +383,7 @@ let required (file: string) (prog: TProgram) (found: Diagnostic list) : Diagnost
         |> List.map (fun d ->
             if d.Kind = "contract" && d.Status = "none" then { d with Severity = Error; Message = message }
             elif d.Kind = "completeness" && d.Status = "loose-accepts-all" then { d with Severity = Error }
-            elif d.Kind = "contract" && d.Status = "lemma-as-function" then { d with Severity = Error }
+            elif d.Kind = "contract" && (d.Status = "lemma-as-function" || d.Status = "by-lemmas") then { d with Severity = Error }
             else d)
     let called = prog.Fns |> List.collect (fun f -> callees f |> List.filter (fun g -> g <> f.Name)) |> Set.ofList
     let entries =

@@ -612,13 +612,20 @@ dans le JSON (`"kind": "contract"`) :
   petite formule qui est sa propre spécification peut rester telle quelle.
 - **aucun** (`none`) : une fonction à instructions sans `ensures`. Un **avertissement** : rien n'est
   prouvé sur son résultat, et ses appelants, qui ne la connaissent que par son contrat, n'en savent
-  rien. (Une fonction-expression sans `ensures` n'est pas classée : le vérificateur connaît sa
+  rien. (Une fonction-expression sans `ensures` n'est pas classée, sauf si des lemmes parlent d'elle : le vérificateur connaît sa
   définition.) Avec
   `--require-contracts` (`check`, `build`, `mcp`), c'est une **erreur**, tout comme une
-  fonction-expression sans `ensures` qu'aucune autre fonction n'appelle , un `loose` qui accepte tout
+  fonction-expression sans `ensures` qu'aucune autre fonction n'appelle ou que seuls des lemmes promettent, un `loose` qui accepte tout
   résultat, un lemme écrit comme une fonction, un `requires` qui fixe un paramètre à une valeur ou une séquence à une
   longueur de 0 ou 1, et un `requires` qui donne déjà l'`ensures` pour un argument renvoyé tel quel : `verified` signifie alors
   que quelque chose a été prouvé sur chaque résultat.
+- **promise par des lemmes seulement** (`by-lemmas`, *nouveau en 1.8*) : une fonction-expression sans `ensures`, quand
+  l'`ensures` d'un lemme parle d'elle. Un **avertissement** : chaque lemme est prouvé, mais le contrôle de complétude ne
+  regarde pas les lemmes, donc rien ne dit qu'ensemble ils n'oublient aucun résultat. Dans un jeu dont les règles étaient
+  prouvées ainsi, la touche gauche pouvait aller à droite. Dire le résultat avec `ensures`, ou lire ce que les lemmes ne
+  disent pas. Rien n'est dit d'un prédicat, d'une fonction avec laquelle des contrats sont écrits (elle est citée parmi
+  celles à relire), ni de celle que le corps d'une autre de ces fonctions appelle, sauf si cette autre
+  est récursive.
 - **lemme écrit comme une fonction** (`lemma-as-function`) : une fonction à instructions qui
   renvoie un `bool`, `true` sur tous les chemins, ou qui dit `ensures result`, ses autres `ensures`
   étant des faits, et dont le programme n'utilise jamais la valeur (`if feature_enabled() { ... }`
