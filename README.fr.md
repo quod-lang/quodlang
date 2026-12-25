@@ -53,7 +53,7 @@ le code et le contrat**, et qu'une personne doit pouvoir se fier au résultat sa
   refusé, avec un témoin : une entrée et deux résultats différents qui le respectent tous les deux
   (`witness: s = [5, 5], x = 5, result_a = 1, result_b = 0`). Une liberté n'est admise que déclarée
   (`loose`), et elle est alors signalée. `quod check` indique aussi le
-  [style de chaque contrat](spec/quod-0.1.fr.md#style-des-contrats) et avertit quand l'un ne fait que
+  [style de chaque contrat](spec/quodlang.fr.md#style-des-contrats) et avertit quand l'un ne fait que
   recopier le corps.
 - **Une personne scelle les promesses.** `quod seal` écrit `contracts.lock`, un fichier texte à côté
   du programme, à committer avec lui. Dès lors `check`, `build`, `run` et le serveur MCP refusent un
@@ -118,7 +118,7 @@ fn saved(rate: Rate, base: nat) -> nat       // prouvée une fois, pour toutes l
 ```
 
 Elle devient une interface en C#, une classe en Python et une énumération avec des méthodes en Rust
-([référence](spec/quod-0.1.fr.md#interfaces)).
+([référence](spec/quodlang.fr.md#interfaces)).
 
 ## Quod en un programme
 
@@ -220,7 +220,7 @@ Pour surveiller aussi un contrat là où le code s'exécute, `quod build --check
 | [selfhost/](selfhost/) | Le compilateur **écrit en Quod** et vérifié, qui est le `quod` que vous téléchargez : de l'analyse lexicale à la vérification, et les générateurs Python, C# et Rust ; compilé en code natif par son propre générateur Rust ([notes](selfhost/NOTES.md)) |
 | [src/Quod/](src/Quod/) | Le premier compilateur, en **F#**, gardé tel qu'il était à la 1.3 et toujours testé : analyse, typage, vérification (Z3 en SMT-LIB), contrôle de complétude, génération Python, C# et Rust, serveur MCP |
 | [tests/](tests/) | Les tests du compilateur (xUnit), dont des tests différentiels du Python et du Rust générés contre l'évaluateur |
-| [spec/](spec/) | Le langage : [référence](spec/quod-0.1.fr.md) (ce qui existe, tenue à jour bien que le nom du fichier dise 0.1), [brouillon du noyau](spec/kernel.fr.md) (où il va) |
+| [spec/](spec/) | Le langage : [référence](spec/quodlang.fr.md) (ce qui existe, tenue à jour), [brouillon du noyau](spec/kernel.fr.md) (où il va) |
 | [examples/](examples/) | Des programmes qui se vérifient, [des programmes qui doivent être rejetés](examples/bugs/), et [un Tétris aux règles prouvées](examples/tetris/), en Python, C# et Rust |
 | [bench/](bench/README.fr.md) | **VerifBench** : la phase 0 (Python contre Dafny, écrits par des agents), et [les six tâches en Quod](bench/quod/README.fr.md), à la main et par un agent |
 
@@ -279,12 +279,12 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
   [pilier 5](spec/kernel.fr.md#5-spécifications-complètes) de Quod : chaque contrat doit déterminer
   son résultat.
 - **Quod 0.1, par un agent.** Avec pour seul document la
-  [référence du langage](spec/quod-0.1.fr.md#le-langage), un agent a écrit les six tâches VerifBench
+  [référence du langage](spec/quodlang.fr.md#le-langage), un agent a écrit les six tâches VerifBench
   sans chaînes de caractères ; les six se vérifient et passent les tests cachés
   ([passage quod1](bench/quod/README.fr.md#un-agent-les-écrit)). Aucun contrat faible n'est passé.
 - **Un contrat complet peut encore dire comment plutôt que quoi.** Dans ce passage, quatre des six définissaient
   le résultat par une seconde implémentation, ou recopiaient le corps. `quod check` signale
-  désormais le [style de chaque contrat](spec/quod-0.1.fr.md#style-des-contrats) (propriétés,
+  désormais le [style de chaque contrat](spec/quodlang.fr.md#style-des-contrats) (propriétés,
   modèle, recopie, aucun), avec un avertissement pour les deux derniers.
 - **Un agent plus petit trouve les trous.** Un passage avec Haiku a trouvé trois manières de
   contourner le contrôle de complétude (un contrat qu'aucun modèle du solveur ne réfutait, un

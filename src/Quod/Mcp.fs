@@ -24,7 +24,7 @@ let defaultBudget = 60
 /// copied (run t6-haiku, binary_search through MCP).
 let reference =
     lazy
-        (use stream = Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("quod-0.1.md")
+        (use stream = Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("quodlang.md")
          use reader = new StreamReader(stream, Encoding.UTF8)
          let spec = reader.ReadToEnd().Replace("\r\n", "\n")
          let body = spec.Substring(spec.IndexOf "## The language", spec.IndexOf "## Python backend" - spec.IndexOf "## The language")

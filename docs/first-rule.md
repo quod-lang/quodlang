@@ -125,8 +125,8 @@ print(delivery_fee(5000))  # 0
 - **Let an agent write it.** With the [plugin for Claude Code](../plugins/quod/README.md), or [another agent](mcp.md), describe
   your rule in plain words: the agent writes the program and its proof, and you read the promises and the examples.
 - **Keep the promise from changing.** `quod seal` records the contracts you approve: see
-  [sealed contracts](../spec/quod-0.1.md#sealed-contracts).
-- **The whole language** is in the [reference](../spec/quod-0.1.md#the-language).
+  [sealed contracts](../spec/quodlang.md#sealed-contracts).
+- **The whole language** is in the [reference](../spec/quodlang.md#the-language).
 
 Something was unclear, or did not work? [Tell us](https://github.com/quod-lang/quodlang/issues/new/choose): the first ten
 minutes are what we most want to get right.

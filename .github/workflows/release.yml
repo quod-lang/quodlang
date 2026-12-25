@@ -142,7 +142,7 @@ jobs:
           cp LICENSE NOTICE "$pkg/"
           cp -r examples "$pkg/examples"
           mkdir "$pkg/doc"
-          cp spec/quod-0.1.md spec/LICENSE docs/mcp.md "$pkg/doc/"
+          cp spec/quodlang.md spec/LICENSE docs/mcp.md "$pkg/doc/"
           if [ -f "docs/releases/v${version}.md" ]; then cp "docs/releases/v${version}.md" "$pkg/RELEASE-NOTES.md"; fi
           cat > "$pkg/README.txt" <<EOF
           quod ${version}: https://github.com/quod-lang/quodlang
@@ -153,7 +153,7 @@ jobs:
           quod mcp                               the same, as tools for an AI agent (doc/mcp.md)
           quod --help
 
-          doc/quod-0.1.md is the language specification (CC BY 4.0: doc/LICENSE).
+          doc/quodlang.md is the language specification (CC BY 4.0: doc/LICENSE).
           z3 ${Z3_VERSION} is next to quod (MIT license: LICENSE-z3.txt). quod is Apache-2.0
           (LICENSE, NOTICE).
 

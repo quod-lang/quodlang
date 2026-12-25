@@ -51,7 +51,7 @@ and the contract**, and a person must be able to trust the result without readin
   with a witness: an input and two different results that both satisfy it
   (`witness: s = [5, 5], x = 5, result_a = 1, result_b = 0`). Freedom is allowed only when it is
   declared (`loose`), and then reported. `quod check` also reports the
-  [style of every contract](spec/quod-0.1.md#contract-style) and warns when one only restates the body.
+  [style of every contract](spec/quodlang.md#contract-style) and warns when one only restates the body.
 - **A person seals the promises.** `quod seal` writes `contracts.lock`, a text file next to the
   program, to commit with it. From then on `check`, `build`, `run` and the MCP server refuse a
   program that breaks a seal, before any proof. An agent may rewrite the bodies freely; a
@@ -112,7 +112,7 @@ fn saved(rate: Rate, base: nat) -> nat       // proved once, for every discount
 ```
 
 It becomes an interface in C#, a class in Python and an enum with methods in Rust
-([reference](spec/quod-0.1.md#interfaces)).
+([reference](spec/quodlang.md#interfaces)).
 
 ## Quod in one program
 
@@ -211,7 +211,7 @@ When a contract must also be watched where the code runs, `quod build --check-re
 | [selfhost/](selfhost/) | The compiler **written in Quod** and verified, which is the `quod` you download: from the lexer to the verifier, and the Python, C# and Rust generators; compiled to native code through its own Rust generator ([notes](selfhost/NOTES.md)) |
 | [src/Quod/](src/Quod/) | The first compiler, in **F#**, kept as it was at 1.3 and still tested: parser, type checker, verifier (Z3 through SMT-LIB), completeness check, Python, C# and Rust backends, MCP server |
 | [tests/](tests/) | The compiler's tests (xUnit), among them differential tests of the generated Python and Rust against the evaluator |
-| [spec/](spec/) | The language: [reference](spec/quod-0.1.md) (what exists, kept up to date although the file name says 0.1), [kernel draft](spec/kernel.md) (where it is going) |
+| [spec/](spec/) | The language: [reference](spec/quodlang.md) (what exists, kept up to date), [kernel draft](spec/kernel.md) (where it is going) |
 | [examples/](examples/) | Programs that verify, [programs that must be rejected](examples/bugs/), and [a Tetris with its rules proved](examples/tetris/), in Python, C# and Rust |
 | [bench/](bench/) | **VerifBench**: Phase 0 (Python vs Dafny, written by agents), and [the six tasks in Quod](bench/quod/), by hand and by an agent |
 
@@ -267,12 +267,12 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
   verify but barely say anything: 5 of 8 only constrained a length, a format or a shape. One of
   those methods was wrong, and the proof did not notice. Hence Quod's
   [pillar 5](spec/kernel.md#5-complete-specifications): every contract must determine its result.
-- **Quod 0.1, by an agent.** Given only the [language reference](spec/quod-0.1.md#the-language),
+- **Quod 0.1, by an agent.** Given only the [language reference](spec/quodlang.md#the-language),
   an agent wrote the six VerifBench tasks without strings; all six verify and pass the hidden
   tests ([run quod1](bench/quod/README.md#an-agent-writes-them)). No weak contract got through.
 - **A complete contract can still say how rather than what.** In that run, four of the six
   defined the result by a second implementation, or restated the body. `quod check` now reports
-  the [style of every contract](spec/quod-0.1.md#contract-style) (properties, model, restated,
+  the [style of every contract](spec/quodlang.md#contract-style) (properties, model, restated,
   missing), with a warning for the last two.
 - **A smaller agent finds the holes.** A Haiku run found three ways around the completeness
   check (a contract no solver model could refute, a `loose` that accepts everything, no ensures

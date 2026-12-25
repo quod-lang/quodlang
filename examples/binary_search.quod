@@ -1,4 +1,4 @@
-// The example of spec/quod-0.1.md: binary search in a sorted sequence.
+// The example of spec/quodlang.md: binary search in a sorted sequence.
 
 fn binary_search(xs: seq<int>, target: int) -> int
   requires forall i in 0..len(xs): forall j in i..len(xs): xs[i] <= xs[j]   // sorted

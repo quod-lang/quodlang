@@ -2,7 +2,7 @@
 // the binary (its sections are found by selfhost/mcp.quod), without the vocabulary of the design documents, which an agent does not read.
 use super::VERSION;
 
-const SPEC: &str = include_str!("../../../../../spec/quod-0.1.md");
+const SPEC: &str = include_str!("../../../../../spec/quodlang.md");
 
 pub fn whole() -> String {
     let spec = SPEC.replace("\r\n", "\n");

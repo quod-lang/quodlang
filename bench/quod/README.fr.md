@@ -3,7 +3,7 @@
 [English](README.md)
 
 Les six tâches VerifBench sans chaînes de caractères, écrites en Quod 0.1 à la main (étape 6 du
-[périmètre 0.1](../../spec/quod-0.1.fr.md)), avant de demander à un agent de les écrire à partir de
+[périmètre 0.1](../../spec/quodlang.fr.md)), avant de demander à un agent de les écrire à partir de
 la seule grammaire. Chacune est vérifiée, compile en Python, et passe les tests cachés de VerifBench
 (les mêmes tests que pour les bras Python et Dafny de la phase 0).
 
@@ -50,7 +50,7 @@ Les six sont vérifiées et passent les tests cachés (environ 1,70 USD en tout)
 n'est passé : la vérification de complétude les rejette. Mais le contrat déterminé le plus court est
 `result == <le corps>`, ou `result == f(...)` pour un `f` récursif qui calcule la même chose : quatre
 contrats sur six disent comment calculer le résultat, pas ce qu'il est. D'où le
-[style des contrats](../../spec/quod-0.1.fr.md#style-des-contrats) que `quod check` signale désormais,
+[style des contrats](../../spec/quodlang.fr.md#style-des-contrats) que `quod check` signale désormais,
 avec un avertissement pour un corps recopié.
 
 Un modèle plus petit, Haiku, un essai par tâche, deux fois : [quod2-haiku](../runs/quod2-haiku)
@@ -238,7 +238,7 @@ Donner à Dafny le contrôle pendant l'écriture change ce que l'outil détermin
 - Les littéraux de tuples et de séquences acceptent des parties `nat` : `(x, c + 1)` là où
   `(int, nat)` est attendu.
 
-Et dans la manière d'écrire du Quod : [indications et lemmes](../../spec/quod-0.1.fr.md#indications-et-lemmes).
+Et dans la manière d'écrire du Quod : [indications et lemmes](../../spec/quodlang.fr.md#indications-et-lemmes).
 
 ## Petits bugs : un banc de mutants
 

@@ -126,8 +126,8 @@ print(delivery_fee(5000))  # 0
 - **Laisser un agent l'écrire.** Avec le [plugin pour Claude Code](../plugins/quod/README.md), ou [un autre agent](mcp.fr.md),
   décrivez votre règle avec vos mots : l'agent écrit le programme et sa preuve, vous lisez les promesses et les exemples.
 - **Empêcher la promesse de changer.** `quod seal` enregistre les contrats que vous approuvez : voir les
-  [contrats scellés](../spec/quod-0.1.fr.md#contrats-scellés).
-- **Tout le langage** est dans la [référence](../spec/quod-0.1.fr.md#le-langage).
+  [contrats scellés](../spec/quodlang.fr.md#contrats-scellés).
+- **Tout le langage** est dans la [référence](../spec/quodlang.fr.md#le-langage).
 
 Un point obscur, ou quelque chose qui ne marche pas ? [Dites-le-nous](https://github.com/quod-lang/quodlang/issues/new/choose) :
 les dix premières minutes sont ce que nous voulons le plus réussir.

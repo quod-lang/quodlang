@@ -1,11 +1,10 @@
 # Quod reference
 
-*English · [Français](quod-0.1.fr.md)*
+*English · [Français](quodlang.fr.md)*
 
 > This is the reference of Quod as it is today (1.5.1, and what has been added since and is marked
 > as such). `quod reference` prints its language part, from [The language](#the-language) to the
-> backends, and `quod mcp` serves the same text to agents. The file keeps the name it had at 0.1 so
-> that links to it keep working. The principles are in the [kernel draft](kernel.md).
+> backends, and `quod mcp` serves the same text to agents. The principles are in the [kernel draft](kernel.md).
 
 ## What Quod is
 

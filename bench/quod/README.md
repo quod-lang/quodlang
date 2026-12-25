@@ -3,7 +3,7 @@
 [Français](README.fr.md)
 
 The six VerifBench tasks without strings, written in Quod 0.1 by hand (step 6 of
-[the 0.1 scope](../../spec/quod-0.1.md)), before asking an agent to write them from the grammar
+[the 0.1 scope](../../spec/quodlang.md)), before asking an agent to write them from the grammar
 alone. Each one verifies, compiles to Python, and passes the VerifBench hidden tests (the same
 tests as the Python and Dafny arms of Phase 0).
 
@@ -49,7 +49,7 @@ All six verify and pass the hidden tests (about 1.70 USD in all). No weak contra
 the completeness check rejects them. But the shortest determined contract is
 `result == <the body>`, or `result == f(...)` for a recursive `f` that computes the same thing:
 four of six contracts say how to compute the result, not what it is. Hence the
-[contract style](../../spec/quod-0.1.md#contract-style) that `quod check` now reports, with a
+[contract style](../../spec/quodlang.md#contract-style) that `quod check` now reports, with a
 warning for a restated body.
 
 A smaller model, Haiku, one trial per task, twice: [quod2-haiku](../runs/quod2-haiku) with the
@@ -235,7 +235,7 @@ Giving Dafny the check during writing changes what the tool determines (8 agains
   modes succeed on different queries.
 - Tuple and sequence literals take `nat` parts: `(x, c + 1)` where `(int, nat)` is expected.
 
-And in the way Quod is written: [hints and lemmas](../../spec/quod-0.1.md#hints-and-lemmas).
+And in the way Quod is written: [hints and lemmas](../../spec/quodlang.md#hints-and-lemmas).
 
 ## Small bugs: a mutant bench
 
