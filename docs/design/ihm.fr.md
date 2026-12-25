@@ -19,7 +19,7 @@ La première moitié n'a pas besoin d'une fenêtre. Elle s'écrit avec deux fonc
 
 ## L'essai
 
-Un écran de commande : une quantité, une case « membre », un total, un bouton, un message, et un serveur qui accepte ou refuse. Le dossier est `C:\ClaudeCodeRepo\essai-ihm`, avec Quod 1.6.0, tel qu'il est publié.
+Un écran de commande : une quantité, une case « membre », un total, un bouton, un message, et un serveur qui accepte ou refuse. Essai local, avec Quod 1.6.0, tel qu'il est publié.
 
 Cinq promesses sont prouvées en cinq secondes environ, pour toutes les saisies :
 
@@ -86,7 +86,7 @@ Si l'on insiste : ne pas tout couvrir n'est pas propre à Quod. Les tests unitai
 ## Avis
 
 1. **Ne pas construire de bibliothèque d'IHM.** Ce serait un autre projet, où Quod n'aurait rien de mieux que l'existant.
-2. **Montrer cet écran.** Il répond mieux qu'un argument : on introduit le double clic, Quod montre le cas, puis on ouvre la fenêtre. Il irait bien dans la séance avec les collègues.
+2. **Montrer cet écran.** Il répond mieux qu'un argument : on introduit le double clic, Quod montre le cas, puis on ouvre la fenêtre.
 3. **TypeScript serait la seule réponse de fond**, et c'est un gros travail. À n'ouvrir que si quelqu'un, après avoir vu l'écran, dit : « je le voudrais dans ma page ».
 
 Petit défaut trouvé en chemin : dans `quod examples`, un texte vide s'affiche `[]` au lieu de `""`.

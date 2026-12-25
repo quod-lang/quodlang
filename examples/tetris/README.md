@@ -8,6 +8,29 @@ Three small windows draw what `view` gives and pass the keys to `step`. They dec
 - `test.py`: drives the three windows, and compares the three languages on the games of `games.txt` (played by `record.py`).
 - `bugs.py`: plants twelve bugs in the rules, one at a time; the proof refuses each of them.
 
+## Who does what
+
+Quod decides everything that happens in the game; the window draws and passes on. When you press the left arrow:
+
+1. the window receives the key and calls it `Left`;
+2. Quod (`step`) takes the game and `Left`, sees whether a wall or a filled cell is in the way, and returns the new game;
+3. Quod (`view`) describes the screen: 20 rows of 10 colour numbers, the next piece, the score, the messages;
+4. the window paints one square for each number.
+
+Every 400 ms the window also sends `Down` by itself: that is the fall.
+
+| Quod: written once, proved | The window: written in each language, tested |
+|---|---|
+| The shapes of the pieces and their turns | Which key does what |
+| Walls, collisions, falls, laying a piece | The pace of 400 ms |
+| The rows that go, and the score | The exact shades, the sizes, the fonts |
+| The draw of the next piece | The number the draw starts from, taken from the clock |
+| The end of the game, the pause, a new game | The tones themselves (Quod only says "a row" or "the end") |
+| Which cell has which colour, the shadow included | Opening the window, and painting |
+
+So a piece cannot go through a wall, whatever the game; a window can still swap left and right, or paint in the wrong
+place. What Quod does not prove is kept to a thin layer that takes no decision about the game.
+
 ## Play
 
 From this folder; the generated code is here, so `quod` is not needed to play.

@@ -696,6 +696,7 @@ fn shown_value(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, v: eval.Va
       TSeq(e) =>
         match e {
           TData(_) => match v { VSeq(xs) => "[" + strings.join(shown_items(data, fuel - 1, e, xs, 0), ", ") + "]", _ => eval.text(v) },
+          TChar => if v == eval.VSeq([]) { "\"\"" } else { eval.text(v) },
           _ => eval.text(v),
         },
       _ => eval.text(v),

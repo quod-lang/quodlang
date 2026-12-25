@@ -1,0 +1,8 @@
+// An empty text is written "", an empty list []
+fn badge(name: string, tags: seq<int>) -> string
+  ensures name == "" ==> result == "visitor"
+  ensures name != "" && len(tags) == 0 ==> result == name
+  ensures name != "" && len(tags) > 0 ==> result == name + "+"
+{
+  if name == "" { "visitor" } else if len(tags) == 0 { name } else { name + "+" }
+}
