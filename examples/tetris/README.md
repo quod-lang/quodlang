@@ -7,7 +7,7 @@ Three small windows draw what `view` gives and pass the keys to `step`. They dec
 - `window.py` (tkinter), `cs/` (Avalonia), `rust/` (egui): the windows. `gen/`, `cs/gen/` and `rust/src/` hold the generated code.
 - `web/`: the same Rust as WebAssembly, for [the page where you can play it](https://quod-lang.github.io/quodlang/tetris/).
 - `test.py`: drives the three windows, and compares the three languages on the games of `games.txt` (played by `record.py`).
-- `bugs.py`: plants 22 bugs in the rules, one at a time; the proof refuses each of them. `bugs.py --full` proves the whole game
+- `bugs.py`: plants 24 bugs in the rules, one at a time; the proof refuses each of them. `bugs.py --full` proves the whole game
   again for each one: to try a bug of your own, that no promise may be aimed at.
 
 ## Who does what
@@ -64,6 +64,8 @@ The check takes a few minutes the first time.
 - The score goes up by 100 for each row (`settling_is_right`), and nothing else touches it until a new game.
 - A pause stops everything but itself, the end stops everything but a new game (`pauses_do_what_they_say`).
 - When a piece is laid, the game ends if, and only if, the next one has no room to enter (`settling_is_right`).
+- A new game, a line and the end are heard when they happen, and nothing else is (`nothing_is_heard_for_nothing`,
+  `laying_is_heard`).
 - A fall always stops, where the piece cannot go lower (`landed`).
 - T, J and L turn by a true quarter; every piece is always four different cells.
 - The computed screen tells the truth: every laid cell in its colour, the piece in its place, and the piece announced is
@@ -79,6 +81,10 @@ keeps them.
 
 `quod check` did give a hint: `0 of 0 contract(s) determine their result`. The rules here are promised by lemmas, and Quod checks
 that a contract says enough only when it is written on the function, with `ensures`.
+
+From version 1.8, `quod check` also looks for a wrong result that the lemmas accept. On the first version of these rules, it
+finds that left could go right. On the corrected ones, it found that no promise spoke of the sound: a move could have
+announced a line. It is promised now.
 
 ## What is not
 

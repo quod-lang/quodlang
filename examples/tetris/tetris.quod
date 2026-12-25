@@ -153,6 +153,30 @@ lemma pauses_do_what_they_say(g: Game, e: Event)
   ensures g.paused && e != Restart && e != Pause ==> step(g, e).game == g
 { }
 
+// PROMISE: a new game is heard, and nothing is while no piece is laid
+lemma nothing_is_heard_for_nothing(g: Game, e: Event)
+  requires right(g)
+  ensures step(g, Restart).sound == Begin
+  ensures e != Restart && (g.over || g.paused || (e != Down && e != Drop)) ==> step(g, e).sound == Silent
+  ensures !g.over && !g.paused && pieces.fits(g.board, pieces.below(g.piece)) ==> step(g, Down).sound == Silent
+{ }
+
+lemma entering_is_heard(g: Game, b: seq<seq<nat>>, lines: nat)
+  ensures entered(g, b, lines).sound == (if entered(g, b, lines).game.over { End } else if lines > 0 { Line } else { Silent })
+{ }
+
+// PROMISE: when a piece is laid, the end is heard if it is one, else a line if one is full
+lemma laying_is_heard(g: Game)
+  requires right(g) && !g.over
+  ensures settled(g).sound == (if settled(g).game.over { End } else if board.full_rows(pieces.placed(g.board, g.piece), 20) > 0 { Line } else { Silent })
+{
+  pieces.placing_is_right(g.board, g.piece);
+  let b = pieces.placed(g.board, g.piece);
+  assert len(b) == 20;
+  entering_is_heard(g, board.cleared(b), board.full_rows(b, 20));
+  assert settled(g) == entered(g, board.cleared(b), board.full_rows(b, 20));
+}
+
 // PROMISE: moving, turning and pausing change neither the board nor the score
 lemma only_landing_changes_the_board(g: Game, e: Event)
   requires len(g.board) == 20 && (e == Left || e == Right || e == Turn || e == Pause)
