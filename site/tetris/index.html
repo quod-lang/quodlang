@@ -93,6 +93,8 @@ h1 { margin-top: 1.4rem; }
 <p>The rules are written once, in <a href="../">Quod</a>, a language where the compiler proves what each function promises, with the
 Z3 solver: about 700 lines and 1,007 proof obligations, promises and proofs included. From them, <code>quod build</code> writes Python, C# and Rust. This page runs
 the Rust, compiled to 32 KB of WebAssembly.</p>
+<p>This game was born in pseudocode: it takes its pieces, colours and pace from the
+<a href="https://pseudonet-lang.github.io/gallery/#tetris">Tetris of Pseudo.NET</a>, by the same author.</p>
 
 <h2>Who does what</h2>
 <p>Quod decides everything that happens in the game. The page draws, and passes on what you press.</p>
@@ -108,14 +110,14 @@ the Rust, compiled to 32 KB of WebAssembly.</p>
   </tbody>
 </table>
 
-<h2>What is not proved</h2>
+<h2>How the rest is checked</h2>
 <ul>
-  <li><strong>What you see.</strong> This page could still paint in the wrong place, or swap left and right. What is not proved is kept to a
-  thin layer that takes no decision about the game.</li>
-  <li><strong>A fair draw.</strong> Each draw is proved to be one of the seven pieces, not to give each of them as often.</li>
-  <li><strong>That the shapes are the ones you expect.</strong> They are a table, to be read.</li>
-  <li><strong>The compilers and the solver.</strong> They are part of what is trusted. This is why the languages are compared: on 67,944
-  screens of recorded games, Python, C#, Rust and this WebAssembly give the same screen.</li>
+  <li><strong>The drawing and the keys</strong> are tested: windows in Python, C# and Rust are driven by the keyboard, and each cell they draw is
+  compared with what the rules say. The layer is thin, and takes no decision about the game.</li>
+  <li><strong>The translation</strong> is tested too: on 67,944 screens of recorded games, Python, C#, Rust and this WebAssembly give the
+  same screen.</li>
+  <li><strong>The shapes and the draw</strong> are yours to read: a table of seven pieces, and a formula that always gives one of them. How
+  often it gives each one is not promised.</li>
 </ul>
 
 <h2>Plant a bug</h2>
