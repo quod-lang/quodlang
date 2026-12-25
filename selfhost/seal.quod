@@ -8,6 +8,7 @@
 // through another (`  uses fn ...`). Names are written as the function's own file writes them.
 // The functions of an interface are recorded (`open fn Rate.price(...)`), with their `property` clauses, which
 // are what a caller knows. Those of an implementation are not: the interface binds them.
+// A lemma without parameters is recorded too: it holds the answers of a person on particular cases (`lemma ...`).
 // The paths, the lock file and the diagnostics are the host's (driver.rs): here, the tree and text.
 
 import lexer
@@ -443,12 +444,29 @@ fn definitions(fns: map<string, tree.FnDecl>, m: string, used: seq<Keyed>, k: na
   }
 }
 
+// A lemma of the program, not the law of an interface
+fn is_own_lemma(f: tree.FnDecl) -> bool {
+  f.is_lemma && !typed.is_promise(f.name)
+}
+
+// Those of the names that are public functions with an ensures
+fn with_contract(fns: map<string, tree.FnDecl>, names: seq<string>, k: nat, acc: set<string>) -> set<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { acc }
+  else if names[k] in fns && len(fns[names[k]].post) > 0 && !fns[names[k]].is_private { with_contract(fns, names, k + 1, add(acc, names[k])) }
+  else { with_contract(fns, names, k + 1, acc) }
+}
+
 // The block of a function: its contract, then the definition of each function of the program that
 // the contract uses (`user`: the program's own functions, not the standard library's), sorted by
 // their name as f's file writes them. Names are written as f's own file writes them.
+// A lemma is proved again at each check, so it does not record the public functions with an ensures
+// that it calls, which are what it speaks about: only those that give its clauses their meaning.
 fn block(fns: map<string, tree.FnDecl>, user: set<string>, f: tree.FnDecl) -> seq<string> {
   let m = module_of(f.name);
-  let used = closure(fns, user, f.name, set_of([]), [], clause_calls(f), deep());
+  let about: set<string> = if is_own_lemma(f) { with_contract(fns, clause_calls(f), 0, set_of([])) } else { set_of([]) };
+  let used = closure(fns, user, f.name, about, [], clause_calls(f), deep());
   contract_lines(localize(m, f)) + definitions(fns, m, keyed_by_own(fns, m, used, 0, []), 0)
 }
 
@@ -507,12 +525,17 @@ fn read_lines(xs: seq<string>, k: nat, r: Reading) -> Reading
     let f = flushed(r);
     read_lines(xs, k + 1, Reading(f.entries, f.file, true, name_before_paren(xs[k][4..]), [xs[k]]))
   }
+  // the answers of a person
+  else if strings.starts_with(xs[k], "lemma ") {
+    let f = flushed(r);
+    read_lines(xs, k + 1, Reading(f.entries, f.file, true, name_before_paren(xs[k][6..]), [xs[k]]))
+  }
   else if strings.starts_with(xs[k], " ") && r.open { read_lines(xs, k + 1, r with { lines: r.lines + [xs[k]] }) }
   // "quod-lock 1", a comment, a blank line: nothing
   else { read_lines(xs, k + 1, r) }
 }
 
-// The entries of a lock: `file NAME` opens a file, `fn ...` or `law ...` (at the left) a function or a law, the lines that are indented are its block
+// The entries of a lock: `file NAME` opens a file, `fn ...`, `law ...` or `lemma ...` (at the left) a function, a law or a lemma, the lines that are indented are its block
 fn parse_lock(text: string) -> seq<Entry> {
   read_lines(lines_of(text), 0, Reading([], "", false, "", [])).entries
 }
@@ -582,8 +605,7 @@ fn blocks_from(fns: map<string, tree.FnDecl>, user: set<string>, files: map<stri
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
-  // a lemma is a proof, but the law of an interface is a promise (interfaces.quod)
-  else if (fs[k].is_lemma && !typed.is_promise(fs[k].name)) || typed.is_implementation(fs[k].name) { blocks_from(fns, user, files, root, fs, k + 1) }
+  else if typed.is_implementation(fs[k].name) { blocks_from(fns, user, files, root, fs, k + 1) }
   else {
     match file_of(files, root, fs[k].name) {
       Some(p) => [Current(Entry(p, typed.shown(base_of(fs[k].name)), block(fns, user, fs[k])), fs[k])] + blocks_from(fns, user, files, root, fs, k + 1),
@@ -762,6 +784,10 @@ struct Proposal {
   sealed_ensures: seq<string>,
   ensures_count: nat,
   lemmas: seq<tree.FnDecl>,
+  // a sealed lemma that says more: what it said is still there as it was, so nothing is to be refined
+  is_lemma: bool,
+  start: nat,
+  stop: nat,
 }
 
 // The name of the value that stands for the result in a refinement lemma: two underscores are reserved to the compiler
@@ -886,14 +912,33 @@ fn proposal_from(sealed: seq<string>, now: seq<string>, f: tree.FnDecl, old_requ
       [refinement(f, "ensures", f.params + [tree.Param(result_name(), f.ret, f.start, f.stop)], old_requires + f.pre + results_of(promised(f)), results_of(old_ensures))]
     };
   Proposal(typed.shown(f.name), describe(sealed, now), if len(rl) == 0 { "" } else { rl[0].name }, if len(el) == 0 { "" } else { el[0].name },
-    clauses_of("requires", contract_part(sealed, 0), 0), promised_text(f, sealed), len(clauses_of("ensures", contract_part(sealed, 0), 0)), rl + el)
+    clauses_of("requires", contract_part(sealed, 0), 0), promised_text(f, sealed), len(clauses_of("ensures", contract_part(sealed, 0), 0)), rl + el, false, f.start, f.stop)
+}
+
+fn keeps_defs(sealed: seq<Def>, now: seq<Def>, k: nat) -> bool
+  decreases len(sealed) - k
+{
+  k >= len(sealed) || (def_of(now, sealed[k].name, 0) == option.Some(sealed[k].text) && keeps_defs(sealed, now, k + 1))
+}
+
+// A lemma that keeps every sealed clause, under the same requires and the same definitions, and says more
+fn says_more(sealed: seq<string>, now: seq<string>) -> bool {
+  head_or_empty(sealed) == head_or_empty(now)
+    && clauses_of("requires", sealed, 0) == clauses_of("requires", now, 0)
+    && len(unmatched(clauses_of("ensures", sealed, 0), clauses_of("ensures", now, 0), 0)) == 0
+    && keeps_defs(defs(sealed, 0, []), defs(now, 0, []), 0)
+}
+
+fn lemma_proposal(sealed: seq<string>, now: seq<string>, f: tree.FnDecl) -> option.Option<Proposal> {
+  if says_more(sealed, now) { option.Some(Proposal(typed.shown(f.name), describe(sealed, now), "", "", [], [], 0, [], true, f.start, f.stop)) } else { option.None }
 }
 
 // The proposal a changed sealed function makes, or None when the change is not one a proposal can
 // make: the signature, or a definition the contract calls, changed, or the function is generic or a
-// lemma, or the sealed clauses do not read back
+// law, or a lemma no longer says what was sealed, or the sealed clauses do not read back
 fn proposal_of(names: set<string>, sealed: seq<string>, now: seq<string>, f: tree.FnDecl) -> option.Option<Proposal> {
-  if len(f.generics) > 0 || f.is_lemma || uses_part(sealed, 0) != uses_part(now, 0)
+  if is_own_lemma(f) { lemma_proposal(sealed, now, f) }
+  else if len(f.generics) > 0 || f.is_lemma || uses_part(sealed, 0) != uses_part(now, 0)
     || closed(head_or_empty(contract_part(sealed, 0))) != closed(head_or_empty(contract_part(now, 0)))
     || (len(contract_part(sealed, 0)) == 0) != (len(contract_part(now, 0)) == 0) { option.None }
   else {
@@ -932,6 +977,26 @@ fn hint(lock: string) -> string {
     + "under it (it is then checked as a proposal), or make the code meet the contract as it is (lock: " + lock + ")"
 }
 
+// A lemma of the lock: what a person said of particular cases
+fn seals_lemma(e: Entry) -> bool {
+  strings.starts_with(head_or_empty(e.lines), "lemma ")
+}
+
+fn lemma_hint(lock: string) -> string {
+  "it holds what a person answered, and only that person changes it: make the contract and the code agree with it. "
+    + "A new answer may be added to it (it is then a proposal). If the person has changed their mind, they seal the corrected lemma (lock: " + lock + ")"
+}
+
+fn removed_message(lock: string, e: Entry) -> string {
+  if seals_lemma(e) { "sealed answers: the lemma '" + e.fn_name + "' was sealed in " + e.file + " and is no longer there: " + lemma_hint(lock) }
+  else { "sealed contract: '" + e.fn_name + "' was sealed in " + e.file + " and is no longer there: removing a function drops its contract. " + hint(lock) }
+}
+
+fn changed_message(lock: string, e: Entry, c: Current) -> string {
+  (if seals_lemma(e) { "sealed answers changed in '" } else { "sealed contract changed in '" }) + typed.shown(c.decl.name) + "': "
+    + strings.join(describe(e.lines, c.entry.lines), "; ") + ". " + (if seals_lemma(e) { lemma_hint(lock) } else { hint(lock) })
+}
+
 fn files_of(now: seq<Current>, k: nat, acc: set<string>) -> set<string>
   decreases len(now) - k
 {
@@ -955,14 +1020,14 @@ fn examine_from(lock: string, names: set<string>, entries: seq<Entry>, now: seq<
     let e = entries[k];
     let next = match current_of(now, e.file, e.fn_name, 0) {
       None => acc with { errors: acc.errors + [Broken(e.file, e.fn_name, "sealed-removed",
-        "sealed contract: '" + e.fn_name + "' was sealed in " + e.file + " and is no longer there: removing a function drops its contract. " + hint(lock), 0, 0)] },
+        removed_message(lock, e), 0, 0)] },
       Some(c) =>
         if c.entry.lines == e.lines { acc }
         else {
           match proposal_of(names, e.lines, c.entry.lines, c.decl) {
             Some(p) => acc with { proposals: acc.proposals + [p] },
             None => acc with { errors: acc.errors + [Broken(e.file, c.decl.name, "sealed-changed",
-              "sealed contract changed in '" + typed.shown(c.decl.name) + "': " + strings.join(describe(e.lines, c.entry.lines), "; ") + ". " + hint(lock), c.decl.start, c.decl.stop)] },
+              changed_message(lock, e, c), c.decl.start, c.decl.stop)] },
           }
         },
     };
@@ -1052,13 +1117,19 @@ fn is_named(named: seq<string>, c: Current) -> bool {
     || (typed.is_promise(c.decl.name) && (has(named, typed.interface_of(c.decl.name)) || has(named, typed.interface_of(base_of(c.decl.name)))))
 }
 
+// What `quod seal` records when nothing is named: a public function with an ensures, what an interface
+// promises, a lemma without parameters (it speaks of particular cases: the answers of a person)
+fn is_recorded(f: tree.FnDecl) -> bool {
+  !f.is_private && (typed.is_promise(f.name) || (len(f.post) > 0 && (!f.is_lemma || len(f.params) == 0)))
+}
+
 fn chosen(now: seq<Current>, named: seq<string>, k: nat) -> seq<Entry>
   decreases len(now) - k
 {
   if k >= len(now) { [] }
   else {
     let c = now[k];
-    let take = if len(named) == 0 { (len(c.decl.post) > 0 || typed.is_promise(c.decl.name)) && !c.decl.is_private } else { is_named(named, c) };
+    let take = if len(named) == 0 { is_recorded(c.decl) } else { is_named(named, c) };
     (if take { [c.entry] } else { [] }) + chosen(now, named, k + 1)
   }
 }
@@ -1102,7 +1173,7 @@ fn kept(existing: seq<Entry>, replaced: seq<Entry>, removed: seq<string>, gone: 
   }
 }
 
-// What `quod seal` records: the functions with an ensures that are not private, or those named; the
+// What `quod seal` records: the functions and lemmas of `is_recorded`, or those named; the
 // entries that stay are the others. And the names that name no function.
 struct Sealing {
   entries: seq<Entry>,

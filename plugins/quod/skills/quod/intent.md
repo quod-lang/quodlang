@@ -90,8 +90,11 @@ lemma fee_answers()
 ```
 
 Each check proves them again, and the generated code does not contain them. When one fails, the contract contradicts an
-answer: correct the contract. Change an answer only when the user changes their mind. `quod seal` does not protect this
-lemma: tell the user if you touch it.
+answer: correct the contract. Change an answer only when the user changes their mind, and tell them.
+
+Keep the lemma without parameters: `quod seal FILE` then seals it with the contracts (quod 1.7 and later), and a program
+that changes or removes a sealed answer is refused. You may add a new answer of the user to it: `quod_check` says
+`proposal`, and the user accepts it with `quod seal FILE --accept`.
 
 After a correction, look again: one difference can hide another.
 

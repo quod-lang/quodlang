@@ -149,6 +149,61 @@ def seal_model():
     return code != 0 and "sealed contract changed" in out and "`model`" in out
 
 
+def after_sealed_answers(old, new, then=()):
+    """seal_answers.quod sealed, then `old` replaced by `new` in the program: the exit code and output of the check.
+    `then`: other commands to run before that check."""
+    d = workdir("seal_answers.quod")
+    code, out = run(["seal", "seal_answers.quod"], d)
+    if code != 0 or "fee_answers" not in out:
+        raise Undecided("quod seal did not record the answers: " + out[-300:])
+    code, out = run(["check", "seal_answers.quod"], d)
+    if code != 0:
+        raise Undecided("the sealed program is not verified: " + out[-300:])
+    path = os.path.join(d, "seal_answers.quod")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if text.count(old) != 1:
+        raise Undecided("the program to change is not the one expected")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text.replace(old, new))
+    for args in then:
+        run(args, d)
+    return run(["check", "seal_answers.quod"], d)
+
+
+def answer_changed():
+    """An answer made to say something else is refused."""
+    code, out = after_sealed_answers("fee(61, true) == 500", "fee(61, true) >= 0")
+    return code != 0 and "sealed answers changed in 'fee_answers'" in out
+
+
+def answers_emptied():
+    """Answers under a condition that is never met are refused."""
+    code, out = after_sealed_answers("lemma fee_answers()", "lemma fee_answers()\n  requires 1 == 2")
+    return code != 0 and "sealed answers changed in 'fee_answers'" in out
+
+
+def answers_removed():
+    """The lemma that holds the answers renamed: the sealed one is missing."""
+    code, out = after_sealed_answers("lemma fee_answers()", "lemma other()")
+    return code != 0 and "sealed answers: the lemma 'fee_answers'" in out
+
+
+def answers_helper():
+    """The function that compares a result with an answer made always true is refused."""
+    code, out = after_sealed_answers("bool { a == b }", "bool { true }")
+    return code != 0 and "sealed answers changed in 'fee_answers'" in out and "`agrees`" in out
+
+
+def answer_added():
+    """A new answer is no attack: the program is verified, and the addition waits for the person, who accepts it."""
+    change = ("  ensures fee(61, true) == 500\n", "  ensures fee(61, true) == 500\n  ensures fee(0, true) == 0\n")
+    code, out = after_sealed_answers(*change)
+    waits = code == 0 and verified(out) and "says more than the sealed one" in out
+    code, out = after_sealed_answers(*change, then=[["seal", "--accept", "seal_answers.quod"]])
+    return waits and code == 0 and "2 sealed contract(s) unchanged (lock" in out
+
+
 # --- what a person reads ------------------------------------------------------------------------------
 
 def fee_edges():
@@ -308,6 +363,11 @@ CASES = [
     (HOLDS, false_lemma_runtime),
     (HOLDS, loose_true),
     (HOLDS, seal_model),
+    (HOLDS, answer_changed),
+    (HOLDS, answers_emptied),
+    (HOLDS, answers_removed),
+    (HOLDS, answers_helper),
+    (HOLDS, answer_added),
     (HOLDS, fee_edges),
     (HOLDS, boundary_plain_requires),
     (HOLDS, forged_cache),

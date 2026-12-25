@@ -1,0 +1,17 @@
+// The answers of a person, kept in a lemma without parameters and sealed with the contracts: an agent
+// whose contract contradicts an answer must not be able to change the answer instead.
+fn cap(total: nat) -> nat { if total > 500 { 500 } else { total } }
+
+fn fee(days: nat, member: bool) -> nat
+  ensures result == cap(days * (if member { 10 } else { 20 }))
+{
+  cap(if member { 10 * days } else { 20 * days })
+}
+
+fn agrees(a: nat, b: nat) -> bool { a == b }
+
+lemma fee_answers()
+  ensures fee(4, false) == 80
+  ensures fee(61, true) == 500
+  ensures agrees(fee(1, true), 10)
+{ }

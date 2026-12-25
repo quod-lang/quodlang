@@ -91,6 +91,8 @@ fn remise(total: nat) -> nat
 
 Un contrat modifié qui contredit une réponse est refusé, avec la réponse en question. La note précédente avait décidé de ne pas mettre les **exemples** dans `contracts.lock`, parce qu'un meilleur choix d'exemples ferait changer le fichier sans que la règle change. L'argument ne vaut pas pour une **réponse** : elle ne change que si la personne change d'avis.
 
+**Fait le 25 décembre 2026, sans la clause `said`.** Les réponses sont déjà écrites dans un lemme sans paramètre, prouvé à chaque vérification : c'est lui que `quod seal` enregistre. Une réponse changée, vidée par un `requires` ou retirée est refusée ; une réponse ajoutée est une proposition. Aucune syntaxe nouvelle, et le nom du lemme est libre.
+
 Seule une personne répond, comme seule une personne scelle. Une réponse donnée par l'agent n'apprendrait rien.
 
 ## La seconde lecture

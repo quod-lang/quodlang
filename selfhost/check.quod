@@ -405,10 +405,15 @@ fn is_refused(ds: seq<report.Diagnostic>, name: string, k: nat) -> bool
 }
 
 fn waiting(ts: Texts, s: Sealing, p: seal.Proposal) -> report.Diagnostic {
-  about(ts, p.fn_name, if len(p.lemmas) > 0 { p.lemmas[0].start } else { 0 }, if len(p.lemmas) > 0 { p.lemmas[0].stop } else { 0 }, "contract", "sealed-proposal", "warning",
-    "proposal: the contract of '" + p.fn_name + "' differs from the sealed one (" + strings.join(p.changes, "; ")
+  about(ts, p.fn_name, p.start, p.stop, "contract", "sealed-proposal", "warning",
+    if p.is_lemma { more_answers(s.lock.path, p) } else { "proposal: the contract of '" + p.fn_name + "' differs from the sealed one (" + strings.join(p.changes, "; ")
       + "), and it is proved to refine it: every caller keeps what the sealed contract guaranteed. It is not sealed yet: the person who holds the seal reads it, with its completeness verdict, and accepts it with `quod seal --accept` (lock: "
-      + s.lock.path + ")")
+      + s.lock.path + ")" })
+}
+
+fn more_answers(lock: string, p: seal.Proposal) -> string {
+  "proposal: the lemma '" + p.fn_name + "' says more than the sealed one (" + strings.join(p.changes, "; ")
+    + "); what was sealed is still there. The addition is not sealed yet: the person whose answers it holds reads it, and accepts it with `quod seal --accept` (lock: " + lock + ")"
 }
 
 // The proposals whose lemmas are proved
