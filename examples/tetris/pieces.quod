@@ -1,0 +1,203 @@
+// The seven pieces of Tetris: their shapes, their place on the board, and where they land.
+import board
+
+// --- the seven pieces --------------------------------------------------------------------------------
+
+struct At { x: nat, y: nat }
+struct Four { a: At, b: At, c: At, d: At }
+
+// 0 = I, 1 = O, 2 = T, 3 = S, 4 = Z, 5 = J, 6 = L, in four turns: the table of Pseudo.NET
+fn shape(kind: nat, turn: nat) -> Four {
+  if kind == 0 { if turn % 2 == 1 { Four(At(2, 0), At(2, 1), At(2, 2), At(2, 3)) } else { Four(At(0, 1), At(1, 1), At(2, 1), At(3, 1)) } }
+  else if kind == 1 { Four(At(1, 0), At(2, 0), At(1, 1), At(2, 1)) }
+  else if kind == 2 {
+    if turn == 0 { Four(At(1, 0), At(0, 1), At(1, 1), At(2, 1)) }
+    else if turn == 1 { Four(At(1, 0), At(1, 1), At(2, 1), At(1, 2)) }
+    else if turn == 2 { Four(At(0, 1), At(1, 1), At(2, 1), At(1, 2)) }
+    else { Four(At(1, 0), At(0, 1), At(1, 1), At(1, 2)) }
+  }
+  else if kind == 3 { if turn % 2 == 1 { Four(At(1, 0), At(1, 1), At(2, 1), At(2, 2)) } else { Four(At(1, 0), At(2, 0), At(0, 1), At(1, 1)) } }
+  else if kind == 4 { if turn % 2 == 1 { Four(At(2, 0), At(1, 1), At(2, 1), At(1, 2)) } else { Four(At(0, 0), At(1, 0), At(1, 1), At(2, 1)) } }
+  else if kind == 5 {
+    if turn == 0 { Four(At(0, 0), At(0, 1), At(1, 1), At(2, 1)) }
+    else if turn == 1 { Four(At(1, 0), At(2, 0), At(1, 1), At(1, 2)) }
+    else if turn == 2 { Four(At(0, 1), At(1, 1), At(2, 1), At(2, 2)) }
+    else { Four(At(1, 0), At(1, 1), At(0, 2), At(1, 2)) }
+  }
+  else {
+    if turn == 0 { Four(At(2, 0), At(0, 1), At(1, 1), At(2, 1)) }
+    else if turn == 1 { Four(At(1, 0), At(1, 1), At(1, 2), At(2, 2)) }
+    else if turn == 2 { Four(At(0, 1), At(1, 1), At(2, 1), At(0, 2)) }
+    else { Four(At(0, 0), At(1, 0), At(1, 1), At(1, 2)) }
+  }
+}
+
+fn has(f: Four, x: int, y: int) -> bool {
+  (f.a.x == x && f.a.y == y) || (f.b.x == x && f.b.y == y) || (f.c.x == x && f.c.y == y) || (f.d.x == x && f.d.y == y)
+}
+
+// PROMISE: every piece, in every turn, is four different cells
+lemma four_cells(kind: nat, turn: nat)
+  ensures shape(kind, turn).a != shape(kind, turn).b && shape(kind, turn).a != shape(kind, turn).c && shape(kind, turn).a != shape(kind, turn).d
+  ensures shape(kind, turn).b != shape(kind, turn).c && shape(kind, turn).b != shape(kind, turn).d && shape(kind, turn).c != shape(kind, turn).d
+{ }
+
+// PROMISE: T, J and L turn as a solid does, by a quarter each time (I, S and Z go back and forth, O stays)
+lemma quarter_turns(kind: nat, turn: nat, x: int, y: int)
+  requires (kind == 2 || kind == 5 || kind == 6) && turn <= 3
+  ensures has(shape(kind, (turn + 1) % 4), x, y) <==> has(shape(kind, turn), y, 2 - x)
+{ }
+
+// --- a piece on the board ----------------------------------------------------------------------------
+
+struct Piece { kind: nat, turn: nat, x: int, y: int }
+
+fn fits(b: seq<seq<nat>>, p: Piece) -> bool { fits_as(b, p, shape(p.kind, p.turn)) }
+
+fn fits_as(b: seq<seq<nat>>, p: Piece, s: Four) -> bool {
+  board.free(b, p.x + s.a.x, p.y + s.a.y) && board.free(b, p.x + s.b.x, p.y + s.b.y) && board.free(b, p.x + s.c.x, p.y + s.c.y) && board.free(b, p.x + s.d.x, p.y + s.d.y)
+}
+
+fn put(b: seq<seq<nat>>, x: int, y: int, c: nat) -> seq<seq<nat>> {
+  if 0 <= y && y < len(b) && 0 <= x && x < len(b[y]) { board.with_cell(b, x, y, c) } else { b }
+}
+
+fn placed(b: seq<seq<nat>>, p: Piece) -> seq<seq<nat>> { placed_as(b, p, shape(p.kind, p.turn)) }
+
+fn placed_as(b: seq<seq<nat>>, p: Piece, s: Four) -> seq<seq<nat>> {
+  put(put(put(put(b, p.x + s.a.x, p.y + s.a.y, p.kind + 1), p.x + s.b.x, p.y + s.b.y, p.kind + 1), p.x + s.c.x, p.y + s.c.y, p.kind + 1), p.x + s.d.x, p.y + s.d.y, p.kind + 1)
+}
+
+lemma put_is_right(b: seq<seq<nat>>, x: int, y: int, c: nat)
+  requires board.is_board(b) && board.free(b, x, y) && 1 <= c && c <= 7
+  ensures board.is_board(put(b, x, y, c))
+  ensures board.cells(put(b, x, y, c), 20) == board.cells(b, 20) + 1
+  ensures board.full_rows(put(b, x, y, c), 20) <= board.full_rows(b, 20) + 1
+  ensures forall j in 0..20: forall i in 0..10: put(b, x, y, c)[j][i] == (if i == x && j == y { c } else { b[j][i] })
+{
+  assert board.is_row(b[y]);
+  board.still_a_board(b, x, y, c);
+  board.board_gains(b, x, y, c, 20);
+  assert forall j in 0..20: put(b, x, y, c)[j] == (if j == y { board.row_with(b[y], x, c) } else { b[j] });
+  assert forall j in 0..20: board.is_row(b[j]);
+}
+
+lemma still_free(b: seq<seq<nat>>, x: int, y: int, c: nat, u: int, v: int)
+  requires board.is_board(b) && board.free(b, x, y) && 1 <= c && c <= 7
+  requires board.free(b, u, v) && (u != x || v != y)
+  ensures board.free(put(b, x, y, c), u, v)
+{
+  put_is_right(b, x, y, c);
+  assert board.is_row(b[v]);
+  assert board.is_row(put(b, x, y, c)[v]);
+}
+
+// What was laid in a is in b, in the same colour
+fn row_keeps(a: seq<nat>, b: seq<nat>, k: nat) -> bool
+  requires k <= len(a) && k <= len(b)
+  property result <==> (forall x in 0..k: a[x] != 0 ==> b[x] == a[x])
+  decreases k
+{
+  k == 0 || (row_keeps(a, b, k - 1) && (a[k - 1] == 0 || b[k - 1] == a[k - 1]))
+}
+
+fn rows_keep(a: seq<seq<nat>>, b: seq<seq<nat>>, k: nat) -> bool
+  requires k <= len(a) && k <= len(b)
+  property result <==> (forall y in 0..k: len(a[y]) == len(b[y]) && row_keeps(a[y], b[y], len(a[y])))
+  decreases k
+{
+  k == 0 || (rows_keep(a, b, k - 1) && len(a[k - 1]) == len(b[k - 1]) && row_keeps(a[k - 1], b[k - 1], len(a[k - 1])))
+}
+
+fn keeps(a: seq<seq<nat>>, b: seq<seq<nat>>) -> bool {
+  len(a) == len(b) && rows_keep(a, b, len(a))
+}
+
+lemma rows_kept(a: seq<seq<nat>>, b: seq<seq<nat>>, k: nat)
+  requires k <= len(a) && k <= len(b)
+  requires forall y in 0..k: len(a[y]) == len(b[y]) && row_keeps(a[y], b[y], len(a[y]))
+  ensures rows_keep(a, b, k)
+{ }
+
+lemma stays(b: seq<seq<nat>>, x: int, y: int, c: nat)
+  requires board.is_board(b) && board.free(b, x, y)
+  ensures keeps(b, put(b, x, y, c))
+{
+  assert row_keeps(b[y], board.row_with(b[y], x, c), len(b[y]));
+  assert forall j in 0..20: put(b, x, y, c)[j] == (if j == y { board.row_with(b[y], x, c) } else { b[j] });
+  assert forall j in 0..20: row_keeps(b[j], b[j], len(b[j]));
+  assert forall j in 0..20: len(put(b, x, y, c)[j]) == len(b[j]);
+  assert forall j in 0..20: row_keeps(b[j], put(b, x, y, c)[j], len(b[j]));
+  rows_kept(b, put(b, x, y, c), 20);
+}
+
+lemma row_keeps_on(a: seq<nat>, b: seq<nat>, c: seq<nat>)
+  requires len(a) == len(b) && len(b) == len(c) && row_keeps(a, b, len(a)) && row_keeps(b, c, len(b))
+  ensures row_keeps(a, c, len(a))
+{ }
+
+lemma rows_keep_on(a: seq<seq<nat>>, b: seq<seq<nat>>, c: seq<seq<nat>>, k: nat)
+  requires k <= len(a) && k <= len(b) && k <= len(c) && rows_keep(a, b, k) && rows_keep(b, c, k)
+  ensures rows_keep(a, c, k)
+  decreases k
+{
+  if k > 0 {
+    rows_keep_on(a, b, c, k - 1);
+    row_keeps_on(a[k - 1], b[k - 1], c[k - 1]);
+  }
+}
+
+lemma keeps_on(a: seq<seq<nat>>, b: seq<seq<nat>>, c: seq<seq<nat>>)
+  requires keeps(a, b) && keeps(b, c)
+  ensures keeps(a, c)
+{
+  rows_keep_on(a, b, c, len(a));
+}
+
+// PROMISE: laying a piece adds its four cells, completes four rows at most, and moves nothing that was there
+lemma placing_is_right(b: seq<seq<nat>>, p: Piece)
+  requires board.is_board(b) && fits(b, p) && p.kind <= 6
+  ensures board.is_board(placed(b, p))
+  ensures board.cells(placed(b, p), 20) == board.cells(b, 20) + 4
+  ensures board.full_rows(placed(b, p), 20) <= board.full_rows(b, 20) + 4
+  ensures keeps(b, placed(b, p))
+{
+  let s = shape(p.kind, p.turn);
+  let c = p.kind + 1;
+  four_cells(p.kind, p.turn);
+  let b1 = put(b, p.x + s.a.x, p.y + s.a.y, c);
+  put_is_right(b, p.x + s.a.x, p.y + s.a.y, c);
+  still_free(b, p.x + s.a.x, p.y + s.a.y, c, p.x + s.b.x, p.y + s.b.y);
+  still_free(b, p.x + s.a.x, p.y + s.a.y, c, p.x + s.c.x, p.y + s.c.y);
+  still_free(b, p.x + s.a.x, p.y + s.a.y, c, p.x + s.d.x, p.y + s.d.y);
+  let b2 = put(b1, p.x + s.b.x, p.y + s.b.y, c);
+  put_is_right(b1, p.x + s.b.x, p.y + s.b.y, c);
+  still_free(b1, p.x + s.b.x, p.y + s.b.y, c, p.x + s.c.x, p.y + s.c.y);
+  still_free(b1, p.x + s.b.x, p.y + s.b.y, c, p.x + s.d.x, p.y + s.d.y);
+  let b3 = put(b2, p.x + s.c.x, p.y + s.c.y, c);
+  put_is_right(b2, p.x + s.c.x, p.y + s.c.y, c);
+  still_free(b2, p.x + s.c.x, p.y + s.c.y, c, p.x + s.d.x, p.y + s.d.y);
+  put_is_right(b3, p.x + s.d.x, p.y + s.d.y, c);
+  let b4 = put(b3, p.x + s.d.x, p.y + s.d.y, c);
+  assert placed(b, p) == b4;
+  assert board.cells(b4, 20) == board.cells(b, 20) + 4;
+  stays(b, p.x + s.a.x, p.y + s.a.y, c);
+  stays(b1, p.x + s.b.x, p.y + s.b.y, c);
+  stays(b2, p.x + s.c.x, p.y + s.c.y, c);
+  stays(b3, p.x + s.d.x, p.y + s.d.y, c);
+  keeps_on(b, b1, b2);
+  keeps_on(b, b2, b3);
+  keeps_on(b, b3, b4);
+}
+
+fn below(p: Piece) -> Piece { p with { y: p.y + 1 } }
+
+// Where a piece lands. PROMISE: it is still in its place, and cannot go lower
+fn landed(b: seq<seq<nat>>, p: Piece) -> Piece
+  requires len(b) == 20
+  property fits(b, p) ==> fits(b, result) && !fits(b, below(result))
+  property result.kind == p.kind && result.turn == p.turn && result.x == p.x && result.y >= p.y
+  decreases if p.y < 20 { 20 - p.y } else { 0 }
+{
+  if p.y < 20 && fits(b, below(p)) { landed(b, below(p)) } else { p }
+}

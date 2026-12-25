@@ -67,7 +67,7 @@ Quod n'a rien à fournir ici : son code s'appelle depuis n'importe quelle biblio
 
 Sources : [The Register sur MAUI et Avalonia](https://theregister.com/2026/03/23/maui_linux_avalonia), [guide des IHM Python](https://www.pythonguis.com/faq/which-python-gui-library/), [enquête sur les IHM Rust](https://www.boringcactus.com/2025/04/13/2025-survey-of-rust-gui-libraries.html). tkinter, Avalonia et egui ont été essayés ici, sous Windows seulement.
 
-**Essai de grandeur réelle : un Tétris** (`essai-tetris`). Les règles, le tirage et le contenu de l'écran sont écrits et prouvés une seule fois, puis générés en Python, C# et Rust ; chaque fenêtre (tkinter, Avalonia, egui) ne fait que dessiner et transmettre les touches. Sur 67 944 écrans de parties enregistrées, les trois langages donnent la même chose. Les trois bibliothèques se pilotent sans écran, clavier compris : la fenêtre mince se teste donc bien, dans les trois langages.
+**Essai de grandeur réelle : un Tétris** (`examples/tetris`). Les règles, le tirage et le contenu de l'écran sont écrits et prouvés une seule fois, puis générés en Python, C# et Rust ; chaque fenêtre (tkinter, Avalonia, egui) ne fait que dessiner et transmettre les touches. Sur 67 944 écrans de parties enregistrées, les trois langages donnent la même chose. Les trois bibliothèques se pilotent sans écran, clavier compris : la fenêtre mince se teste donc bien, dans les trois langages.
 
 **Le vrai trou est ailleurs : le web.** Beaucoup d'interfaces sont écrites en TypeScript, et Quod n'en génère pas. Aujourd'hui, une page peut appeler du Quod par un serveur, ou par WebAssembly à partir du Rust, comme le fait le *playground*. C'est faisable, mais personne ne le fera pour un formulaire.
 

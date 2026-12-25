@@ -19,6 +19,8 @@ def programs():
     tracked = subprocess.run(["git", "ls-files", "bench/*.quod", "stdlib/*.quod"], cwd=ROOT, capture_output=True, text=True).stdout.split()
     random.Random(4).shuffle(tracked)
     examples = [os.path.relpath(f, ROOT).replace("\\", "/") for f in glob.glob(os.path.join(ROOT, "examples", "**", "*.quod"), recursive=True)]
+    # minutes of proof: its own test.py and bugs.py look after it
+    examples = [f for f in examples if not f.startswith("examples/tetris/")]
     # three programs of one or two minutes each: with the F# compiler or to record only
     everything = "--fsharp" in sys.argv or "--record" in sys.argv
     tests = sorted("tests/interfaces/" + f for f in os.listdir(os.path.join(ROOT, "tests", "interfaces")) if f.endswith(".quod"))

@@ -1,0 +1,279 @@
+// Tetris, every rule of it: the pieces, the board, the falls, the lines, the score, the draw and what is shown.
+// The windows (Python, C#, Rust) draw `view` and pass the keys to `step`: they decide nothing.
+import board
+import pieces
+import strings
+
+// --- the game ----------------------------------------------------------------------------------------
+
+struct Game {
+  board: seq<seq<nat>>,
+  piece: pieces.Piece,
+  next: nat,
+  seed: nat,
+  score: nat,
+  over: bool,
+  paused: bool,
+}
+
+// What the player or the clock does
+enum Event { Left, Right, Turn, Down, Drop, Pause, Restart }
+
+// What is heard: a line, the end, a beginning
+enum Sound { Silent, Line, End, Begin }
+
+struct Step { game: Game, sound: Sound }
+
+fn drawn(seed: nat) -> nat
+  property result < 2147483648
+{
+  (seed % 2147483648 * 1103515245 + 12345) % 2147483648
+}
+
+fn kind_of(seed: nat) -> nat
+  property result <= 6
+{
+  seed / 65536 % 7
+}
+
+fn at_top(kind: nat) -> pieces.Piece { pieces.Piece(kind, 0, 3, 0) }
+
+fn begin(seed: nat) -> Game {
+  Game(board.empty_rows(20), at_top(kind_of(drawn(seed))), kind_of(drawn(drawn(seed))), drawn(drawn(seed)), 0, false, false)
+}
+
+fn tried(g: Game, p: pieces.Piece) -> Game {
+  if pieces.fits(g.board, p) { g with { piece: p } } else { g }
+}
+
+// The piece stays where it is; full rows leave, 100 points each; the next piece enters, and the game is over when it cannot
+fn settled(g: Game) -> Step {
+  entered(g, board.cleared(pieces.placed(g.board, g.piece)), board.full_rows(pieces.placed(g.board, g.piece), len(pieces.placed(g.board, g.piece))))
+}
+
+fn entered(g: Game, b: seq<seq<nat>>, lines: nat) -> Step {
+  Step(Game(b, at_top(g.next), kind_of(drawn(g.seed)), drawn(g.seed), g.score + 100 * lines, !pieces.fits(b, at_top(g.next)), false),
+    if !pieces.fits(b, at_top(g.next)) { End } else if lines > 0 { Line } else { Silent })
+}
+
+// The board is one, without a full row, and the piece has its place in it
+fn right(g: Game) -> bool {
+  board.is_board(g.board) && board.full_rows(g.board, len(g.board)) == 0 && g.piece.kind <= 6 && g.piece.turn <= 3 && g.next <= 6
+    && (g.over || pieces.fits(g.board, g.piece))
+}
+
+
+fn step(g: Game, e: Event) -> Step
+  requires len(g.board) == 20
+{
+  if e == Restart { Step(begin(g.seed), Begin) }
+  else if g.over { Step(g, Silent) }
+  else if e == Pause { Step(g with { paused: !g.paused }, Silent) }
+  else if g.paused { Step(g, Silent) }
+  else {
+    match e {
+      Left => Step(tried(g, g.piece with { x: g.piece.x - 1 }), Silent),
+      Right => Step(tried(g, g.piece with { x: g.piece.x + 1 }), Silent),
+      Turn => Step(tried(g, g.piece with { turn: (g.piece.turn + 1) % 4 }), Silent),
+      Down => if pieces.fits(g.board, pieces.below(g.piece)) { Step(g with { piece: pieces.below(g.piece) }, Silent) } else { settled(g) },
+      Drop => settled(g with { piece: pieces.landed(g.board, g.piece) }),
+      _ => Step(g, Silent),
+    }
+  }
+}
+
+lemma settling_is_right(g: Game)
+  requires right(g) && !g.over
+  ensures right(settled(g).game)
+  ensures settled(g).game.score == g.score + 100 * board.full_rows(pieces.placed(g.board, g.piece), 20)
+  ensures board.full_rows(pieces.placed(g.board, g.piece), 20) <= 4
+  ensures board.cells(settled(g).game.board, 20) + 10 * board.full_rows(pieces.placed(g.board, g.piece), 20) == board.cells(g.board, 20) + 4
+  ensures settled(g).game.over <==> !pieces.fits(settled(g).game.board, at_top(g.next))
+{
+  pieces.placing_is_right(g.board, g.piece);
+  board.clearing_is_right(pieces.placed(g.board, g.piece));
+}
+
+lemma the_empty_board()
+  ensures board.is_board(board.empty_rows(20)) && board.full_rows(board.empty_rows(20), 20) == 0 && board.cells(board.empty_rows(20), 20) == 0
+{
+  board.empties_have_nothing(20);
+  board.empty_has_nothing();
+  assert forall y in 0..20: board.is_row(board.empty_rows(20)[y]);
+}
+
+lemma room_at_first(kind: nat)
+  ensures pieces.fits(board.empty_rows(20), at_top(kind))
+{
+  assert board.empty_rows(20)[0] == board.empty_row() && board.empty_rows(20)[1] == board.empty_row();
+  assert board.empty_rows(20)[2] == board.empty_row() && board.empty_rows(20)[3] == board.empty_row();
+}
+
+lemma beginning_is_right(seed: nat)
+  ensures right(begin(seed)) && !begin(seed).over && begin(seed).score == 0 && board.cells(begin(seed).board, 20) == 0
+{
+  the_empty_board();
+  room_at_first(kind_of(drawn(seed)));
+}
+
+// PROMISE: whatever is pressed, the board stays a board, no full row is left, and the piece is never in another nor out
+lemma step_is_right(g: Game, e: Event)
+  requires right(g)
+  ensures right(step(g, e).game)
+{
+  if e == Restart { beginning_is_right(g.seed); }
+  else if !g.over && !g.paused {
+    if e == Down && !pieces.fits(g.board, pieces.below(g.piece)) { settling_is_right(g); }
+    if e == Drop { settling_is_right(g with { piece: pieces.landed(g.board, g.piece) }); }
+  }
+}
+
+// PROMISE: moving, turning and pausing change neither the board nor the score
+lemma only_landing_changes_the_board(g: Game, e: Event)
+  requires len(g.board) == 20 && (e == Left || e == Right || e == Turn || e == Pause)
+  ensures step(g, e).game.board == g.board && step(g, e).game.score == g.score && step(g, e).game.over == g.over
+{ }
+
+// PROMISE: the clock never leaves a game as it was: the piece goes down by one, or it is laid
+lemma the_clock_moves(g: Game)
+  requires right(g) && !g.over && !g.paused
+  ensures (step(g, Down).game.piece == pieces.below(g.piece) && step(g, Down).game.board == g.board) || step(g, Down) == settled(g)
+  ensures step(g, Down) == settled(g) ==> !pieces.fits(g.board, pieces.below(g.piece)) || step(g, Down).game.piece == pieces.below(g.piece)
+{ }
+
+fn played(seed: nat, es: seq<Event>, k: nat) -> Game
+  requires k <= len(es)
+  decreases k
+{
+  if k == 0 { begin(seed) } else { after(played(seed, es, k - 1), es[k - 1]) }
+}
+
+fn after(g: Game, e: Event) -> Game {
+  if len(g.board) == 20 { step(g, e).game } else { g }
+}
+
+// PROMISE: it holds in every game that can be played, however long
+lemma every_game(seed: nat, es: seq<Event>, k: nat)
+  requires k <= len(es)
+  ensures right(played(seed, es, k))
+  decreases k
+{
+  if k == 0 { beginning_is_right(seed); }
+  else {
+    every_game(seed, es, k - 1);
+    step_is_right(played(seed, es, k - 1), es[k - 1]);
+  }
+}
+
+// --- what is shown -----------------------------------------------------------------------------------
+
+// The colours are those of Pseudo.NET: 1..7 a cell of the piece of this kind + 1, 8..14 where it would land, 0 nothing
+struct Screen {
+  rows: seq<seq<nat>>,
+  next: pieces.Four,
+  next_colour: nat,
+  score: string,
+  title: string,     // over the board, when the game does not run
+  hint: string,
+}
+
+fn colour_at(g: Game, low: pieces.Piece, x: nat, y: nat) -> nat
+  requires y < len(g.board) && x < len(g.board[y])
+{
+  if g.board[y][x] != 0 || g.over { g.board[y][x] }
+  else if pieces.has(pieces.shape(g.piece.kind, g.piece.turn), x - g.piece.x, y - g.piece.y) { g.piece.kind + 1 }
+  else if pieces.has(pieces.shape(low.kind, low.turn), x - low.x, y - low.y) { low.kind + 8 }
+  else { 0 }
+}
+
+fn row_shown(g: Game, low: pieces.Piece, y: nat, k: nat) -> seq<nat>
+  requires y < len(g.board) && k <= len(g.board[y])
+  property len(result) == k
+  property forall x in 0..k: result[x] == colour_at(g, low, x, y)
+  decreases k
+{
+  if k == 0 { [] } else { row_shown(g, low, y, k - 1) + [colour_at(g, low, k - 1, y)] }
+}
+
+fn rows_shown(g: Game, low: pieces.Piece, k: nat) -> seq<seq<nat>>
+  requires k <= len(g.board)
+  property len(result) == k
+  property forall y in 0..k: result[y] == row_shown(g, low, y, len(g.board[y]))
+  decreases k
+{
+  if k == 0 { [] } else { rows_shown(g, low, k - 1) + [row_shown(g, low, k - 1, len(g.board[k - 1]))] }
+}
+
+fn view(g: Game) -> Screen
+  requires len(g.board) == 20
+{
+  Screen(rows_shown(g, pieces.landed(g.board, g.piece), 20), pieces.shape(g.next, 0), g.next + 1, strings.int_to_string(g.score),
+    if g.over { "Game over" } else if g.paused { "Paused" } else { "" },
+    if g.over { "Press R to restart" } else if g.paused { "Press P to go on" } else { "" })
+}
+
+lemma cell_shown(g: Game, low: pieces.Piece, x: nat, y: nat)
+  requires len(g.board) == 20 && y < 20 && len(g.board[y]) == 10 && x < 10
+  ensures len(rows_shown(g, low, 20)[y]) == 10
+  ensures rows_shown(g, low, 20)[y][x] == colour_at(g, low, x, y)
+{
+  assert rows_shown(g, low, 20)[y] == row_shown(g, low, y, len(g.board[y]));
+}
+
+lemma colour_is_true(g: Game, low: pieces.Piece, x: nat, y: nat)
+  requires len(g.board) == 20 && y < 20 && len(g.board[y]) == 10 && x < 10 && g.board[y][x] <= 7
+  ensures g.board[y][x] != 0 ==> colour_at(g, low, x, y) == g.board[y][x]
+  ensures g.board[y][x] == 0 && !g.over && pieces.has(pieces.shape(g.piece.kind, g.piece.turn), x - g.piece.x, y - g.piece.y) ==> colour_at(g, low, x, y) == g.piece.kind + 1
+  ensures 1 <= colour_at(g, low, x, y) && colour_at(g, low, x, y) <= 7 ==>
+    g.board[y][x] != 0 || pieces.has(pieces.shape(g.piece.kind, g.piece.turn), x - g.piece.x, y - g.piece.y)
+{ }
+
+lemma piece_is_free(g: Game, x: nat, y: nat)
+  requires len(g.board) == 20 && x < 10 && y < 20 && len(g.board[y]) == 10 && pieces.fits(g.board, g.piece)
+  requires pieces.has(pieces.shape(g.piece.kind, g.piece.turn), x - g.piece.x, y - g.piece.y)
+  ensures g.board[y][x] == 0
+{ }
+
+lemma screen_cell(g: Game, x: nat, y: nat)
+  requires len(g.board) == 20 && y < 20 && len(g.board[y]) == 10 && x < 10
+  ensures len(view(g).rows) == 20 && len(view(g).rows[y]) == 10
+  ensures view(g).rows[y][x] == colour_at(g, pieces.landed(g.board, g.piece), x, y)
+{
+  cell_shown(g, pieces.landed(g.board, g.piece), x, y);
+}
+
+lemma next_enters(g: Game, b: seq<seq<nat>>, lines: nat)
+  ensures entered(g, b, lines).game.piece == at_top(g.next)
+{ }
+
+lemma next_shown(g: Game)
+  requires len(g.board) == 20
+  ensures view(g).next == pieces.shape(g.next, 0) && view(g).next_colour == g.next + 1
+{ }
+
+// PROMISE: the piece announced is the one that comes, in its colour
+lemma the_next_is_true(g: Game, after: Game)
+  requires len(g.board) == 20 && after == settled(g).game
+  ensures view(g).next == pieces.shape(after.piece.kind, after.piece.turn)
+  ensures view(g).next_colour == after.piece.kind + 1
+{
+  let b = pieces.placed(g.board, g.piece);
+  next_enters(g, board.cleared(b), board.full_rows(b, len(b)));
+  next_shown(g);
+  assert after.piece == at_top(g.next);
+}
+
+// PROMISE: what is on the screen is the game: every laid cell in its colour, and the four cells of the piece
+lemma the_screen_is_true(g: Game, x: nat, y: nat)
+  requires right(g) && x < 10 && y < 20
+  ensures len(view(g).rows) == 20 && len(view(g).rows[y]) == 10
+  ensures g.board[y][x] != 0 ==> view(g).rows[y][x] == g.board[y][x]
+  ensures !g.over && pieces.has(pieces.shape(g.piece.kind, g.piece.turn), x - g.piece.x, y - g.piece.y) ==> view(g).rows[y][x] == g.piece.kind + 1
+  ensures 1 <= view(g).rows[y][x] && view(g).rows[y][x] <= 7 ==>
+    g.board[y][x] != 0 || pieces.has(pieces.shape(g.piece.kind, g.piece.turn), x - g.piece.x, y - g.piece.y)
+{
+  board.row_of(g.board, y);
+  screen_cell(g, x, y);
+  colour_is_true(g, pieces.landed(g.board, g.piece), x, y);
+  if !g.over && pieces.has(pieces.shape(g.piece.kind, g.piece.turn), x - g.piece.x, y - g.piece.y) { piece_is_free(g, x, y); }
+}

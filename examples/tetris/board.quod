@@ -1,0 +1,241 @@
+// The board of Tetris: its rows, its cells, the full rows that leave.
+
+// --- the board: 20 rows of 10 cells, 0 when empty, else the colour 1..7 of the piece that left it ---
+
+fn colours(r: seq<nat>, k: nat) -> bool
+  requires k <= len(r)
+  property result <==> (forall x in 0..k: r[x] <= 7)
+  decreases k
+{
+  k == 0 || (colours(r, k - 1) && r[k - 1] <= 7)
+}
+
+fn is_row(r: seq<nat>) -> bool
+  property result <==> (len(r) == 10 && (forall x in 0..10: r[x] <= 7))
+{
+  len(r) == 10 && colours(r, 10)
+}
+
+fn all_rows(b: seq<seq<nat>>, k: nat) -> bool
+  requires k <= len(b)
+  property result <==> (forall y in 0..k: is_row(b[y]))
+  decreases k
+{
+  k == 0 || (all_rows(b, k - 1) && is_row(b[k - 1]))
+}
+
+fn is_board(b: seq<seq<nat>>) -> bool
+  property result <==> (len(b) == 20 && (forall y in 0..20: is_row(b[y])))
+{
+  len(b) == 20 && all_rows(b, 20)
+}
+
+fn free(b: seq<seq<nat>>, x: int, y: int) -> bool {
+  0 <= y && y < len(b) && 0 <= x && x < len(b[y]) && b[y][x] == 0
+}
+
+// The cells that are filled in a row, from its first k
+fn filled(r: seq<nat>, k: nat) -> nat
+  requires k <= len(r)
+  property result <= k
+  decreases k
+{
+  if k == 0 { 0 } else { filled(r, k - 1) + (if r[k - 1] == 0 { 0 } else { 1 }) }
+}
+
+fn is_full(r: seq<nat>) -> bool { filled(r, len(r)) == len(r) }
+
+// The cells that are filled in the first k rows
+fn cells(b: seq<seq<nat>>, k: nat) -> nat
+  requires k <= len(b)
+  decreases k
+{
+  if k == 0 { 0 } else { cells(b, k - 1) + filled(b[k - 1], len(b[k - 1])) }
+}
+
+fn full_rows(b: seq<seq<nat>>, k: nat) -> nat
+  requires k <= len(b)
+  property result <= k
+  decreases k
+{
+  if k == 0 { 0 } else { full_rows(b, k - 1) + (if is_full(b[k - 1]) { 1 } else { 0 }) }
+}
+
+// --- one cell is filled ------------------------------------------------------------------------------
+
+fn row_with(r: seq<nat>, x: nat, c: nat) -> seq<nat>
+  requires x < len(r)
+{
+  r[..x] + [c] + r[x + 1..]
+}
+
+fn with_cell(b: seq<seq<nat>>, x: nat, y: nat, c: nat) -> seq<seq<nat>>
+  requires y < len(b) && x < len(b[y])
+{
+  b[..y] + [row_with(b[y], x, c)] + b[y + 1..]
+}
+
+lemma row_gains(r: seq<nat>, x: nat, c: nat, k: nat)
+  requires x < len(r) && r[x] == 0 && c > 0 && k <= len(r)
+  ensures filled(row_with(r, x, c), k) == filled(r, k) + (if x < k { 1 } else { 0 })
+  decreases k
+{
+  if k > 0 { row_gains(r, x, c, k - 1); }
+}
+
+// One cell more, and at most one full row more
+lemma board_gains(b: seq<seq<nat>>, x: nat, y: nat, c: nat, k: nat)
+  requires y < len(b) && x < len(b[y]) && b[y][x] == 0 && c > 0 && k <= len(b)
+  ensures cells(with_cell(b, x, y, c), k) == cells(b, k) + (if y < k { 1 } else { 0 })
+  ensures full_rows(with_cell(b, x, y, c), k) <= full_rows(b, k) + (if y < k { 1 } else { 0 })
+  decreases k
+{
+  if k > 0 {
+    board_gains(b, x, y, c, k - 1);
+    row_gains(b[y], x, c, len(b[y]));
+  }
+}
+
+lemma still_a_row(r: seq<nat>, x: nat, c: nat)
+  requires is_row(r) && x < 10 && c <= 7
+  ensures is_row(row_with(r, x, c))
+{ }
+
+lemma still_a_board(b: seq<seq<nat>>, x: nat, y: nat, c: nat)
+  requires is_board(b) && x < 10 && y < 20 && c <= 7
+  ensures is_board(with_cell(b, x, y, c))
+{
+  assert is_row(b[y]);
+  still_a_row(b[y], x, c);
+  assert forall j in 0..20: with_cell(b, x, y, c)[j] == (if j == y { row_with(b[y], x, c) } else { b[j] });
+}
+
+// --- full rows leave ---------------------------------------------------------------------------------
+
+// The rows that are not full, in their order
+fn kept(b: seq<seq<nat>>, k: nat) -> seq<seq<nat>>
+  requires k <= len(b)
+  decreases k
+{
+  if k == 0 { [] } else { kept(b, k - 1) + (if is_full(b[k - 1]) { [] } else { [b[k - 1]] }) }
+}
+
+fn empty_row() -> seq<nat> { [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+
+fn empty_rows(n: nat) -> seq<seq<nat>>
+  property len(result) == n
+  property forall y in 0..n: result[y] == empty_row()
+  decreases n
+{
+  if n == 0 { [] } else { empty_rows(n - 1) + [empty_row()] }
+}
+
+fn cleared(b: seq<seq<nat>>) -> seq<seq<nat>> {
+  empty_rows(full_rows(b, len(b))) + kept(b, len(b))
+}
+
+// Every row is one cell row of ten; what is said of one row at a time
+lemma cells_of_start(xs: seq<seq<nat>>, r: seq<nat>, k: nat)
+  requires k <= len(xs)
+  ensures cells(xs + [r], k) == cells(xs, k)
+  ensures full_rows(xs + [r], k) == full_rows(xs, k)
+  decreases k
+{
+  if k > 0 { cells_of_start(xs, r, k - 1); }
+}
+
+lemma cells_of_end(xs: seq<seq<nat>>, r: seq<nat>)
+  ensures cells(xs + [r], len(xs) + 1) == cells(xs, len(xs)) + filled(r, len(r))
+  ensures full_rows(xs + [r], len(xs) + 1) == full_rows(xs, len(xs)) + (if is_full(r) { 1 } else { 0 })
+{
+  cells_of_start(xs, r, len(xs));
+}
+
+lemma empty_has_nothing()
+  ensures is_row(empty_row()) && filled(empty_row(), 10) == 0 && !is_full(empty_row())
+{
+  assert filled(empty_row(), 1) == 0;
+  assert filled(empty_row(), 2) == 0;
+  assert filled(empty_row(), 3) == 0;
+  assert filled(empty_row(), 4) == 0;
+  assert filled(empty_row(), 5) == 0;
+  assert filled(empty_row(), 6) == 0;
+  assert filled(empty_row(), 7) == 0;
+  assert filled(empty_row(), 8) == 0;
+  assert filled(empty_row(), 9) == 0;
+}
+
+lemma empties_have_nothing(n: nat)
+  ensures cells(empty_rows(n), n) == 0 && full_rows(empty_rows(n), n) == 0
+  decreases n
+{
+  if n > 0 {
+    empties_have_nothing(n - 1);
+    empty_has_nothing();
+    cells_of_end(empty_rows(n - 1), empty_row());
+  }
+}
+
+lemma kept_are_rows(b: seq<seq<nat>>, k: nat)
+  requires k <= len(b) && (forall y in 0..len(b): is_row(b[y]))
+  ensures forall y in 0..len(kept(b, k)): is_row(kept(b, k)[y])
+  decreases k
+{
+  if k > 0 {
+    kept_are_rows(b, k - 1);
+    assert is_row(b[k - 1]);
+  }
+}
+
+// The rows that stay: none is full, none is lost, and the cells that leave are ten for each full row
+lemma kept_is_right(b: seq<seq<nat>>, k: nat)
+  requires k <= len(b) && (forall y in 0..len(b): is_row(b[y]))
+  ensures len(kept(b, k)) + full_rows(b, k) == k
+  ensures cells(kept(b, k), len(kept(b, k))) + 10 * full_rows(b, k) == cells(b, k)
+  ensures full_rows(kept(b, k), len(kept(b, k))) == 0
+  decreases k
+{
+  if k > 0 {
+    kept_is_right(b, k - 1);
+    assert is_row(b[k - 1]);
+    cells_of_end(kept(b, k - 1), b[k - 1]);
+  }
+}
+
+lemma cells_joined(xs: seq<seq<nat>>, ys: seq<seq<nat>>, k: nat)
+  requires k <= len(ys)
+  ensures cells(xs + ys, len(xs) + k) == cells(xs, len(xs)) + cells(ys, k)
+  ensures full_rows(xs + ys, len(xs) + k) == full_rows(xs, len(xs)) + full_rows(ys, k)
+  decreases k
+{
+  if k > 0 { cells_joined(xs, ys, k - 1); assert (xs + ys)[len(xs) + k - 1] == ys[k - 1]; }
+  else { start_only(xs, ys, len(xs)); }
+}
+
+lemma start_only(xs: seq<seq<nat>>, ys: seq<seq<nat>>, k: nat)
+  requires k <= len(xs)
+  ensures cells(xs + ys, k) == cells(xs, k) && full_rows(xs + ys, k) == full_rows(xs, k)
+  decreases k
+{
+  if k > 0 { start_only(xs, ys, k - 1); assert (xs + ys)[k - 1] == xs[k - 1]; }
+}
+
+// PROMISE: clearing gives a board without a full row, and takes away exactly ten cells for each one
+lemma clearing_is_right(b: seq<seq<nat>>)
+  requires is_board(b)
+  ensures is_board(cleared(b))
+  ensures full_rows(cleared(b), 20) == 0
+  ensures cells(cleared(b), 20) + 10 * full_rows(b, 20) == cells(b, 20)
+{
+  kept_are_rows(b, 20);
+  kept_is_right(b, 20);
+  empties_have_nothing(full_rows(b, 20));
+  empty_has_nothing();
+  cells_joined(empty_rows(full_rows(b, 20)), kept(b, 20), len(kept(b, 20)));
+  assert forall y in 0..20: is_row(cleared(b)[y]);
+}
+
+lemma row_of(b: seq<seq<nat>>, y: nat)
+  requires is_board(b) && y < 20
+  ensures is_row(b[y])
+{ }
