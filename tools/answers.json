@@ -177,7 +177,11 @@
  ],
  "examples tests/examples/kinds.quod": [
   0,
-  "fn nights(s: Stay) -> nat\n  requires s.from < s.to\n  ensures result == s.to - s.from\n    s = Stay(26, 27)   ->  1\n    s = Stay(25, 100)  ->  75\n    s = Stay(13, 100)  ->  87\n\nfn may_edit(level: Level, mine: bool, locked: bool) -> bool\n  ensures result <==> !locked && (level == Owner || (level == Member && mine))\n    level = Member, mine = false, locked = false  ->  false\n    level = Owner, mine = true, locked = false    ->  true\n    level = Owner, mine = false, locked = true    ->  false\n    level = Member, mine = true, locked = true    ->  false\n    level = Guest, mine = false, locked = true    ->  false\n    (other cases are not shown: --function may_edit shows up to 20 examples)\n\nfn fee(days: nat, due: nat) -> nat\n  ensures late(days) ==> result == due + 40\n  ensures !late(days) ==> result == due\n    days = 30, due = 100  ->  100    at the edge of days > 30 in late\n    days = 31, due = 100  ->  140\n    days = 29, due = 100  ->  100\n    days = 0, due = 100   ->  100    at the lower bound of days\n    days = 30, due = 0    ->  0      at the lower bound of due\n    (other cases are not shown: --function fee shows up to 20 examples)\n\nfn any_of(xs: seq<int>) -> int\n  requires len(xs) > 0\n  ensures exists i in 0..len(xs): xs[i] == result\n  loose (a, b) => true\n    xs = [100, 100]  ->  100\n    xs = [17, 100]   ->  17\n    xs = [10, 100]   ->  10\n    (the contract accepts other results too (loose))\n\nfn hello(c: console.Console) -> console.Console\n  ensures console.written(result) == console.written(c) + [\"hi\"]\n  ensures console.pending(result) == console.pending(c)\n    (no example: it uses a capability)\n"
+  "fn nights(s: Stay) -> nat\n  requires s.from < s.to\n  ensures result == s.to - s.from\n    s = Stay(from: 2, to: 3)  ->  1\n    s = Stay(from: 2, to: 4)  ->  2\n    s = Stay(from: 2, to: 5)  ->  3\n\nfn may_edit(level: Level, mine: bool, locked: bool) -> bool\n  ensures result <==> !locked && (level == Owner || (level == Member && mine))\n    level = Member, mine = false, locked = false  ->  false\n    level = Owner, mine = true, locked = false    ->  true\n    level = Owner, mine = false, locked = true    ->  false\n    level = Member, mine = true, locked = true    ->  false\n    level = Guest, mine = false, locked = true    ->  false\n    (other cases are not shown: --function may_edit shows up to 20 examples)\n\nfn fee(days: nat, due: nat) -> nat\n  ensures late(days) ==> result == due + 40\n  ensures !late(days) ==> result == due\n    days = 30, due = 100  ->  100    at the edge of days > 30 in late\n    days = 31, due = 100  ->  140\n    days = 29, due = 100  ->  100\n    days = 0, due = 100   ->  100    at the lower bound of days\n    days = 30, due = 0    ->  0      at the lower bound of due\n    (other cases are not shown: --function fee shows up to 20 examples)\n\nfn any_of(xs: seq<int>) -> int\n  requires len(xs) > 0\n  ensures exists i in 0..len(xs): xs[i] == result\n  loose (a, b) => true\n    xs = [100, 100]  ->  100\n    xs = [100, 25]   ->  100\n    xs = [17, 100]   ->  17\n    (the contract accepts other results too (loose))\n\nfn hello(c: console.Console) -> console.Console\n  ensures console.written(result) == console.written(c) + [\"hi\"]\n  ensures console.pending(result) == console.pending(c)\n    (no example: it uses a capability)\n"
+ ],
+ "examples tests/examples/records.quod": [
+  0,
+  "fn on_duty(team: seq<Person>) -> nat\n  requires len(team) > 0\n  ensures result < len(team)\n  ensures forall j in 0..len(team): !before(team[j], team[result])\n  ensures forall j in 0..result: before(team[result], team[j])\n    team[0] = Person(trainee: true, this_week: 3, last_day: 2)\n    team[1] = Person(trainee: false, this_week: 2, last_day: 3)\n      ->  1\n\n    team[0] = Person(trainee: true, this_week: 3, last_day: 2)\n    team[1] = Person(trainee: false, this_week: 3, last_day: 2)\n      ->  1\n\n    team[0] = Person(trainee: false, this_week: 3, last_day: 2)\n    team[1] = Person(trainee: true, this_week: 3, last_day: 2)\n      ->  0\n\nfn total(l: Line) -> nat\n  ensures l.count >= 10 ==> result == l.price * l.count / 2\n  ensures l.count < 10 ==> result == l.price * l.count\n    l = Line(price: 2, count: 10)  ->  10    at the edge of l.count >= 10\n    l = Line(price: 2, count: 9)   ->  18\n    l = Line(price: 2, count: 11)  ->  11\n\nfn split(amount: nat, people: nat) -> Split\n  requires people > 0\n  ensures result == Split(amount / people, amount % people)\n    amount = 100, people = 1   ->  Split(each: 100, left: 0)\n    amount = 0, people = 1     ->  Split(each: 0, left: 0)      at the lower bound of amount\n    amount = 26, people = 100  ->  Split(each: 0, left: 26)\n"
  ],
  "examples tests/examples/wrong.quod": [
   1,
@@ -190,6 +194,10 @@
  "examples/bugs/clamp_weak.quod": [
   1,
   "examples/bugs/clamp_weak.quod(4,1): error: in clamp: the contract accepts two different results for the same input: add ensures clauses until only the intended result is allowed, or declare the freedom with 'loose'\n    witness: x = 0, lo = 0, hi = 1, result_a = 1, result_b = 0\nrejected: 1 proof obligation(s) proved; 0 of 1 contract(s) determine their result, 1 underspecified; contracts: 1 by properties\n"
+ ],
+ "examples/bugs/contradiction.quod": [
+  1,
+  "examples/bugs/contradiction.quod(5,1): error: in delivery_fee: the contract contradicts itself: no result can satisfy ensures #1 and ensures #2 together for the input below, so no code can keep it. Change what the contract says for this input, or exclude the input with 'requires'\n    witness: total = 4, member = true\nrejected: 2 proof obligation(s) proved; 0 of 1 contract(s) determine their result, 1 contradictory; contracts: 1 by properties\n"
  ],
  "examples/bugs/max_index_bug.quod": [
   1,
@@ -226,6 +234,34 @@
  "stdlib/process.quod": [
   0,
   "verified: 44 proof obligation(s) proved; 5 of 5 contract(s) determine their result; contracts: 5 by properties; loose: run, start, write, read_line, stop; to review with the contracts: ran (run, start, write, read_line, stop), started (run, start, write, read_line, stop), sent (run, start, write, read_line, stop)\n"
+ ],
+ "tests/contracts/false_helper.quod": [
+  1,
+  "tests/contracts/false_helper.quod(5,3): error: in double: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below\n    counterexample: x = 0\nrejected: 1 proof obligation(s) proved, 1 failed; 2 of 2 contract(s) determine their result; contracts: 2 by properties; to review with the contracts: double (g)\n"
+ ],
+ "tests/contracts/false_helper_statements.quod": [
+  1,
+  "tests/contracts/false_helper_statements.quod(4,3): error: in double: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below\n    counterexample: x = 0\ntests/contracts/false_helper_statements.quod(12,3): error: in g: cannot prove: postcondition (ensures #1)\n    counterexample: x = 0\nrejected: 0 proof obligation(s) proved, 2 failed; 2 of 2 contract(s) determine their result; contracts: 2 by properties; to review with the contracts: double (g), twice (g)\n"
+ ],
+ "tests/contracts/helper_false_elsewhere.quod": [
+  1,
+  "tests/contracts/helper_false_elsewhere.quod(5,3): error: in double: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below\n    counterexample: x = 1000\ntests/contracts/helper_false_elsewhere.quod(9,3): error: in g: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below\n    counterexample: x = 0\nrejected: 0 proof obligation(s) proved, 2 failed; 2 of 2 contract(s) determine their result; contracts: 2 by properties; to review with the contracts: double (g)\n"
+ ],
+ "tests/contracts/one_clause.quod": [
+  1,
+  "tests/contracts/one_clause.quod(2,1): error: in f: the contract asks for the impossible: no result can satisfy ensures #1 for the input below, so no code can keep it. Change what the contract says for this input, or exclude the input with 'requires'\n    witness: x = -2\nrejected: 1 proof obligation(s) proved; 0 of 1 contract(s) determine their result, 1 contradictory; contracts: 1 by properties\n"
+ ],
+ "tests/contracts/ordinary_mistake.quod": [
+  1,
+  "tests/contracts/ordinary_mistake.quod(6,3): error: in fee: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below\n    counterexample: total = 5000\nrejected: 1 proof obligation(s) proved, 1 failed; 1 of 1 contract(s) determine their result; contracts: 1 by properties\n"
+ ],
+ "tests/contracts/struct_input.quod": [
+  1,
+  "tests/contracts/struct_input.quod(4,1): error: in label: the contract contradicts itself: no result can satisfy ensures #1 and ensures #2 together for the input below, so no code can keep it. Change what the contract says for this input, or exclude the input with 'requires'\n    witness: u = User(\"9b\u03b19\u03b1\", Free)\ntests/contracts/struct_input.quod(4,1): warning: in label: the ensures restates what the body returns: the proof shows little more than the absence of errors. State properties of the result, or define it by a simpler model (a small formula that is its own specification can stay as it is)\nrejected: 2 proof obligation(s) proved; 0 of 1 contract(s) determine their result, 1 contradictory; contracts: 1 restating the body\n"
+ ],
+ "tests/contracts/two_of_five.quod": [
+  1,
+  "tests/contracts/two_of_five.quod(2,1): error: in f: the contract contradicts itself: no result can satisfy ensures #2 and ensures #3 together for the input below, so no code can keep it. Change what the contract says for this input, or exclude the input with 'requires'\n    witness: a = 2, b = -6\nrejected: 4 proof obligation(s) proved; 0 of 1 contract(s) determine their result, 1 contradictory; contracts: 1 by properties\n"
  ],
  "tests/interfaces/bad_calls.quod": [
   1,
@@ -314,37 +350,5 @@
  "tests/interfaces/weak_find.quod": [
   1,
   "tests/interfaces/weak_find.quod(10,50): error: in Table.find: cannot prove: postcondition (ensures #1), promised by the interface 'Gateway': it fails when the function runs on the inputs below\n    counterexample: self = Table([5, 1]), id = 1\ntests/interfaces/weak_find.quod(4,3): error: in Gateway.find: the contract accepts two different results for the same input: add ensures clauses until only the intended result is allowed, or write 'open fn' and 'property' if each implementation may choose\n    witness: self = Table([2]), id = 3, result_a = option.None, result_b = option.Some(0)\nrejected: 4 proof obligation(s) proved, 1 failed; 0 of 1 contract(s) determine their result, 1 underspecified; contracts: 1 by properties; loose: Gateway.rows; to review with the contracts: Gateway.rows (Gateway.find), Table.rows (Gateway.find, Table.find)\n"
- ],
- "examples/bugs/contradiction.quod": [
-  1,
-  "examples/bugs/contradiction.quod(5,1): error: in delivery_fee: the contract contradicts itself: no result can satisfy ensures #1 and ensures #2 together for the input below, so no code can keep it. Change what the contract says for this input, or exclude the input with 'requires'\n    witness: total = 4, member = true\nrejected: 2 proof obligation(s) proved; 0 of 1 contract(s) determine their result, 1 contradictory; contracts: 1 by properties\n"
- ],
- "tests/contracts/false_helper.quod": [
-  1,
-  "tests/contracts/false_helper.quod(5,3): error: in double: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below\n    counterexample: x = 0\nrejected: 1 proof obligation(s) proved, 1 failed; 2 of 2 contract(s) determine their result; contracts: 2 by properties; to review with the contracts: double (g)\n"
- ],
- "tests/contracts/false_helper_statements.quod": [
-  1,
-  "tests/contracts/false_helper_statements.quod(4,3): error: in double: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below\n    counterexample: x = 0\ntests/contracts/false_helper_statements.quod(12,3): error: in g: cannot prove: postcondition (ensures #1)\n    counterexample: x = 0\nrejected: 0 proof obligation(s) proved, 2 failed; 2 of 2 contract(s) determine their result; contracts: 2 by properties; to review with the contracts: double (g), twice (g)\n"
- ],
- "tests/contracts/one_clause.quod": [
-  1,
-  "tests/contracts/one_clause.quod(2,1): error: in f: the contract asks for the impossible: no result can satisfy ensures #1 for the input below, so no code can keep it. Change what the contract says for this input, or exclude the input with 'requires'\n    witness: x = -2\nrejected: 1 proof obligation(s) proved; 0 of 1 contract(s) determine their result, 1 contradictory; contracts: 1 by properties\n"
- ],
- "tests/contracts/ordinary_mistake.quod": [
-  1,
-  "tests/contracts/ordinary_mistake.quod(6,3): error: in fee: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below\n    counterexample: total = 5000\nrejected: 1 proof obligation(s) proved, 1 failed; 1 of 1 contract(s) determine their result; contracts: 1 by properties\n"
- ],
- "tests/contracts/struct_input.quod": [
-  1,
-  "tests/contracts/struct_input.quod(4,1): error: in label: the contract contradicts itself: no result can satisfy ensures #1 and ensures #2 together for the input below, so no code can keep it. Change what the contract says for this input, or exclude the input with 'requires'\n    witness: u = User(\"9b\u03b19\u03b1\", Free)\ntests/contracts/struct_input.quod(4,1): warning: in label: the ensures restates what the body returns: the proof shows little more than the absence of errors. State properties of the result, or define it by a simpler model (a small formula that is its own specification can stay as it is)\nrejected: 2 proof obligation(s) proved; 0 of 1 contract(s) determine their result, 1 contradictory; contracts: 1 restating the body\n"
- ],
- "tests/contracts/two_of_five.quod": [
-  1,
-  "tests/contracts/two_of_five.quod(2,1): error: in f: the contract contradicts itself: no result can satisfy ensures #2 and ensures #3 together for the input below, so no code can keep it. Change what the contract says for this input, or exclude the input with 'requires'\n    witness: a = 2, b = -6\nrejected: 4 proof obligation(s) proved; 0 of 1 contract(s) determine their result, 1 contradictory; contracts: 1 by properties\n"
- ],
- "tests/contracts/helper_false_elsewhere.quod": [
-  1,
-  "tests/contracts/helper_false_elsewhere.quod(5,3): error: in double: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below\n    counterexample: x = 1000\ntests/contracts/helper_false_elsewhere.quod(9,3): error: in g: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below\n    counterexample: x = 0\nrejected: 0 proof obligation(s) proved, 2 failed; 2 of 2 contract(s) determine their result; contracts: 2 by properties; to review with the contracts: double (g)\n"
  ]
 }

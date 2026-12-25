@@ -1,0 +1,48 @@
+// Records: their fields are named, their values are small and differ, and a rule that only a quantifier reaches is
+// shown on both sides.
+struct Person {
+  trainee: bool,
+  this_week: nat,
+  last_day: int,
+}
+
+fn before(p: Person, q: Person) -> bool {
+  p.this_week < q.this_week
+    || (p.this_week == q.this_week && (if p.trainee { 1 } else { 0 }) < (if q.trainee { 1 } else { 0 }))
+}
+
+// Who is on duty: nobody goes before them, and the first of the list when several could
+fn on_duty(team: seq<Person>) -> nat
+  requires len(team) > 0
+  ensures result < len(team)
+  ensures forall j in 0..len(team): !before(team[j], team[result])
+  ensures forall j in 0..result: before(team[result], team[j])
+{
+  let mut b: nat = 0;
+  let mut i: nat = 1;
+  while i < len(team)
+    invariant 1 <= i <= len(team)
+    invariant b < i
+    invariant forall j in 0..i: !before(team[j], team[b])
+    invariant forall j in 0..b: before(team[b], team[j])
+    decreases len(team) - i
+  {
+    if before(team[i], team[b]) { b = i; }
+    i = i + 1;
+  }
+  b
+}
+
+struct Line { price: nat, count: nat }
+
+fn total(l: Line) -> nat
+  ensures l.count >= 10 ==> result == l.price * l.count / 2
+  ensures l.count < 10 ==> result == l.price * l.count
+{ if l.count >= 10 { l.price * l.count / 2 } else { l.price * l.count } }
+
+struct Split { each: nat, left: nat }
+
+fn split(amount: nat, people: nat) -> Split
+  requires people > 0
+  ensures result == Split(amount / people, amount % people)
+{ Split(amount / people, amount % people) }
