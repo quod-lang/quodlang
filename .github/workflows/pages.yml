@@ -6,7 +6,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'playground/**', 'selfhost/**', 'stdlib/**', 'src/Quod/**', '.github/workflows/pages.yml']
+    paths: ['site/**', 'playground/**', 'selfhost/**', 'stdlib/**', 'src/Quod/**', 'examples/tetris/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -41,6 +41,11 @@ jobs:
       # published, and the examples and their verdicts go into the page as static HTML
       - name: Check the playground
         run: node playground/check.mjs site/playground
+      # the Tetris of site/tetris: its rules as WebAssembly, and the same screens as in Python on recorded games
+      - name: Build and check the Tetris
+        run: |
+          bash examples/tetris/web/build.sh
+          python3 examples/tetris/test.py --web
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

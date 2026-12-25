@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A Tetris with its rules proved, in Quod</title>
+<meta name="description" content="Play a Tetris whose rules are proved, not only tested: written once in Quod, checked by Z3, and built to Python, C#, Rust and the WebAssembly of this page. What is proved, what is not, and who does what.">
+<link rel="canonical" href="https://quod-lang.github.io/quodlang/tetris/">
+<link rel="stylesheet" href="../style.css">
+<style>
+h1 { margin-top: 1.4rem; }
+.play { display: grid; grid-template-columns: minmax(0, var(--w)) minmax(7rem, 1fr); gap: 0 1.4rem; margin: 1.2rem 0; background: #0b0c10; color: #e5e7eb; border-radius: 10px; padding: 14px;
+  --w: min(300px, max(170px, calc((100svh - 300px) / 2))); font-family: system-ui, "Segoe UI", sans-serif; }
+.play:focus { outline: none; }
+.board { position: relative; }
+.play canvas { display: block; width: 100%; height: auto; }
+.over { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .5rem; text-align: center; pointer-events: none; }
+.over strong { font-size: 1.5rem; }
+.over span { font-size: .95rem; }
+.over:not(:empty) { background: rgb(11 12 16 / .72); }
+.side { font-size: .95rem; line-height: 1.5; }
+.side dt { color: #a3aab8; }
+.side dd { margin: 0 0 .8rem; }
+.side #score { font-size: 1.7rem; line-height: 1.2; color: #fff; font-variant-numeric: tabular-nums; }
+.side #next { width: 96px; }
+.side p { margin: 0 0 .8rem; color: #a3aab8; }
+.play button { font: inherit; color: #e5e7eb; background: #23262f; border: 1px solid #4b5160; border-radius: 6px; min-height: 44px; padding: 0 .9rem; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.play button:focus-visible { outline: 2px solid #fff; }
+.play #start { background: #facc15; color: #171614; border-color: #facc15; font-weight: 600; width: 100%; max-width: 11rem; }
+.pad { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; margin-top: 12px; }
+.pad button { padding: 0; }
+.said { grid-column: 1 / -1; margin: 12px 0 0; font-size: .9rem; color: #a3aab8; min-height: 3em; }
+.said code { background: #23262f; color: #e5e7eb; }
+@media (hover: hover) and (pointer: fine) { .pad { display: none; } }
+@media (hover: none) { .side .keys { display: none; } }
+@media (min-width: 620px) {
+  .play { grid-template-rows: auto 1fr; }
+  .board { grid-row: 1 / 3; }
+  .said { grid-column: 2; align-self: end; font-size: 1rem; line-height: 1.55; border-top: 1px solid #2c303b; padding-top: .8rem; min-height: 6.5em; }
+}
+@media (max-width: 480px) { .play { gap: 0 .9rem; padding: 10px; } .side #next { width: 72px; } }
+</style>
+</head>
+<body>
+<header>
+  <a class="name" href="../">Quodlang</a>
+  <nav>
+    <a href="../playground/">Playground</a>
+    <a href="../compare.html">How it differs</a>
+    <a href="../faq.html">FAQ</a>
+    <a href="https://github.com/quod-lang/quodlang/tree/main/examples/tetris">Source of this game</a>
+    <a href="https://github.com/quod-lang/quodlang">GitHub</a>
+  </nav>
+</header>
+<main>
+<h1>A Tetris with its rules proved</h1>
+<p class="lead">In every game you can play here, however long, no piece goes through a wall. That is not tested: it is proved.</p>
+
+<section class="play" id="play" tabindex="-1" aria-label="Tetris">
+  <div class="board">
+    <canvas id="board" width="600" height="1200" role="img" aria-label="The board of the game"></canvas>
+    <div class="over" id="over"></div>
+  </div>
+  <div class="side">
+    <dl>
+      <dt>Score</dt><dd id="score">0</dd>
+      <dt>Next</dt><dd><canvas id="next" width="192" height="96" role="img" aria-label="The next piece"></canvas></dd>
+    </dl>
+    <p><button id="start" type="button" disabled>Loading</button></p>
+    <p class="keys">← → move<br>↑ turn<br>↓ down<br>space drop<br>P pause<br>R restart</p>
+    <p><label><input type="checkbox" id="sound"> Sound</label></p>
+  </div>
+  <div class="pad" id="pad">
+    <button type="button" data-e="0" aria-label="Left">←</button>
+    <button type="button" data-e="1" aria-label="Right">→</button>
+    <button type="button" data-e="2" aria-label="Turn">↻</button>
+    <button type="button" data-e="3" aria-label="Down">↓</button>
+    <button type="button" data-e="4">Drop</button>
+  </div>
+  <p class="said" id="said">Press Play, then watch this line: it says what the page asked, and what the proved rules answered.</p>
+</section>
+<noscript><p>The game needs JavaScript and WebAssembly. The rest of this page can be read without them.</p></noscript>
+
+<h2>What is proved, for every game</h2>
+<ul>
+  <li>A piece never leaves the board, and never covers a filled cell.</li>
+  <li>Laying a piece adds exactly four cells, and changes none of those already there.</li>
+  <li>No full row is ever left, and exactly ten cells go for each full row.</li>
+  <li>The score goes up by 100 for each row. Moving, turning and pausing do not touch it.</li>
+  <li>When a piece is laid, the game ends if, and only if, the next one has no room to enter.</li>
+  <li>The piece announced is the one that comes.</li>
+</ul>
+<p>The rules are written once, in <a href="../">Quod</a>, a language where the compiler proves what each function promises, with the
+Z3 solver: about 700 lines and 1,007 proof obligations, promises and proofs included. From them, <code>quod build</code> writes Python, C# and Rust. This page runs
+the Rust, compiled to 32 KB of WebAssembly.</p>
+
+<h2>Who does what</h2>
+<p>Quod decides everything that happens in the game. The page draws, and passes on what you press.</p>
+<table>
+  <thead><tr><th>Quod: written once, proved</th><th>The page: written by hand, tested</th></tr></thead>
+  <tbody>
+    <tr><td>The shapes of the pieces, and their turns</td><td>Which key does what</td></tr>
+    <tr><td>Walls, collisions, falls, laying a piece</td><td>A fall every 400 ms</td></tr>
+    <tr><td>The rows that go, and the score</td><td>The exact shades, the sizes, the fonts</td></tr>
+    <tr><td>The draw of the next piece</td><td>The number the draw starts from</td></tr>
+    <tr><td>The end of the game, the pause, a new game</td><td>The tones (Quod only says "a row" or "the end")</td></tr>
+    <tr><td>Which cell has which colour, the shadow included</td><td>Painting one square for each of them</td></tr>
+  </tbody>
+</table>
+
+<h2>What is not proved</h2>
+<ul>
+  <li><strong>What you see.</strong> This page could still paint in the wrong place, or swap left and right. What is not proved is kept to a
+  thin layer that takes no decision about the game.</li>
+  <li><strong>A fair draw.</strong> Each draw is proved to be one of the seven pieces, not to give each of them as often.</li>
+  <li><strong>That the shapes are the ones you expect.</strong> They are a table, to be read.</li>
+  <li><strong>The compilers and the solver.</strong> They are part of what is trusted. This is why the languages are compared: on 67,944
+  screens of recorded games, Python, C#, Rust and this WebAssembly give the same screen.</li>
+</ul>
+
+<h2>Plant a bug</h2>
+<p>In the table of the shapes, make the last cell of the T the same as the one before:</p>
+<pre><code><span class="out-ok">Four(At(1, 0), At(0, 1), At(1, 1), At(2, 1))</span>
+<span class="out-bad">Four(At(1, 0), At(0, 1), At(1, 1), At(1, 1))</span></code></pre>
+<p>The game would start, and play. Quod refuses it, and says for which piece (the T is piece 2, before any turn):</p>
+<pre><code><span class="out-bad">error: in four_cells: cannot prove: postcondition (ensures #2): it fails when the function runs on the inputs below
+    counterexample: kind = 2, turn = 0</span></code></pre>
+<p>Twelve bugs were planted this way, one at a time: a row counted full at nine cells, a turn that is not checked, a wrong score... All
+twelve are refused. It does not always come with a case as clear as this one: for most of them, Quod only says that it cannot prove the promise.</p>
+
+<div class="buttons">
+  <a class="primary" href="https://github.com/quod-lang/quodlang/tree/main/examples/tetris">Read the rules</a>
+  <a href="../playground/">Prove something yourself</a>
+  <a href="https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md">Your first rule, in ten minutes</a>
+</div>
+</main>
+<footer>
+<p>Quod is free software under the Apache 2.0 license. Tetris is a trademark of its owner; this example is not affiliated with it.</p>
+</footer>
+<script type="module">
+// This page decides nothing: it draws what `view` says and passes the keys to `step`, as the windows in Python, C# and Rust do.
+const $ = id => document.getElementById(id);
+const BEAT = 400;
+// 0 nothing, 1..7 the pieces, 8..14 where the piece would land
+const COLOURS = ["#14161c", "#22d3ee", "#facc15", "#a855f7", "#22c55e", "#ef4444", "#3b82f6", "#f97316",
+  "#1a3a42", "#403a1c", "#33234a", "#1a3a28", "#421f22", "#1d2c4a", "#422a1a"];
+const NAMES = ["Left", "Right", "Turn", "Down", "Drop", "Pause", "Restart"], [LEFT, RIGHT, TURN, DOWN, DROP, PAUSE, RESTART] = NAMES.keys();
+const KEYS = { ArrowLeft: LEFT, ArrowRight: RIGHT, ArrowUp: TURN, ArrowDown: DOWN, " ": DROP, p: PAUSE, P: PAUSE, r: RESTART, R: RESTART };
+const TONES = [[], [[800, 100]], [[150, 500]], [[440, 100], [660, 150]]];
+let quod, clock = 0, started = false, screen, audio;
+
+function read() {
+  const n = quod.view(), b = new Uint8Array(quod.memory.buffer, quod.address(), n).slice();
+  const [score, title, hint] = new TextDecoder().decode(b.slice(209)).split("\n");
+  return { cells: b.slice(0, 200), next: b.slice(200, 208), colour: b[208], score, title, hint };
+}
+
+function square(c, x, y, size, colour) {
+  c.fillStyle = colour;
+  c.beginPath();
+  c.roundRect(x + 2, y + 2, size - 4, size - 4, 6);
+  c.fill();
+}
+
+function draw() {
+  screen = read();
+  const c = $("board").getContext("2d"), n = $("next").getContext("2d");
+  c.clearRect(0, 0, 600, 1200);
+  screen.cells.forEach((v, i) => square(c, i % 10 * 60, Math.floor(i / 10) * 60, 60, COLOURS[v]));
+  n.clearRect(0, 0, 192, 96);
+  for (let k = 0; k < 8; k += 2) square(n, screen.next[k] * 48, screen.next[k + 1] * 48, 48, COLOURS[screen.colour]);
+  $("score").textContent = screen.score;
+  $("over").replaceChildren();
+  if (screen.title) {
+    const t = document.createElement("strong"), h = document.createElement("span");
+    t.textContent = screen.title;
+    h.textContent = screen.hint;
+    $("over").append(t, h);
+  }
+  $("start").textContent = !started ? "Play" : screen.title === "Paused" ? "Go on" : screen.title ? "Play again" : "Pause";
+}
+
+function play(tones) {
+  if (!$("sound").checked || !tones.length) return;
+  audio ??= new AudioContext();
+  let at = audio.currentTime;
+  for (const [f, ms] of tones) {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = f;
+    g.gain.value = .08;
+    o.connect(g).connect(audio.destination);
+    o.start(at);
+    o.stop(at += ms / 1000);
+  }
+}
+
+function on(event, by) {
+  const before = screen, sound = quod.step(event);
+  draw();
+  play(TONES[sound]);
+  const same = before.cells.every((v, i) => v === screen.cells[i]) && before.title === screen.title;
+  const answer = sound === 1 ? "rows go, the score is " + screen.score : sound === 2 ? "the game is over" : sound === 3 ? "a new game"
+    : screen.title && screen.title !== before.title ? "the game is paused" : same ? (event === TURN ? "nothing changes" : "nothing changes, there is no room") : "a new screen";
+  if (by) {
+    const code = document.createElement("code");
+    code.textContent = NAMES[event];
+    $("said").replaceChildren(by + ": the page asks ", code, ". The proved rules answer: " + (screen.title === "Paused" && event !== PAUSE ? "nothing, the game is paused" : answer) + ".");
+  }
+}
+
+function beat() { if (started && !document.hidden && !screen.title) on(DOWN, ""); }
+
+function begin() {
+  started = true;
+  quod.begin(Math.floor(Math.random() * 2 ** 31));
+  clearInterval(clock);
+  clock = setInterval(beat, BEAT);
+  draw();
+  $("play").focus({ preventScroll: true });
+}
+
+$("start").onclick = () => {
+  if (!started) begin();
+  else { on(screen.title === "Game over" ? RESTART : PAUSE, "You press the button"); $("play").focus({ preventScroll: true }); }
+};
+document.addEventListener("keydown", e => {
+  const event = KEYS[e.key];
+  if (!started || event === undefined || e.ctrlKey || e.metaKey || e.altKey || e.target.closest("button, input, a")) return;
+  // when the game does not run, the arrows and the space bar scroll the page as usual
+  if (screen.title && event < PAUSE) return;
+  e.preventDefault();
+  if (e.repeat && event !== LEFT && event !== RIGHT && event !== DOWN) return;
+  on(event, "You press " + (e.key === " " ? "space" : e.key.replace("Arrow", "").toLowerCase()));
+});
+for (const b of $("pad").children) {
+  const event = Number(b.dataset.e);
+  let again = 0;
+  const stop = () => { clearTimeout(again); clearInterval(again); };
+  const press = () => { if (started && !screen.title) on(event, "You press " + (b.ariaLabel ?? "drop").toLowerCase()); };
+  b.onpointerdown = () => { press(); if ([LEFT, RIGHT, DOWN].includes(event)) again = setTimeout(() => { again = setInterval(press, 80); }, 250); };
+  b.onpointerup = b.onpointerleave = b.onpointercancel = stop;
+  b.oncontextmenu = e => e.preventDefault();
+  b.onclick = e => { if (e.detail === 0) press(); };   // the keyboard, on a button
+}
+
+try {
+  const answer = await fetch("tetris.wasm");
+  if (!answer.ok) throw new Error("tetris.wasm: " + answer.status);
+  quod = (await WebAssembly.instantiate(await answer.arrayBuffer())).instance.exports;
+  quod.begin(20);
+  $("start").disabled = false;
+  draw();
+} catch (e) {
+  $("start").textContent = "Not available";
+  $("said").textContent = "The game could not start: " + e.message;
+}
+</script>
+</body>
+</html>

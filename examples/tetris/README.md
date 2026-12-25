@@ -5,6 +5,7 @@ Three small windows draw what `view` gives and pass the keys to `step`. They dec
 
 - `board.quod`, `pieces.quod`, `tetris.quod`: every rule of the game.
 - `window.py` (tkinter), `cs/` (Avalonia), `rust/` (egui): the windows. `gen/`, `cs/gen/` and `rust/src/` hold the generated code.
+- `web/`: the same Rust as WebAssembly, for [the page where you can play it](https://quod-lang.github.io/quodlang/tetris/).
 - `test.py`: drives the three windows, and compares the three languages on the games of `games.txt` (played by `record.py`).
 - `bugs.py`: plants twelve bugs in the rules, one at a time; the proof refuses each of them.
 
