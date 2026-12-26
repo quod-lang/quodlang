@@ -8,6 +8,7 @@ import option
 import process
 import smt
 import solver
+import specs
 import strings
 import typed
 
@@ -470,12 +471,14 @@ fn runs(p: process.Process, c: clock.Clock, r: Run, ps: smt.Ps, f: typed.TFn, co
   ensures result.2.li == r.li && result.2.qi == r.qi && result.2.proved == r.proved
   loose (a, b) => true
 {
-  let st = concrete.first_runs(r.data, r.fns, consts, f);
+  // the inputs are found in the requires written out; the ensures keep the calls, whose own requires a run checks
+  let w = f with { pre: specs.exprs(r.fns, f.pre, 0) };
+  let st = concrete.first_runs(r.data, r.fns, consts, w);
   if st.runs >= 20 {
     return (p, c, r with { f: option.Some(f) }, with_runs(ps, f, st, source, ps.v.n));
   }
-  let found = searched(p, c, r.z3, concrete.search_start(concrete.ctx_of(r.data, r.fns, consts, f), st, ps.v.n, r.timeout));
-  let more = concrete.run_all(r.data, r.fns, consts, f, st, found.3.found, 0);
+  let found = searched(p, c, r.z3, concrete.search_start(concrete.ctx_of(r.data, r.fns, consts, w), st, ps.v.n, r.timeout));
+  let more = concrete.run_all(r.data, r.fns, consts, w, st, found.3.found, 0);
   return (found.0, found.1, r with { f: option.Some(f), z3: found.2 }, with_runs(ps, f, more, source, found.3.n));
 }
 

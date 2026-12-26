@@ -238,7 +238,7 @@ fn makers(data: map<string, typed.Data>, fs: seq<typed.TFn>, wanted: seq<typed.T
 {
   if k >= len(fs) { [] }
   else {
-    (if !fs[k].is_lemma && !typed.is_promise(fs[k].name) && !examples.uses_capability(fs[k].params, 0) && holds_ty(data, 4, fs[k].ret, wanted) { [fs[k]] } else { [] })
+    (if !fs[k].is_lemma && !fs[k].is_spec && !typed.is_promise(fs[k].name) && !examples.uses_capability(fs[k].params, 0) && holds_ty(data, 4, fs[k].ret, wanted) { [fs[k]] } else { [] })
       + makers(data, fs, wanted, k + 1)
   }
 }

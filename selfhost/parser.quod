@@ -1683,7 +1683,7 @@ fn fn_body(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<tree.FnD
   if sym(ts, j, ";") { Stuck("no ';' after a contract clause: write the next clause, or the body '{', directly", at(ts, j)) }
   else if h.bare {
     Got(tree.FnDecl(h.name, h.params, h.ret, c.pre, c.post, c.props, c.relax, c.measure, tree.ExprBody(tree.Expr(tree.EBool(true), h.start, h.start)),
-                    false, c.run_by, [], false, h.start, if j > 0 { end_at(ts, j) } else { h.start }), j)
+                    false, c.run_by, [], false, false, h.start, if j > 0 { end_at(ts, j) } else { h.start }), j)
   }
   else if !sym(ts, j, "{") { Stuck(here(ts, j, "a contract clause ('requires', 'ensures', 'property', 'loose', 'decreases') or the body '{'"), at(ts, j)) }
   else {
@@ -1692,7 +1692,7 @@ fn fn_body(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<tree.FnD
       Got(items, n) =>
         Got(tree.FnDecl(h.name, h.params, h.ret, c.pre, c.post, c.props, c.relax, c.measure,
                    if h.is_lemma { tree.StmtBody(items) } else { classify(items) },
-                   h.is_lemma, c.run_by, h.generics, h.is_private, h.start, end_at(ts, n)), n),
+                   h.is_lemma, c.run_by, h.generics, h.is_private, false, h.start, end_at(ts, n)), n),
     }
   }
 }
@@ -2085,6 +2085,8 @@ fn item(ts: seq<lexer.Token>, k: nat) -> Parsed<Item>
   property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
 {
   if word(ts, k, "private") && (kw(ts, k + 1, "fn") || kw(ts, k + 1, "lemma")) { fn_item(ts, k + 1, true) }
+  else if word(ts, k, "private") && word(ts, k + 1, "spec") && kw(ts, k + 2, "fn") { spec_item(ts, k + 2, true) }
+  else if word(ts, k, "spec") && kw(ts, k + 1, "fn") { spec_item(ts, k + 1, false) }
   else if (word(ts, k, "struct") || word(ts, k, "enum")) && is_ident(ts, k + 1) {
     match type_decl(ts, k) {
       Stuck(m, p) => Stuck(m, p),
@@ -2115,6 +2117,17 @@ fn fn_item(ts: seq<lexer.Token>, k: nat, private: bool) -> Parsed<Item>
   match fn_decl(ts, k, private) {
     Stuck(m, p) => Stuck(m, p),
     Got(f, n) => Got(IFn(f), n),
+  }
+}
+
+// `spec fn`, at `fn`: a rule for the contracts only.
+fn spec_item(ts: seq<lexer.Token>, k: nat, private: bool) -> Parsed<Item>
+  requires ok(ts) && kw(ts, k, "fn")
+  property match result { Got(_, n) => k < n && n < len(ts), Stuck(_, _) => true }
+{
+  match fn_decl(ts, k, private) {
+    Stuck(m, p) => Stuck(m, p),
+    Got(f, n) => Got(IFn(f with { is_spec: true }), n),
   }
 }
 

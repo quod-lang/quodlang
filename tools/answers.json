@@ -267,6 +267,18 @@
   1,
   "tests/contracts/ordinary_mistake.quod(6,3): error: in fee: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below\n    counterexample: total = 5000\nrejected: 1 proof obligation(s) proved, 1 failed; 1 of 1 contract(s) determine their result; contracts: 1 by properties\n"
  ],
+ "tests/contracts/spec_fn.quod": [
+  0,
+  "verified: 74 proof obligation(s) proved; 4 of 4 contract(s) determine their result; contracts: 3 by properties, 1 restating the body; 1 lemma(s); to review with the contracts: row_ok (rows), below_all (where_smallest), first_smallest (where_smallest), all_equal__bool (twice)\ntests/contracts/spec_fn.quod(13,1): warning: in may_hold: the ensures restates what the body returns: the proof shows little more than the absence of errors. State properties of the result, or define it by a simpler model (a small formula that is its own specification can stay as it is)\n"
+ ],
+ "tests/contracts/spec_fn_refused.quod": [
+  1,
+  "tests/contracts/spec_fn_refused.quod(10,6): error: in in_code: 'all_positive' is a spec fn: it can be used in contracts and assertions only\ntests/contracts/spec_fn_refused.quod(13,6): error: in counts: 'counts' is a spec fn: it returns a bool\ntests/contracts/spec_fn_refused.quod(15,6): error: in by_steps: 'by_steps' is a spec fn: its body is a single expression\ntests/contracts/spec_fn_refused.quod(17,6): error: in again: 'again' is a spec fn: it cannot be recursive, since each call stands for its body\ntests/contracts/spec_fn_refused.quod(23,6): error: in promises: 'promises' is a spec fn: its body says all, so it has no 'ensures', 'loose' or 'run_by' (a fact about it is a 'property', or a lemma)\ntests/contracts/spec_fn_refused.quod(29,37): error: in ordinary: quantifiers can only be used in contracts and assertions\n"
+ ],
+ "tests/contracts/spec_fn_wrong.quod": [
+  1,
+  "tests/contracts/spec_fn_wrong.quod(14,21): error: in low: cannot prove: precondition of 'starts_low': it fails when the function runs on the inputs below\n    counterexample: xs = [], x = 0\ntests/contracts/spec_fn_wrong.quod(19,1): error: in shifted: the contract accepts two different results for the same input: add ensures clauses until only the intended result is allowed, or declare the freedom with 'loose'\n    witness: xs = [1], result_a = [1], result_b = [2]\ntests/contracts/spec_fn_wrong.quod(26,1): error: in below: the contract asks for the impossible: no result can satisfy ensures #1 for the input below, so no code can keep it. Change what the contract says for this input, or exclude the input with 'requires'\n    witness: xs = []\nrejected: 6 proof obligation(s) proved, 1 failed; 1 of 3 contract(s) determine their result, 1 underspecified, 1 contradictory; contracts: 3 by properties; to review with the contracts: starts_low (low), all_positive (shifted, below)\n"
+ ],
  "tests/contracts/struct_input.quod": [
   1,
   "tests/contracts/struct_input.quod(4,1): error: in label: the contract contradicts itself: no result can satisfy ensures #1 and ensures #2 together for the input below, so no code can keep it. Change what the contract says for this input, or exclude the input with 'requires'\n    witness: u = User(\"9b\u03b19\u03b1\", Free)\ntests/contracts/struct_input.quod(4,1): warning: in label: the ensures restates what the body returns: the proof shows little more than the absence of errors. State properties of the result, or define it by a simpler model (a small formula that is its own specification can stay as it is)\nrejected: 2 proof obligation(s) proved; 0 of 1 contract(s) determine their result, 1 contradictory; contracts: 1 restating the body\n"

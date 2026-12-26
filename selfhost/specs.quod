@@ -1,0 +1,164 @@
+// A `spec fn` names a rule for the contracts only: it may say "for all", it never runs, and nothing is generated for it.
+// Its name is for the person who reads: each call stands for its body. The proofs write it out as they translate a call
+// (smt.quod), where its requires are proved too; what looks at the shape of a contract, and the generators, read the
+// contracts written out here.
+import codegen
+import option
+import typed
+
+// Where an expression is written: the functions, the value of each name to replace, and, inside the body of a
+// `spec fn`, the place of its call and what its bound variables add to their names. Quod has no shadowing, and two
+// underscores are reserved to the compiler: a name so made is met nowhere else, whatever the depth of the calls.
+struct Place {
+  fns: map<string, typed.TFn>,
+  values: map<string, typed.TExpr>,
+  path: string,
+  inside: bool,
+  start: nat,
+  stop: nat,
+}
+
+fn bound(p: Place, name: string) -> string {
+  if p.inside && name != "_" { name + "__" + p.path } else { name }
+}
+
+fn bound_all(p: Place, names: seq<string>, k: nat) -> seq<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { [] } else { [bound(p, names[k])] + bound_all(p, names, k + 1) }
+}
+
+fn arms(p: Place, xs: seq<typed.TArm>, k: nat) -> seq<typed.TArm>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [xs[k] with { names: bound_all(p, xs[k].names, 0) }] + arms(p, xs, k + 1) }
+}
+
+// The expression at its place, its bound variables renamed.
+fn placed(p: Place, e: typed.TExpr) -> typed.TExpr {
+  if !p.inside { e }
+  else {
+    typed.TExpr(
+      match e.kind {
+        KVar(n) => typed.KVar(bound(p, n)),
+        KQuant(q, v, lo, hi, b) => typed.KQuant(q, bound(p, v), lo, hi, b),
+        KQuantIn(q, v, c, b) => typed.KQuantIn(q, bound(p, v), c, b),
+        KMatch(s, xs) => typed.KMatch(s, arms(p, xs, 0)),
+        _ => e.kind,
+      },
+      e.ty, p.start, p.stop)
+  }
+}
+
+fn is_spec(fns: map<string, typed.TFn>, name: string) -> bool {
+  name in fns && fns[name].is_spec
+}
+
+fn values(ps: seq<typed.TParam>, args: seq<typed.TExpr>, k: nat, acc: map<string, typed.TExpr>) -> map<string, typed.TExpr>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(args) { acc } else { values(ps, args, k + 1, put(acc, ps[k].name, args[k])) }
+}
+
+// The expression with each call of a `spec fn` written out; `fuel`: the calls that may be inside one another (a
+// `spec fn` is not recursive, so there are fewer than functions).
+fn written(fuel: nat, p: Place, e: typed.TExpr) -> typed.TExpr
+  decreases fuel, e
+{
+  match e.kind {
+    KVar(n) => if n in p.values { p.values[n] } else { placed(p, e) },
+    KCall(g, _) =>
+      if fuel > 0 && is_spec(p.fns, g) {
+        match p.fns[g].body {
+          TExprBody(b) =>
+            written(fuel - 1,
+                    Place(p.fns, values(p.fns[g].params, parts(fuel, p with { path: p.path + "2" }, e, 0), 0, map_of([])), p.path + "1", true,
+                          if p.inside { p.start } else { e.start }, if p.inside { p.stop } else { e.stop }),
+                    b),
+          TStmtBody(_) => e,
+        }
+      }
+      else { placed(p, codegen.rebuilt(e, parts(fuel, p, e, 0), g)) },
+    _ => placed(p, codegen.rebuilt(e, parts(fuel, p, e, 0), "")),
+  }
+}
+
+fn parts(fuel: nat, p: Place, e: typed.TExpr, k: nat) -> seq<typed.TExpr>
+  decreases fuel, e, 0, codegen.parts(e) - k
+{
+  if k >= codegen.parts(e) { [] } else { [written(fuel, p, codegen.part(e, k))] + parts(fuel, p, e, k + 1) }
+}
+
+fn expr(fns: map<string, typed.TFn>, e: typed.TExpr) -> typed.TExpr {
+  written(len(keys(fns)), Place(fns, map_of([]), "", false, 0, 0), e)
+}
+
+fn exprs(fns: map<string, typed.TFn>, xs: seq<typed.TExpr>, k: nat) -> seq<typed.TExpr>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [expr(fns, xs[k])] + exprs(fns, xs, k + 1) }
+}
+
+fn stmt(fns: map<string, typed.TFn>, s: typed.TStmt) -> typed.TStmt
+  decreases s
+{
+  typed.TStmt(
+    match s.kind {
+      TLet(mu, n, t, v) => typed.TLet(mu, n, t, expr(fns, v)),
+      TAssign(n, v) => typed.TAssign(n, expr(fns, v)),
+      TIf(c, _, _) => typed.TIf(expr(fns, c), block(fns, s, 0, 0), block(fns, s, 1, 0)),
+      TWhile(c, invs, m, _) => typed.TWhile(expr(fns, c), exprs(fns, invs, 0), expr(fns, m), block(fns, s, 0, 0)),
+      TAssert(x) => typed.TAssert(expr(fns, x)),
+      TReturn(x) => typed.TReturn(expr(fns, x)),
+    },
+    s.start, s.stop)
+}
+
+fn block(fns: map<string, typed.TFn>, s: typed.TStmt, which: nat, k: nat) -> seq<typed.TStmt>
+  decreases s, 1, codegen.block_len(s, which) - k
+{
+  if k >= codegen.block_len(s, which) { [] } else { [stmt(fns, codegen.block_at(s, which, k))] + block(fns, s, which, k + 1) }
+}
+
+// The function with its contract written out; its body too, where assertions and invariants call them.
+fn contract(fns: map<string, typed.TFn>, f: typed.TFn) -> typed.TFn {
+  f with {
+    pre: exprs(fns, f.pre, 0),
+    post: exprs(fns, f.post, 0),
+    props: exprs(fns, f.props, 0),
+    relax: match f.relax { Some(l) => option.Some(l with { relation: expr(fns, l.relation) }), None => f.relax },
+    measure: match f.measure { Some(m) => option.Some(expr(fns, m)), None => f.measure },
+  }
+}
+
+fn function(fns: map<string, typed.TFn>, f: typed.TFn) -> typed.TFn {
+  contract(fns, f) with {
+    body: match f.body {
+      TExprBody(e) => typed.TExprBody(expr(fns, e)),
+      TStmtBody(items) => typed.TStmtBody(block(fns, codegen.holder(items), 0, 0)),
+    },
+  }
+}
+
+fn any(fs: seq<typed.TFn>, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && (fs[k].is_spec || any(fs, k + 1))
+}
+
+fn by_name(fs: seq<typed.TFn>, k: nat, acc: map<string, typed.TFn>) -> map<string, typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { by_name(fs, k + 1, put(acc, fs[k].name, fs[k])) }
+}
+
+fn others(fns: map<string, typed.TFn>, fs: seq<typed.TFn>, k: nat, acc: seq<typed.TFn>) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { others(fns, fs, k + 1, if fs[k].is_spec { acc } else { acc + [function(fns, fs[k])] }) }
+}
+
+// The functions without the `spec fn`, whose calls are written out.
+fn functions(fs: seq<typed.TFn>) -> seq<typed.TFn> {
+  if any(fs, 0) { others(by_name(fs, 0, map_of([])), fs, 0, []) } else { fs }
+}

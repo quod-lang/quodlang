@@ -1,0 +1,90 @@
+// Rules named for the contracts only: each call says what its body says, written in its place.
+
+struct Row {
+  a: int,
+  b: int,
+}
+
+spec fn is_sorted(xs: seq<int>) -> bool {
+  forall i in 0..len(xs): forall j in i..len(xs): xs[i] <= xs[j]
+}
+
+// False when x is below the first of a sorted list: a rule by recursion is not enough for the solver here.
+fn may_hold(xs: seq<int>, x: int) -> bool
+  requires is_sorted(xs) && len(xs) > 0
+  ensures !result ==> !(exists k in 0..len(xs): xs[k] == x)
+  ensures result == (x >= xs[0])
+{
+  return x >= xs[0];
+}
+
+spec fn row_ok(xs: seq<int>, rows: seq<Row>, k: nat) -> bool
+  requires k < len(xs)
+{
+  k < len(rows) && rows[k].a == xs[k] && rows[k].b == xs[k] + 1
+}
+
+// The contract is seen to determine the list only when row_ok is written out.
+fn rows(xs: seq<int>) -> seq<Row>
+  ensures len(result) == len(xs) && forall k in 0..len(xs): row_ok(xs, result, k)
+{
+  let mut out: seq<Row> = [];
+  let mut i: nat = 0;
+  while i < len(xs)
+    invariant i <= len(xs) && len(out) == i
+    invariant forall k in 0..i: row_ok(xs, out, k)
+    decreases len(xs) - i
+  {
+    out = out + [Row(xs[i], xs[i] + 1)];
+    i = i + 1;
+  }
+  return out;
+}
+
+// Its i is not the i of the contract that calls it.
+spec fn below_all(xs: seq<int>, x: int) -> bool {
+  forall i in 0..len(xs): x <= xs[i]
+}
+
+spec fn smallest(xs: seq<int>, m: int) -> bool {
+  below_all(xs, m) && exists i in 0..len(xs): xs[i] == m
+}
+
+spec fn first_smallest(xs: seq<int>, r: nat) -> bool {
+  r < len(xs) && below_all(xs, xs[r]) && forall i in 0..r: xs[i] > xs[r]
+}
+
+fn where_smallest(xs: seq<int>) -> nat
+  requires len(xs) > 0
+  ensures first_smallest(xs, result)
+{
+  let mut best: nat = 0;
+  let mut n: nat = 1;
+  while n < len(xs)
+    invariant best < n && n <= len(xs)
+    invariant forall i in 0..n: below_all(xs[i..i + 1], xs[best])
+    invariant forall i in 0..n: xs[best] <= xs[i]
+    invariant forall i in 0..best: xs[i] > xs[best]
+    decreases len(xs) - n
+  {
+    if xs[n] < xs[best] { best = n; }
+    n = n + 1;
+  }
+  return best;
+}
+
+private spec fn all_equal<T>(xs: seq<T>, x: T) -> bool {
+  forall i in 0..len(xs): xs[i] == x
+}
+
+fn twice(b: bool) -> seq<bool>
+  ensures len(result) == 2 && all_equal(result, b)
+{
+  return [b, b];
+}
+
+lemma the_smallest_is_one(xs: seq<int>, i: nat)
+  requires i < len(xs) && smallest(xs, xs[i])
+  ensures below_all(xs, xs[i])
+{
+}

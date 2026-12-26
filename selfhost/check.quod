@@ -18,6 +18,7 @@ import prove
 import report
 import seal
 import smt
+import specs
 import store
 import strings
 import style
@@ -578,7 +579,7 @@ fn typed_program(s: Settings, l: Loaded, p: tree.Program, sealing: option.Option
   if len(c.errs) > 0 { refused_early(l, sealing, of_types(l.texts, c.errs, 0)) }
   else if len(ns) > 0 { refused_early(l, sealing, of_notes(l.texts, ns, 0, [])) }
   else {
-    ready(Base(s, l, sealing, c.program, c.program with { fns: without_lemmas(c.program.fns, lemma_names(sealing), 0, []) }, written_names(p.fns, 0, set_of([]))))
+    ready(Base(s, l, sealing, c.program, c.program with { fns: specs.functions(without_lemmas(c.program.fns, lemma_names(sealing), 0, [])) }, written_names(p.fns, 0, set_of([]))))
   }
 }
 
@@ -710,22 +711,22 @@ fn is_law(f: typed.TFn) -> bool {
   typed.is_promise(f.name) && f.is_lemma
 }
 
-fn completenesses(s: Settings, cached: set<string>, fs: seq<typed.TFn>, k: nat, acc: seq<Task>) -> seq<Task>
+fn completenesses(s: Settings, cached: set<string>, fns: map<string, typed.TFn>, fs: seq<typed.TFn>, k: nat, acc: seq<Task>) -> seq<Task>
   decreases len(fs) - k
 {
   if k >= len(fs) { acc }
-  else { completenesses(s, cached, fs, k + 1, if is_skipped(s, cached, fs[k]) { acc }
-      else if has_contract(fs, fs[k]) { acc + [Completeness(fs[k])] }
+  else { completenesses(s, cached, fns, fs, k + 1, if is_skipped(s, cached, fs[k]) { acc }
+      else if has_contract(fs, fs[k]) { acc + [Completeness(specs.contract(fns, fs[k]))] }
       // two results that the promise accepts, to show what it leaves free
-      else if is_open(fs[k]) && len(fs[k].props) > 0 { acc + [Completeness(fs[k] with { post: fs[k].props, props: [] })] }
+      else if is_open(fs[k]) && len(fs[k].props) > 0 { acc + [Completeness(specs.contract(fns, fs[k] with { post: fs[k].props, props: [] }))] }
       else { acc }) }
 }
 
-fn pinnings(s: Settings, cached: set<string>, fs: seq<typed.TFn>, k: nat, acc: seq<Task>) -> seq<Task>
+fn pinnings(s: Settings, cached: set<string>, fns: map<string, typed.TFn>, fs: seq<typed.TFn>, k: nat, acc: seq<Task>) -> seq<Task>
   decreases len(fs) - k
 {
   if k >= len(fs) || !s.require_contracts { acc }
-  else { pinnings(s, cached, fs, k + 1, if fs[k].is_lemma || is_skipped(s, cached, fs[k]) { acc } else { acc + [Pinned(fs[k])] }) }
+  else { pinnings(s, cached, fns, fs, k + 1, if fs[k].is_lemma || is_skipped(s, cached, fs[k]) { acc } else { acc + [Pinned(specs.contract(fns, fs[k]))] }) }
 }
 
 // The functions with a contract that are counted; only those proved earlier, if `earlier`
@@ -810,11 +811,12 @@ fn begin(c: clock.Clock, f: files.Files, b: Base) -> (clock.Clock, files.Files, 
   let found = recalled(f, b, module_names(by_module, 0));
   let cached = cached_names(by_module, found.2, 0, set_of([]));
   let data = data_by_name(b.prog.types, 0, map_of([]));
-  let start = prove.start(c, data, fns_by_name(fs, 0, map_of([])), s.timeout, s.budget * 1000);
+  let by_name = fns_by_name(fs, 0, map_of([]));
+  let start = prove.start(c, data, by_name, s.timeout, s.budget * 1000);
   let first = smt.begin(data, fs);
   let obs = obligations(s, cached, fs, 0, []);
-  let comps = completenesses(s, cached, fs, 0, []);
-  let tasks = [Prelude] + endings(s, cached, fs, 0, []) + [Definitions] + obs + comps + pinnings(s, cached, fs, 0, []);
+  let comps = completenesses(s, cached, by_name, fs, 0, []);
+  let tasks = [Prelude] + endings(s, cached, fs, 0, []) + [Definitions] + obs + comps + pinnings(s, cached, by_name, fs, 0, []);
   return (start.0, found.0, Job(b, by_module, found.1, found.2, concrete.program_constants(fs), first.cx, first.v, start.1, tasks, 0, 0, len(obs) + len(comps), map_of([]),
     contracts(s, cached, true, fs, 0), contracts(s, cached, false, fs, 0)));
 }
@@ -1038,7 +1040,7 @@ fn contract_notes(j: Job) -> seq<style.Note> {
   let fs = j.base.prog.fns;
   let hidden = lemma_names(j.base.sealing);
   let promised = witness.shown(eval.Cx(j.r.data, j.r.fns, false, 0, [], 200000), fs, hidden, kept_notes(s, style.by_lemmas(fs, hidden), false, 0, []), 0);
-  kept_notes(s, style.diagnostics(j.r.data, fs) + promised, s.require_contracts, 0, []) + (if s.require_contracts { style.required(fs) } else { [] })
+  kept_notes(s, style.diagnostics(j.r.data, specs.functions(fs)) + promised, s.require_contracts, 0, []) + (if s.require_contracts { style.required(fs) } else { [] })
     + kept_notes(s, style.review(j.r.data, fs), false, 0, [])
 }
 

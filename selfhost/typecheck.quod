@@ -2067,6 +2067,7 @@ fn call_fn(env: Env, st: St, ctx: Ctx, e: tree.Expr, f: tree.FnDecl) -> R
   if f.is_lemma {
     R(fail(e), errs(st, e, ctx, "'" + f.name + "' is a lemma: it has no value, so it is not used in an expression; call it as a proof step, '" + f.name + "(...);'"))
   }
+  else if f.is_spec && !ctx.in_spec { R(fail(e), errs(st, e, ctx, "'" + f.name + "' is a spec fn: it can be used in contracts and assertions only")) }
   else {
     user_args(env, (if ctx.in_spec && !is_expr_body(f)
                      { errs(st, e, ctx, "'" + f.name + "' has a statement body, so it cannot be used in a contract; only functions whose body is a single expression can") }
@@ -2968,7 +2969,7 @@ fn check_fn(env: Env, st: St, f: tree.FnDecl, cycle: seq<string>) -> RF {
               match check_specs(env, st3, f.post, f.name, result_of(f, ret), "an 'ensures' clause", 0, []) {
                 RL(post, st4) =>
                   match check_specs(env, st4, f.props, f.name, result_of(f, ret), "a 'property' clause", 0, []) {
-                    RL(props, st5) => fn_loose(env, property_rule(st5, f), f, ret, ps, pre, post, props, cycle, st),
+                    RL(props, st5) => fn_loose(env, spec_rule(property_rule(st5, f), f, ret, cycle), f, ret, ps, pre, post, props, cycle, st),
                   },
               },
           },
@@ -2984,6 +2985,18 @@ fn property_rule(st: St, f: tree.FnDecl) -> St {
         "'property' states a fact about the definition of an expression function, which callers know with it; "
         + (if f.is_lemma { "a lemma states what it proves with 'ensures'" } else { "a function with statements is known by its contract only: write it as an 'ensures'" }))
   }
+}
+
+// A `spec fn` is a rule to write in contracts: a bool, which each call stands for.
+fn spec_rule(st: St, f: tree.FnDecl, ret: typed.Ty, cycle: seq<string>) -> St {
+  if !f.is_spec { st }
+  else if ret != typed.TBool { err(st, f.start, f.stop, f.name, "'" + f.name + "' is a spec fn: it returns a bool") }
+  else if !is_expr_body(f) { err(st, f.start, f.stop, f.name, "'" + f.name + "' is a spec fn: its body is a single expression") }
+  else if len(cycle) > 0 || option.is_some(f.measure) { err(st, f.start, f.stop, f.name, "'" + f.name + "' is a spec fn: it cannot be recursive, since each call stands for its body") }
+  else if len(f.post) > 0 || option.is_some(f.relax) || option.is_some(f.run_by) {
+    err(st, f.start, f.stop, f.name, "'" + f.name + "' is a spec fn: its body says all, so it has no 'ensures', 'loose' or 'run_by' (a fact about it is a 'property', or a lemma)")
+  }
+  else { st }
 }
 
 struct RLo {
@@ -3029,7 +3042,7 @@ fn fn_loose(env: Env, st: St, f: tree.FnDecl, ret: typed.Ty, ps: seq<typed.TPara
                     if typed.is_implementation(f.name) { err(st2, f.start, f.stop, f.name, "'" + f.name + "' calls '" + promise_in(cycle, 0) + "', directly or not, which may run it again: an implementation that uses its own interface is not supported yet") }
                     else { st2 }
                   }
-                  else if len(cycle) > 0 && !option.is_some(f.measure)
+                  else if len(cycle) > 0 && !option.is_some(f.measure) && !f.is_spec
                   { err(st2, f.start, f.stop, f.name,  "'" + f.name + "' is recursive, so it needs a 'decreases' clause: an int that gets smaller at each recursive call and stays >= 0") }
                   else { st2 },
                   f, ret, ps, pre, post, props, relax, measure, cycle, outer),
@@ -3048,10 +3061,10 @@ fn fn_body(env: Env, st: St, f: tree.FnDecl, ret: typed.Ty, ps: seq<typed.TParam
            relax: option.Option<typed.TLoose>, measure: option.Option<typed.TExpr>, cycle: seq<string>, outer: St) -> RF {
   match f.body {
     ExprBody(e) =>
-      match check_expr(env, st, code_ctx(f.name), e, option.Some(ret)) {
+      match check_expr(env, st, if f.is_spec { spec_ctx(f.name, option.None) } else { code_ctx(f.name) }, e, option.Some(ret)) {
         R(t0, st1) =>
           match coerce(st1, t0, ret, f.name, "the body") {
-            R(t, st2) => RF(typed.TFn(f.name, ps, ret, pre, post, props, relax, measure, typed.TExprBody(t), true, cycle, f.is_lemma, f.run_by, f.is_private, f.start, f.stop),
+            R(t, st2) => RF(typed.TFn(f.name, ps, ret, pre, post, props, relax, measure, typed.TExprBody(t), true, cycle, f.is_lemma, f.run_by, f.is_private, f.is_spec, f.start, f.stop),
                             restore(st2, outer)),
           },
       },
@@ -3061,7 +3074,7 @@ fn fn_body(env: Env, st: St, f: tree.FnDecl, ret: typed.Ty, ps: seq<typed.TParam
         RB(ts, st1) =>
           RF(typed.TFn(f.name, ps, ret, pre, post, props, relax, measure,
                        typed.TStmtBody(if f.is_lemma { ts + [typed.TStmt(typed.TReturn(true_at(f.start, f.stop)), f.start, f.stop)] } else { ts }),
-                       false, cycle, f.is_lemma, f.run_by, f.is_private, f.start, f.stop),
+                       false, cycle, f.is_lemma, f.run_by, f.is_private, f.is_spec, f.start, f.stop),
              restore(if !f.is_lemma && !always_returns(ts)
                      { err(st1, f.start, f.stop, f.name, "not every path returns a value: end the body with 'return' (a loop alone does not count, it may run zero times)") }
                      else { st1 }, outer)),
@@ -4162,7 +4175,7 @@ fn new_copy(st: St, f: tree.FnDecl, tenv: map<string, tree.Ty>, name: string, th
 
 fn copied(f: tree.FnDecl, tenv: map<string, tree.Ty>, name: string) -> tree.FnDecl {
   tree.FnDecl(name, subst_params(tenv, f.params, 0), subst(tenv, f.ret), f.pre, f.post, f.props, f.relax, f.measure,
-              subst_body(tenv, f.body), f.is_lemma, f.run_by, [], f.is_private, f.start, f.stop)
+              subst_body(tenv, f.body), f.is_lemma, f.run_by, [], f.is_private, f.is_spec, f.start, f.stop)
 }
 
 fn subst_params(tenv: map<string, tree.Ty>, ps: seq<tree.Param>, k: nat) -> seq<tree.Param>

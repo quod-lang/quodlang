@@ -802,7 +802,7 @@ fn param_vars(f: typed.TFn, e: typed.TExpr, k: nat) -> seq<typed.TExpr>
 }
 
 fn with_body(f: typed.TFn, b: typed.TBody) -> typed.TFn {
-  typed.TFn(f.name, f.params, f.ret, f.pre, f.post, f.props, f.relax, f.measure, b, f.is_expr_fn, f.cycle, f.is_lemma, f.run_by, f.is_private, f.start, f.stop)
+  typed.TFn(f.name, f.params, f.ret, f.pre, f.post, f.props, f.relax, f.measure, b, f.is_expr_fn, f.cycle, f.is_lemma, f.run_by, f.is_private, f.is_spec, f.start, f.stop)
 }
 
 fn loop_of(e: typed.TExpr, items: seq<typed.TStmt>) -> typed.TBody {
@@ -896,7 +896,7 @@ fn rn_fn(f: typed.TFn, m: string) -> typed.TFn {
             },
             f.is_expr_fn, f.cycle, f.is_lemma,
             match f.run_by { Some(g) => option.Some(short_in(m, g)), None => f.run_by },
-            f.is_private, f.start, f.stop)
+            f.is_private, f.is_spec, f.start, f.stop)
 }
 
 fn types_of(ts: seq<typed.Data>, m: string, k: nat) -> seq<typed.Data>

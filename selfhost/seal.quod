@@ -706,6 +706,7 @@ fn defs(xs: seq<string>, k: nat, acc: seq<Def>) -> seq<Def>
 {
   if k >= len(xs) { acc }
   else if strings.starts_with(xs[k], "  uses fn ") { defs(xs, k + 1, acc + [Def(name_before_paren(xs[k][10..]), xs[k] + "\n")]) }
+  else if strings.starts_with(xs[k], "  uses spec fn ") { defs(xs, k + 1, acc + [Def(name_before_paren(xs[k][15..]), xs[k] + "\n")]) }
   else if strings.starts_with(xs[k], "    ") && len(acc) > 0 {
     defs(xs, k + 1, acc[..len(acc) - 1] + [acc[len(acc) - 1] with { text: acc[len(acc) - 1].text + xs[k] + "\n" }])
   }
@@ -893,7 +894,7 @@ fn uses_part(xs: seq<string>, k: nat) -> seq<string>
 fn refinement(f: tree.FnDecl, kind: string, params: seq<tree.Param>, pre: seq<tree.Expr>, post: seq<tree.Expr>) -> tree.FnDecl {
   let prefix = if len(module_of(f.name)) == 0 { "" } else { module_of(f.name) + "." };
   tree.FnDecl(prefix + strings.join(strings.split(base_of(f.name), '$'), "__") + "__sealed_" + kind, params, tree.TyBool, pre, post, [], option.None, option.None,
-    tree.StmtBody([]), true, option.None, [], false, f.start, f.stop)
+    tree.StmtBody([]), true, option.None, [], false, false, f.start, f.stop)
 }
 
 // What a caller knows of the result

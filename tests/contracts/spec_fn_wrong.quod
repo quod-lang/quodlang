@@ -1,0 +1,31 @@
+// What a spec fn does not hide: its requires at each call, a promise that is not kept, a contract that leaves a choice.
+
+spec fn starts_low(xs: seq<int>, x: int) -> bool
+  requires len(xs) > 0
+{
+  xs[0] <= x
+}
+
+spec fn all_positive(xs: seq<int>) -> bool {
+  forall i in 0..len(xs): xs[i] > 0
+}
+
+fn low(xs: seq<int>, x: int) -> bool
+  ensures result == starts_low(xs, x)
+{
+  return len(xs) > 0 && xs[0] <= x;
+}
+
+fn shifted(xs: seq<int>) -> seq<int>
+  requires all_positive(xs)
+  ensures len(result) == len(xs) && all_positive(result)
+{
+  return xs;
+}
+
+fn below(xs: seq<int>) -> seq<int>
+  requires all_positive(xs)
+  ensures len(result) == 1 && all_positive(result) && result[0] == len(xs)
+{
+  return [len(xs)];
+}

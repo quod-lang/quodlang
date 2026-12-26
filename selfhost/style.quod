@@ -824,7 +824,7 @@ fn uncalled(fs: seq<typed.TFn>, called: set<string>, k: nat) -> seq<Note>
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
-  else if !fs[k].is_lemma && fs[k].is_expr_fn && len(fs[k].post) == 0 && !(fs[k].name in called) {
+  else if !fs[k].is_lemma && !fs[k].is_spec && fs[k].is_expr_fn && len(fs[k].post) == 0 && !(fs[k].name in called) {
     [Note(fs[k].start, fs[k].stop, fs[k].name, "contract", "none", "error", "contract style", required_message())] + uncalled(fs, called, k + 1)
   }
   else { uncalled(fs, called, k + 1) }

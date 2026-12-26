@@ -1,0 +1,29 @@
+// What a spec fn may not be, and where it may not be called.
+
+spec fn all_positive(xs: seq<int>) -> bool {
+  forall i in 0..len(xs): xs[i] > 0
+}
+
+fn in_code(xs: seq<int>) -> int
+  ensures result == if all_positive(xs) { 1 } else { 0 }
+{
+  if all_positive(xs) { 1 } else { 0 }
+}
+
+spec fn counts(xs: seq<int>) -> int { len(xs) }
+
+spec fn by_steps(xs: seq<int>) -> bool { return true; }
+
+spec fn again(n: nat) -> bool
+  decreases n
+{
+  n == 0 || again(n - 1)
+}
+
+spec fn promises(n: nat) -> bool
+  ensures result == (n > 1)
+{
+  n > 1
+}
+
+fn ordinary(xs: seq<int>) -> bool { forall i in 0..len(xs): xs[i] > 0 }

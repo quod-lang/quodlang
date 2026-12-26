@@ -257,7 +257,7 @@ fn params_text(ps: seq<tree.Param>, k: nat) -> string
 
 fn fn_text(f: tree.FnDecl) -> string {
   let fuel = 1000000;
-  (if f.is_lemma { "lemma " } else { "fn " }) + f.name + "(" + params_text(f.params, 0) + ")"
+  (if f.is_lemma { "lemma " } else if f.is_spec { "spec fn " } else { "fn " }) + f.name + "(" + params_text(f.params, 0) + ")"
     + (if f.is_lemma { "" } else { " -> " + ty_text(fuel, f.ret) }) + "\n"
     + lines_of(fuel, "  ", "requires ", f.pre, 0)
     + lines_of(fuel, "  ", "ensures ", f.post, 0)

@@ -96,6 +96,26 @@ lemma name(p1: T1, p2: T2)
 { steps }             // asserts, lemma calls, `if` to split cases; no `return`
 ```
 
+A **`spec fn`** (*new in 1.8*) gives a name to a rule that says "for all", for the contracts only:
+
+```rust
+spec fn all_valid(lines: seq<Line>) -> bool {
+  forall i in 0..len(lines): is_line(lines[i])
+}
+
+fn add_up(lines: seq<Line>) -> int
+  requires all_valid(lines)
+  ensures result == gross(lines, len(lines))
+```
+
+- Its body is one expression, a `bool`, and may hold `forall` and `exists`, and call other `spec fn`. It is not recursive.
+- It is called in a contract, an invariant, an `assert`, a lemma or another `spec fn`. Calling it from code is an error, and
+  nothing is generated for it.
+- Each call is proved as if its body were written in its place: naming a rule changes nothing for the solver. An ordinary
+  function under a `forall` can hide from it that a contract determines its result.
+- It may have a `requires`, which is proved at each call, and a `property`; no `ensures`.
+- A sealed contract records the `spec fn` it calls, as it does the other functions. `spec` is a word, not a keyword.
+
 ### Statements
 
 ```rust
@@ -125,7 +145,7 @@ return e;              // or a final expression at the end of the body
   equality `s == t` (same length, same elements).
 - Calls to other functions (with a proof of their `requires`).
 - In contracts and assertions: `result`, and bounded quantifiers
-  `forall i in a..b: P`, `exists i in a..b: P` (`a` included, `b` excluded).
+  `forall i in a..b: P`, `exists i in a..b: P` (`a` included, `b` excluded). A `spec fn` gives them a name.
 
 ### Structs, enums and generics
 

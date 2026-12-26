@@ -399,7 +399,7 @@ fn fn_notes(data: map<string, typed.Data>, fns: seq<typed.TFn>, k: nat) -> seq<s
   decreases len(fns) - k
 {
   if k >= len(fns) { [] }
-  else if in_module(fns[k].name) || fns[k].is_lemma { fn_notes(data, fns, k + 1) }
+  else if in_module(fns[k].name) || fns[k].is_lemma || fns[k].is_spec { fn_notes(data, fns, k + 1) }
   else { one_fn(data, fns[k]) + fn_notes(data, fns, k + 1) }
 }
 

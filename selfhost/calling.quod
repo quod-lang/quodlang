@@ -232,7 +232,7 @@ fn callable(fs: seq<typed.TFn>, k: nat) -> seq<string>
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
-  else { (if fs[k].is_lemma || (strings.find(fs[k].name, "$") >= 0) || (strings.find(fs[k].name, ".") >= 0) { [] } else { [fs[k].name] }) + callable(fs, k + 1) }
+  else { (if fs[k].is_lemma || fs[k].is_spec || (strings.find(fs[k].name, "$") >= 0) || (strings.find(fs[k].name, ".") >= 0) { [] } else { [fs[k].name] }) + callable(fs, k + 1) }
 }
 
 fn missing(path: string, fs: seq<typed.TFn>, name: string) -> string {

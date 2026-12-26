@@ -101,6 +101,27 @@ lemma nom(p1: T1, p2: T2)
 { étapes }            // assert, appels de lemmes, `if` pour séparer les cas ; pas de `return`
 ```
 
+Une **`spec fn`** (*nouveau en 1.8*) donne un nom à une règle qui dit « pour tout », pour les contrats seulement :
+
+```rust
+spec fn all_valid(lines: seq<Line>) -> bool {
+  forall i in 0..len(lines): is_line(lines[i])
+}
+
+fn add_up(lines: seq<Line>) -> int
+  requires all_valid(lines)
+  ensures result == gross(lines, len(lines))
+```
+
+- Son corps est une seule expression, un `bool`, et peut contenir `forall` et `exists`, et appeler d'autres `spec fn`. Elle
+  n'est pas récursive.
+- On l'appelle dans un contrat, un invariant, un `assert`, un lemme ou une autre `spec fn`. L'appeler depuis du code est une
+  erreur, et rien n'est généré pour elle.
+- Chaque appel se prouve comme si son corps était écrit à la place : nommer une règle ne change rien pour le solveur. Une
+  fonction ordinaire sous un `forall` peut lui cacher que le contrat détermine le résultat.
+- Elle peut avoir un `requires`, prouvé à chaque appel, et un `property` ; pas d'`ensures`.
+- Un contrat scellé enregistre les `spec fn` qu'il appelle, comme les autres fonctions. `spec` est un mot, pas un mot-clé.
+
 ### Instructions
 
 ```rust

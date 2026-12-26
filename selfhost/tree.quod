@@ -121,6 +121,8 @@ struct FnDecl {
   run_by: option.Option<string>,
   generics: seq<string>,
   is_private: bool,
+  // a rule for the contracts only (specs.quod)
+  is_spec: bool,
   start: nat,
   stop: nat,
 }
