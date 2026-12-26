@@ -24,6 +24,7 @@ Quod, propose it in one sentence and let the user choose.
    When the user gives a business rule in sentences, read [intent.md](intent.md) before you write: it says how to
    find the choices you make for them, and how to ask. For other requests, show the contract in plain words when
    something was left open.
+   A rule that says "for all" and serves more than once gets a name with `spec fn`, if the reference describes it.
    When several types must keep one rule, or a rule will gain new kinds, an `interface` holds the promise
    ("Interfaces" in the reference, if it has that section): show its promise to the user first. A rule
    between several calls (a discount keeps the order of prices) is a `law` of the interface, if the
