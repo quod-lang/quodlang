@@ -411,6 +411,11 @@ struct Found {
   wholes: seq<string>,
   // the least dull examples, each with a result of its own
   ordinary: seq<Example>,
+  // the least dull one where a choice changes a number and not the last one (explain.idle), how many were
+  // looked at for each kind of input, and the work left for it
+  idle: option.Option<Example>,
+  idle_tries: map<string, nat>,
+  idle_work: int,
   tries: nat,
   kept: nat,
   work: int,
@@ -518,6 +523,48 @@ fn with_ways(cx: eval.Cx, f: typed.TFn, x: Example) -> Example {
   else { x with { seen: all_ways(explain.paths(cx, f, x.args, x.value), 0) + x.seen } }
 }
 
+// `steps`: what one run costs. A few inputs of each kind are looked at: a cap that is met is rare among those drawn.
+fn with_idle(cx: eval.Cx, f: typed.TFn, x: Example, kind: string, steps: nat, st: Found) -> Found {
+  let before: nat = if kind in st.idle_tries { st.idle_tries[kind] } else { 0 };
+  let duller = match st.idle { Some(y) => x.dull >= y.dull, None => false };
+  let runs = explain.all_choices(cx.data, f.params, x.args, 0);
+  if st.idle_work <= 0 || before >= 6 || duller || runs == 0 || len(explain.numbers(100, x.value)) < 2 { st }
+  else {
+    let looked = st with { idle_tries: put(st.idle_tries, kind, before + 1), idle_work: st.idle_work - (runs + 1) * steps };
+    if explain.may_idle(cx, f, x.args, x.value, 0) { looked with { idle: option.Some(x) } } else { looked }
+  }
+}
+
+// The ways to the result; for a contract too long to be followed (with_ways), the cases of the enums in it
+fn kind_of(v: eval.Value, seen: seq<Seen>) -> string {
+  let ways = ways_text(seen, 0);
+  if ways == "" { cases_text(100, v) } else { ways }
+}
+
+fn ways_text(seen: seq<Seen>, k: nat) -> string
+  decreases len(seen) - k
+{
+  if k >= len(seen) { "" } else { (if is_way(seen[k].key) { seen[k].key + "#" } else { "" }) + ways_text(seen, k + 1) }
+}
+
+fn cases_text(fuel: nat, v: eval.Value) -> string
+  decreases fuel, 1, 0
+{
+  if fuel == 0 { "" }
+  else { match v { VData(name, xs) => name + "(" + all_cases(fuel - 1, xs, 0) + ")", VTuple(xs) => all_cases(fuel - 1, xs, 0), _ => "" } }
+}
+
+fn all_cases(fuel: nat, xs: seq<eval.Value>, k: nat) -> string
+  decreases fuel, 2, len(xs) - k
+{
+  if k >= len(xs) { "" } else { cases_text(fuel, xs[k]) + all_cases(fuel, xs, k + 1) }
+}
+
+// What the input x shows, once with its ways
+fn shown_by(cx: eval.Cx, f: typed.TFn, x: Example, with_its_ways: Example, steps: nat, st: Found) -> Found {
+  noted(with_idle(cx, f, x, kind_of(x.value, with_its_ways.seen), steps, st with { ordinary: ordinary(st.ordinary, x) }), with_its_ways, 0)
+}
+
 fn tried(cx: eval.Cx, f: typed.TFn, st: Found, en: concrete.Env) -> Found {
   let held = concrete.requires_true(cx, f.pre, 0, en.env, en.ev);
   if !held.holds { st with { work: st.work - held.ev.steps - 1 } }
@@ -528,7 +575,7 @@ fn tried(cx: eval.Cx, f: typed.TFn, st: Found, en: concrete.Env) -> Found {
     let after = st with { kept: st.kept + 1, work: st.work - held.ev.steps - eval.ev_of(r).steps - 1 };
     match example(cx, f, en.env, vs, r) {
       None => after,
-      Some(x) => noted(after with { ordinary: ordinary(after.ordinary, x) }, with_ways(cx, f, x), 0),
+      Some(x) => shown_by(cx, f, x, with_ways(cx, f, x), eval.ev_of(r).steps + 1, after),
     }
   }
 }
@@ -548,7 +595,7 @@ fn searched(cx: eval.Cx, f: typed.TFn, d: concrete.Defined, pool: seq<int>, st: 
 }
 
 fn search(cx: eval.Cx, f: typed.TFn) -> Found {
-  searched(cx, f, concrete.defined(cx.data, f), pool_of(cx.fns, f), Found(map_of([]), [], [], [], [], [], 0, 0, 2000000, concrete.new_rnd(7)))
+  searched(cx, f, concrete.defined(cx.data, f), pool_of(cx.fns, f), Found(map_of([]), [], [], [], [], [], option.None, map_of([]), 400000, 0, 0, 2000000, concrete.new_rnd(7)))
 }
 
 // --- the choice --------------------------------------------------------------------------------
@@ -678,12 +725,35 @@ fn all_explained(cx: eval.Cx, text: string, f: typed.TFn, xs: seq<Example>, k: n
   else { [xs[k] with { why: explain.lines(cx, if is_shown(f) { text } else { "" }, f, xs[k].args, xs[k].value) }] + all_explained(cx, text, f, xs, k + 1) }
 }
 
+fn any_tells_idle(xs: seq<Example>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (explain.tells_idle(xs[k].why, 0) || any_tells_idle(xs, k + 1))
+}
+
+// The examples, one of them where a choice changes nothing in the end, when there is one: it takes the last place
+fn with_one_idle(cx: eval.Cx, text: string, f: typed.TFn, st: Found, xs: seq<Example>, most: nat) -> seq<Example> {
+  match st.idle {
+    None => xs,
+    Some(x) =>
+      if any_tells_idle(xs, 0) || has_args(xs, x, 0) || most == 0 { xs }
+      else { with_last(xs, all_explained(cx, text, f, [x], 0), most) },
+  }
+}
+
+// xs and what is told of one more, when it does tell of such a change
+fn with_last(xs: seq<Example>, told: seq<Example>, most: nat) -> seq<Example>
+  requires most > 0
+{
+  if !any_tells_idle(told, 0) { xs } else { (if len(xs) >= most { xs[..most - 1] } else { xs }) + told }
+}
+
 fn page_of(cx: eval.Cx, text: string, f: typed.TFn, most: nat) -> Page {
   if uses_capability(f.params, 0) { Page(f, contract_of(cx.data, text, f), [], ["no example: it uses a capability"], cx.data) }
   else {
     let st = search(cx, f);
-    let xs = chosen(st, most);
-    Page(f, contract_of(cx.data, text, f), all_explained(cx, text, f, xs, 0), notes_of(f, st, xs, most), cx.data)
+    let xs = with_one_idle(cx, text, f, st, all_explained(cx, text, f, chosen(st, most), 0), most);
+    Page(f, contract_of(cx.data, text, f), xs, notes_of(f, st, xs, most), cx.data)
   }
 }
 

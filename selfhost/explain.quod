@@ -543,17 +543,19 @@ fn among(cx: eval.Cx, es: seq<typed.TExpr>, env: map<string, eval.Value>, outcom
 struct Change {
   said: string,
   value: eval.Value,
+  // another case or another truth value, not a number moved by one
+  is_choice: bool,
 }
 
 fn other_cases(cs: seq<typed.DCase>, name: string, place: string, k: nat) -> seq<Change>
   decreases len(cs) - k
 {
   if k >= len(cs) { [] }
-  else { (if len(cs[k].fields) == 0 && cs[k].name != name { [Change(place + " = " + typed.shown(cs[k].name), eval.VData(cs[k].name, []))] } else { [] }) + other_cases(cs, name, place, k + 1) }
+  else { (if len(cs[k].fields) == 0 && cs[k].name != name { [Change(place + " = " + typed.shown(cs[k].name), eval.VData(cs[k].name, []), true)] } else { [] }) + other_cases(cs, name, place, k + 1) }
 }
 
 fn moved(n: int, place: string) -> Change {
-  Change(place + " = " + strings.int_to_string(n), eval.VInt(n))
+  Change(place + " = " + strings.int_to_string(n), eval.VInt(n), false)
 }
 
 fn changes(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, v: eval.Value, place: string) -> seq<Change>
@@ -563,7 +565,7 @@ fn changes(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, v: eval.Value,
   else {
     match v {
       VInt(n) => [moved(n + 1, place), moved(n - 1, place)],
-      VBool(b) => [Change(place + " = " + (if b { "false" } else { "true" }), eval.VBool(!b))],
+      VBool(b) => [Change(place + " = " + (if b { "false" } else { "true" }), eval.VBool(!b), true)],
       VData(name, xs) =>
         match t {
           TData(d) =>
@@ -604,7 +606,7 @@ fn fields_back(name: string, whole: string, xs: seq<eval.Value>, at: nat, cs: se
 }
 
 fn said_whole(c: Change, whole: string, v: eval.Value) -> Change {
-  Change(if whole == "" { c.said } else { whole + " = " + typed.shown(eval.text(v)) }, v)
+  Change(if whole == "" { c.said } else { whole + " = " + typed.shown(eval.text(v)) }, v, c.is_choice)
 }
 
 fn item_changes(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, xs: seq<eval.Value>, place: string, k: nat) -> seq<Change>
@@ -618,7 +620,7 @@ fn items_back(xs: seq<eval.Value>, at: nat, cs: seq<Change>, k: nat) -> seq<Chan
   requires at < len(xs)
   decreases len(cs) - k
 {
-  if k >= len(cs) { [] } else { [Change(cs[k].said, eval.VSeq(xs[..at] + [cs[k].value] + xs[at + 1..]))] + items_back(xs, at, cs, k + 1) }
+  if k >= len(cs) { [] } else { [Change(cs[k].said, eval.VSeq(xs[..at] + [cs[k].value] + xs[at + 1..]), cs[k].is_choice)] + items_back(xs, at, cs, k + 1) }
 }
 
 // Which rules a result went through: two inputs with the same are of the same kind
@@ -709,6 +711,137 @@ fn near(cx: eval.Cx, source: string, f: typed.TFn, vs: seq<eval.Value>, old: seq
   }
 }
 
+// --- the change that changes nothing in the end ----------------------------------------------------
+
+// The numbers before the last part that a change moves, the first ones first
+fn moved_before(old: seq<Step>, new: seq<Step>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(new) - k
+{
+  if k + 1 >= len(new) || len(acc) >= 3 { acc }
+  else {
+    let s = new[k];
+    let was = said_value(old, s.name, 0);
+    moved_before(old, new, k + 1, if strings.is_int(s.value) && strings.is_int(was) && was != s.value { acc + [s.name + " = " + s.value] } else { acc })
+  }
+}
+
+// Does a number before the last part move by more than roundings explain?
+fn moves_much(old: seq<Step>, new: seq<Step>, k: nat) -> bool
+  decreases len(new) - k
+{
+  k + 1 < len(new) && (is_far(said_value(old, new[k].name, 0), new[k].value) || moves_much(old, new, k + 1))
+}
+
+fn is_far(a: string, b: string) -> bool {
+  strings.is_int(a) && strings.is_int(b) && far(strings.parse_int(a), strings.parse_int(b))
+}
+
+fn far(a: int, b: int) -> bool {
+  a - b >= 3 || b - a >= 3
+}
+
+// Is the last part, a number, the same in both?
+fn ends_alike(old: seq<Step>, new: seq<Step>) -> bool {
+  len(old) > 1 && len(new) > 1 && old[len(old) - 1].name == new[len(new) - 1].name
+    && old[len(old) - 1].value == new[len(new) - 1].value && strings.is_int(new[len(new) - 1].value)
+}
+
+// The parts of what f gives on an input, with where they come from; [] when it gives nothing
+fn steps_on(cx: eval.Cx, source: string, f: typed.TFn, vs: seq<eval.Value>) -> seq<Step> {
+  match ran(cx, f, vs) { Some(v) => steps(cx, source, f.post, env_of(f, vs, v), 0), None => [] }
+}
+
+fn first_idle(cx: eval.Cx, source: string, f: typed.TFn, vs: seq<eval.Value>, at: nat, old: seq<Step>, cs: seq<Change>, k: nat) -> seq<string>
+  requires at < len(vs) && at < len(f.params)
+  decreases len(cs) - k
+{
+  if k >= len(cs) || k >= 40 { [] }
+  else {
+    // a number moved by one often gives the same total, by rounding: that says nothing of a rule (nor does a part that
+    // moves by one or two, see moves_much)
+    let new: seq<Step> = if cs[k].is_choice && eval.fits(cx.data, 100, f.params[at].ty, cs[k].value) { steps_on(cx, source, f, vs[..at] + [cs[k].value] + vs[at + 1..]) } else { [] };
+    let ms: seq<string> = if ends_alike(old, new) && moves_much(old, new, 0) { moved_before(old, new, 0, []) } else { [] };
+    if len(ms) == 0 || len(new) == 0 { first_idle(cx, source, f, vs, at, old, cs, k + 1) }
+    else { ["same   " + cs[k].said + "  ->  still " + new[len(new) - 1].name + " = " + new[len(new) - 1].value + "    though " + strings.join(ms, ", ")] }
+  }
+}
+
+// An input where another choice is made in one place, where a number on the way changes and the last one, the total, does not: a discount
+// that is worth nothing once a cap is met. Only for a result with several parts whose last is a number.
+fn idle(cx: eval.Cx, source: string, f: typed.TFn, vs: seq<eval.Value>, old: seq<Step>, k: nat) -> seq<string>
+  decreases len(vs) - k
+{
+  if k >= len(vs) || k >= len(f.params) || !ends_alike(old, old) { [] }
+  else {
+    let xs = first_idle(cx, source, f, vs, k, old, changes(cx.data, 6, f.params[k].ty, vs[k], f.params[k].name), 0);
+    if len(xs) > 0 { xs } else { idle(cx, source, f, vs, old, k + 1) }
+  }
+}
+
+// The numbers of a result, not those of its lists
+fn numbers(fuel: nat, v: eval.Value) -> seq<eval.Value>
+  decreases fuel, 1, 0
+{
+  if fuel == 0 { [] }
+  else { match v { VInt(_) => [v], VData(_, xs) => all_numbers(fuel - 1, xs, 0), VTuple(xs) => all_numbers(fuel - 1, xs, 0), _ => [] } }
+}
+
+fn all_numbers(fuel: nat, xs: seq<eval.Value>, k: nat) -> seq<eval.Value>
+  decreases fuel, 2, len(xs) - k
+{
+  if k >= len(xs) { [] } else { numbers(fuel, xs[k]) + all_numbers(fuel, xs, k + 1) }
+}
+
+fn moves_all_but_last(a: seq<eval.Value>, b: seq<eval.Value>) -> bool {
+  len(a) > 1 && len(a) == len(b) && a[len(a) - 1] == b[len(b) - 1] && any_far(a, b, 0)
+}
+
+fn any_far(a: seq<eval.Value>, b: seq<eval.Value>, k: nat) -> bool
+  decreases len(a) - k
+{
+  k < len(a) && k < len(b) && ((match a[k] { VInt(x) => (match b[k] { VInt(y) => far(x, y), _ => false }), _ => false }) || any_far(a, b, k + 1))
+}
+
+fn any_idle(cx: eval.Cx, f: typed.TFn, vs: seq<eval.Value>, at: nat, ends: seq<eval.Value>, cs: seq<Change>, k: nat) -> bool
+  requires at < len(vs) && at < len(f.params)
+  decreases len(cs) - k
+{
+  if k >= len(cs) || k >= 40 { false }
+  else if !cs[k].is_choice || !eval.fits(cx.data, 100, f.params[at].ty, cs[k].value) { any_idle(cx, f, vs, at, ends, cs, k + 1) }
+  else {
+    (match ran(cx, f, vs[..at] + [cs[k].value] + vs[at + 1..]) { Some(v) => moves_all_but_last(ends, numbers(100, v)), None => false })
+      || any_idle(cx, f, vs, at, ends, cs, k + 1)
+  }
+}
+
+// May `idle` have something to say of this input? Asked of many inputs: it does not compute where the results come from.
+fn may_idle(cx: eval.Cx, f: typed.TFn, vs: seq<eval.Value>, outcome: eval.Value, k: nat) -> bool
+  decreases len(vs) - k
+{
+  if k >= len(vs) || k >= len(f.params) { false }
+  else { any_idle(cx, f, vs, k, numbers(100, outcome), changes(cx.data, 6, f.params[k].ty, vs[k], f.params[k].name), 0) || may_idle(cx, f, vs, outcome, k + 1) }
+}
+
+// How many choices an input holds that `may_idle` would make otherwise
+fn choices(cs: seq<Change>, k: nat) -> nat
+  decreases len(cs) - k
+{
+  if k >= len(cs) || k >= 40 { 0 } else { (if cs[k].is_choice { 1 } else { 0 }) + choices(cs, k + 1) }
+}
+
+fn all_choices(data: map<string, typed.Data>, ps: seq<typed.TParam>, vs: seq<eval.Value>, k: nat) -> nat
+  decreases len(vs) - k
+{
+  if k >= len(vs) || k >= len(ps) { 0 } else { choices(changes(data, 6, ps[k].ty, vs[k], ps[k].name), 0) + all_choices(data, ps, vs, k + 1) }
+}
+
+// Do these lines tell of a change that changes nothing in the end?
+fn tells_idle(xs: seq<string>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (strings.starts_with(xs[k], "same   ") || tells_idle(xs, k + 1))
+}
+
 // --- as lines --------------------------------------------------------------------------------------
 
 fn widest(xs: seq<string>, k: nat, most: nat) -> nat
@@ -781,6 +914,6 @@ fn lines(cx: eval.Cx, source: string, f: typed.TFn, vs: seq<eval.Value>, outcome
   if len(ss) == 0 { among(cx, f.post, env, outcome, len(f.post)) }
   else {
     all_trimmed((if len(ss) == 1 && ss[0].name == "" { single(ss[0]) } else { table(ss, widest(names_of(ss, 0), 0, 6), widest(values_of(ss, 0), 0, 0), 0) })
-                + near(cx, source, f, vs, ss, 0), 0)
+                + near(cx, source, f, vs, ss, 0) + idle(cx, source, f, vs, ss, 0), 0)
   }
 }

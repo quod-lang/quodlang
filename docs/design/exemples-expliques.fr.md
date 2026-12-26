@@ -2,7 +2,7 @@
 
 26 décembre 2026. **Maquette écrite à la main**, aux valeurs vraies (dernière section). Jugée claire le même jour, puis écrite dans le compilateur (`selfhost/explain.quod`) ; l'affichage réel, un peu différent, est dans la référence.
 
-**Ce qui n'est pas fait :** le voisin qui ne change rien alors qu'on s'y attendait (`o.client = Standard -> the same`). Suite de `intention.fr.md`, section « La démonstration d'un résultat ».
+**Fait ensuite :** le voisin qui ne change rien au total (`same   o.client = Standard  ->  still total = 95`). **Ce qui manque :** sur un grand contrat comme le devis, la recherche s'arrête avant de rencontrer un code plafonné. Suite de `intention.fr.md`, section « La démonstration d'un résultat ».
 
 Pour lire : les montants sont en centimes, et l'affichage est en anglais comme le reste de `quod`.
 
