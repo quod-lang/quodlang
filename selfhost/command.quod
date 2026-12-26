@@ -25,6 +25,7 @@ import running
 import seal
 import store
 import strings
+import tree
 import typed
 import values
 
@@ -239,7 +240,7 @@ fn prepared(f: files.Files, w: World, a: Asked) -> (files.Files, check.Sources, 
   let l = lock_of(s.0, w, a.lock, s.1);
   let dir = cache_folder(w, a.path);
   let proofs: option.Option<string> = if a.cached { option.Some(paths.join(w.run.place, dir, "proofs")) } else { option.None };
-  let settings = check.Settings(a.timeout, a.budget, a.require_contracts, a.only, proofs, w.version, w.run.place.windows, a.skip_proofs,
+  let settings = check.Settings(a.timeout, a.budget, a.require_contracts, a.only, proofs, w.version, w.run.place.windows, a.skip_proofs, false,
                                 !a.skip_proofs && w.z3_missing, l.1);
   if a.cached {
     let g = store.hidden(l.0, dir);
@@ -822,11 +823,27 @@ fn diff_command(p: process.Process, c: clock.Clock, f: files.Files, w: World, o:
   }
 }
 
+// The joined program with its tests, without those that do not type
+fn typed_tests(y: Side, prog: tree.Program, rounds: nat) -> option.Option<typed.TProgram>
+  decreases rounds
+{
+  match check.typed_program(y.settings with { skip_proofs: true }, y.loaded, prog, option.None) {
+    Open(b) => option.Some(b.whole),
+    Over(r) =>
+      if option.is_some(r.program) { r.program }
+      else if rounds == 0 { option.None }
+      else { typed_tests(y, diff.without_tests(prog, r.report.diags), rounds - 1) },
+  }
+}
+
 fn differences(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, y: Side, j: diff.Joined) -> (files.Files, Out) {
   if len(j.pairs) == 0 && option.is_some(o.function) {
     return (f, failed("error: neither file has a function '" + option.value_or(o.function, "") + "'", 2));
   }
-  match program_of(check.typed_program(y.settings with { skip_proofs: true }, y.loaded, j.program, option.None)) {
+  let tested = typed_tests(y, j.tested, 5);
+  // tests that do not type leave the functions without a condition, not without an answer
+  let whole_program = if option.is_some(tested) { tested } else { program_of(check.typed_program(y.settings with { skip_proofs: true }, y.loaded, j.program, option.None)) };
+  match whole_program {
     None => { return (f, failed("error: the two versions do not hold in one program: a name of one has another meaning in the other", 2)); }
     Some(whole) => {
       let cx = values.context(whole, false);
@@ -847,17 +864,84 @@ fn question_settings(s: check.Settings, name: string, budget: nat) -> check.Sett
   s with { only: option.Some(name), cache: option.None, budget: budget }
 }
 
+// Is this function of the program proved? It is not run on examples first: the search was made on both versions.
+fn is_proved(p: process.Process, c: clock.Clock, f: files.Files, y: Side, prog: tree.Program, name: string, budget: nat) -> (process.Process, clock.Clock, files.Files, bool) {
+  let r = check.proved_whole(p, c, f, check.typed_program(question_settings(y.settings, name, budget) with { skip_runs: true }, y.loaded, prog, option.None));
+  return (r.0, r.1, r.2, !option.is_some(r.3.failure) && is_verified(r.3));
+}
+
+// The condition found on inputs, proved: that nothing changes elsewhere (with fewer tests when it is not), that each
+// test has a value wherever it is said, then that the result always changes there
+fn placed(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.Joined, x: diff.Pair, w: diff.Where, budget: nat) -> (process.Process, clock.Clock, files.Files, diff.Where) {
+  let mut q = p;
+  let mut d = c;
+  let mut g = f;
+  let mut ts = w.tests;
+  let mut only = false;
+  // at most twice: with the tests found, then with the first alone
+  let mut left: nat = if len(ts) > 1 { 2 } else { len(ts) };
+  while left > 0 && !only
+    decreases left
+  {
+    let prog = diff.elsewhere_program(j, x.relation, ts);
+    let r = is_proved(q, d, g, y, prog, diff.elsewhere_name(x.name), budget);
+    q = r.0;
+    d = r.1;
+    g = r.2;
+    only = r.3;
+    let mut i: nat = 0;
+    while i < len(ts) && only
+      decreases len(ts) - i
+    {
+      let s = is_proved(q, d, g, y, prog, ts[i].name, budget);
+      q = s.0;
+      d = s.1;
+      g = s.2;
+      only = s.3;
+      i = i + 1;
+    }
+    left = left - 1;
+    if !only { ts = if left == 1 && len(ts) > 1 { ts[..1] } else { [] }; }
+  }
+  if !only && !w.is_everywhere {
+    return (q, d, g, w with { only: false });
+  }
+  if !w.is_exact || len(ts) < len(w.tests) {
+    return (q, d, g, w with { tests: ts, only: only });
+  }
+  let mut always = false;
+  let mut steady = false;
+  if len(w.steady) > 0 {
+    let r = is_proved(q, d, g, y, diff.there_program(j, x.relation, ts, w.steady), diff.there_name(x.name), budget);
+    q = r.0;
+    d = r.1;
+    g = r.2;
+    steady = r.3;
+    always = r.3;
+  }
+  if !always {
+    let r = is_proved(q, d, g, y, diff.there_program(j, x.relation, ts, []), diff.there_name(x.name), budget);
+    q = r.0;
+    d = r.1;
+    g = r.2;
+    always = r.3;
+  }
+  return (q, d, g, w with { tests: ts, only: only, always: always, by_steady: steady });
+}
+
 // Each function: looked at on inputs, then proved to be the same when none tells the versions apart
 fn settled(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.Joined, cx: eval.Cx, most: nat, budget: nat) -> (files.Files, seq<diff.Result>) {
   let mut q = p;
   let mut d = c;
   let mut g = f;
   let mut out: seq<diff.Result> = [];
+  // a condition was not proved: those of the functions after it, larger as a rule, are not tried
+  let mut is_tired = false;
   let mut k: nat = 0;
   while k < len(j.pairs)
     decreases len(j.pairs) - k
   {
-    let x = diff.found(cx, j.pairs[k], most);
+    let x = diff.found(cx, j.pairs[k], if k < len(j.tests) { j.tests[k] } else { [] }, most);
     let mut said = x;
     let known: seq<string> = if k >= j.definitions { diff.differing(out, 0) } else { [] };
     if x == diff.Open_question && len(known) > 0 { said = diff.Undecided(diff.unlikely(known)); }
@@ -878,7 +962,13 @@ fn settled(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.
         i = i + 1;
       }
     }
-    out = out + [diff.Result(j.pairs[k].name, said)];
+    let place = if is_tired { diff.nowhere() } else { diff.where_in(said) };
+    let w = placed(q, d, g, y, j, j.pairs[k], place, if budget < 10 && budget > 0 { budget } else { 10 });
+    is_tired = is_tired || (len(place.tests) > 0 && !w.3.only);
+    q = w.0;
+    d = w.1;
+    g = w.2;
+    out = out + [diff.Result(j.pairs[k].name, diff.with_where(said, w.3))];
     k = k + 1;
   }
   return (g, diff.told_last(out, j.definitions));

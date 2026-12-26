@@ -691,7 +691,7 @@ Lemmas are not classified: their `ensures` is what they prove.
 ```
 quod diff old.quod new.quod
 
-price: the result changes
+price: the result changes only when is_over(o) in the old file (proved)
     o = Order(client: Loyal, code: Coded(Amount(66), 11), goods: 375, day: 2)
         fate      Capped  ->  Applied
         code_off  64      ->  66
@@ -700,12 +700,27 @@ price: the result changes
         total     300     ->  313
     ...
     total is lower for some inputs and higher for others
-    (examples: other inputs may change in other ways)
+```
+
+When the condition can be found, it is said. Here shipping was free from 300, and is now free from 250:
+
+```
+price: the result changes when 250 <= left_of(o) < 300, and only then (proved)
+    o = Order(client: Standard, code: NoCode, goods: 299, day: 2)
+        shipping  15   ->  0
+        total     314  ->  299
+    shipping is 15 lower there, always (proved)
+    total is 15 lower there, always (proved)
 ```
 
 Each function with an `ensures` is told, then each definition that was rewritten. A function has one of these answers:
 
 - **the result changes** (or the inputs that it accepts), with inputs, and each part of the two results that is not the same. The inputs are looked for near the comparisons of both versions. They are examples: the list of what changes is not complete.
+  - `only when C`: z3 proved that the result is the same for every other input that both versions accept. The result may stay the same for some inputs where C holds.
+  - `when C, and only then`: it proved too that the result always changes where C holds. An amount said `always` is proved in the same way.
+  - `(examples: other inputs may change in other ways)`: no condition was found, or none was proved.
+
+  A condition is made of up to three comparisons that the two contracts make. `in the old file` and `in the new file` say which definition is meant when the two are not the same.
 - **nothing changes**: the contract and the definitions that it uses are the same, or z3 proved that the two contracts give the same result for every input that both accept, and accept the same inputs.
 - **not decided**: no input was found, and nothing is proved.
 - **not compared**: the signature is not the same, the contract is `loose`, or the function uses a capability.

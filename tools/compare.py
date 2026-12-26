@@ -39,7 +39,7 @@ def programs():
 
 
 def shown():
-    pairs = [("old", "ship"), ("old", "cap"), ("old", "slip"), ("old", "rewrite"), ("kinds", "kinds_new")]
+    pairs = [("old", "ship"), ("old", "cap"), ("old", "slip"), ("old", "rewrite"), ("kinds", "kinds_new"), ("edge", "edge_new")]
     return (["examples tests/examples/" + f for f in sorted(os.listdir(os.path.join(ROOT, "tests", "examples"))) if f.endswith(".quod")]
             + ["diff tests/diff/%s.quod tests/diff/%s.quod" % p for p in pairs])
 

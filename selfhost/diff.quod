@@ -9,6 +9,7 @@ import examples
 import json
 import modules
 import option
+import printer
 import report
 import seal
 import strings
@@ -40,6 +41,40 @@ fn all_names(fs: seq<tree.FnDecl>, k: nat, acc: set<string>) -> set<string>
   decreases len(fs) - k
 {
   if k >= len(fs) { acc } else { all_names(fs, k + 1, add(acc, fs[k].name)) }
+}
+
+// The functions written the same in the two files, those that they call too: they keep one name
+fn written_same(was: map<string, tree.FnDecl>, now: map<string, tree.FnDecl>, names: seq<string>, k: nat, acc: set<string>) -> set<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { acc }
+  else {
+    written_same(was, now, names, k + 1, if names[k] in was && names[k] in now && seal.fn_lines(was[names[k]]) == seal.fn_lines(now[names[k]]) { add(acc, names[k]) } else { acc })
+  }
+}
+
+fn calls_other(calls: seq<string>, own: set<string>, same: set<string>, k: nat) -> bool
+  decreases len(calls) - k
+{
+  k < len(calls) && ((calls[k] in own && !(calls[k] in same)) || calls_other(calls, own, same, k + 1))
+}
+
+fn still_same(was: map<string, tree.FnDecl>, own: set<string>, same: set<string>, names: seq<string>, k: nat, acc: set<string>) -> set<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { acc }
+  else { still_same(was, own, same, names, k + 1, if names[k] in was && calls_other(seal.calls_of_fn(was[names[k]]), own, same, 0) { remove_from(acc, names[k]) } else { acc }) }
+}
+
+fn remove_from(s: set<string>, x: string) -> set<string> {
+  diff(s, set_of([x]))
+}
+
+fn same_through(was: map<string, tree.FnDecl>, own: set<string>, same: set<string>, rounds: nat) -> set<string>
+  decreases rounds
+{
+  let next = still_same(was, own, same, sorted(same), 0, same);
+  if rounds == 0 { set_of([]) } else if next == same { same } else { same_through(was, own, next, rounds - 1) }
 }
 
 // The functions of the old program under their other names, and those of the library that the new one does not have
@@ -128,10 +163,18 @@ fn domain_name(f: string) -> string {
   f + "__domain"
 }
 
+fn old_result() -> string {
+  "old__result"
+}
+
+fn new_result() -> string {
+  "new__result"
+}
+
 // Two results, one that each contract accepts for an input that both accept: they are equal
 fn same_results(old: tree.FnDecl, new: tree.FnDecl) -> tree.FnDecl {
-  let a = "old__result";
-  let b = "new__result";
+  let a = old_result();
+  let b = new_result();
   question(new, same_name(new.name), [tree.Param(a, new.ret, new.start, new.stop), tree.Param(b, new.ret, new.start, new.stop)],
            old.pre + new.pre + seal.with_result_all(seal.deep(), a, facts(old), 0) + seal.with_result_all(seal.deep(), b, facts(new), 0),
            [at_of(new, tree.EBinary("==", at_of(new, tree.EVar(a)), at_of(new, tree.EVar(b))))])
@@ -164,7 +207,7 @@ fn same_params(a: seq<tree.Param>, b: seq<tree.Param>, k: nat) -> bool
   if k >= len(a) || k >= len(b) { len(a) == len(b) } else { a[k].name == b[k].name && a[k].ty == b[k].ty && same_params(a, b, k + 1) }
 }
 
-fn related(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, f: tree.FnDecl) -> Relation {
+fn related(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, renamed: set<string>, f: tree.FnDecl) -> Relation {
   if !(f.name in old) { Apart("only in the new file") }
   else {
     let g = old[f.name];
@@ -172,7 +215,7 @@ fn related(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own
     else if g.is_lemma != f.is_lemma || !same_params(g.params, f.params, 0) || g.ret != f.ret || len(g.generics) + len(f.generics) > 0 { Apart("its signature is not the same") }
     else if option.is_some(f.relax) || option.is_some(g.relax) { Apart("its contract is loose: it accepts several results") }
     else if len(facts(f)) == 0 || len(facts(g)) == 0 { Apart("it has no contract") }
-    else { Compared(seal.with_names(seal.Ren("", "", old_own, ending()), g), f) }
+    else { Compared(seal.with_names(seal.Ren("", "", renamed, ending()), g), f) }
   }
 }
 
@@ -185,25 +228,25 @@ fn is_asked(name: option.Option<string>, f: tree.FnDecl) -> bool {
   match name { None => is_shown(f), Some(n) => f.name == n && !f.is_lemma }
 }
 
-fn pairs(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, fs: seq<tree.FnDecl>, name: option.Option<string>, k: nat) -> seq<Pair>
+fn pairs(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, renamed: set<string>, fs: seq<tree.FnDecl>, name: option.Option<string>, k: nat) -> seq<Pair>
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
-  else { (if is_asked(name, fs[k]) { [Pair(fs[k].name, related(old, new, old_own, new_own, fs[k]))] } else { [] }) + pairs(old, new, old_own, new_own, fs, name, k + 1) }
+  else { (if is_asked(name, fs[k]) { [Pair(fs[k].name, related(old, new, old_own, new_own, renamed, fs[k]))] } else { [] }) + pairs(old, new, old_own, new_own, renamed, fs, name, k + 1) }
 }
 
 // The definitions that were rewritten, not shown otherwise: this is where a change comes from, and a small function is
 // searched better than the whole rule
-fn rewritten(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, fs: seq<tree.FnDecl>, k: nat) -> seq<Pair>
+fn rewritten(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, renamed: set<string>, fs: seq<tree.FnDecl>, k: nat) -> seq<Pair>
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
   else {
     let f = fs[k];
     (if f.name in new_own && f.name in old && !f.is_lemma && !is_shown(f) && len(facts(f)) > 0 && seal.fn_lines(old[f.name]) != seal.fn_lines(f) {
-       [Pair(f.name, related(old, new, old_own, new_own, f))]
+       [Pair(f.name, related(old, new, old_own, new_own, renamed, f))]
      }
-     else { [] }) + rewritten(old, new, old_own, new_own, fs, k + 1)
+     else { [] }) + rewritten(old, new, old_own, new_own, renamed, fs, k + 1)
   }
 }
 
@@ -244,10 +287,38 @@ fn all_with_facts(ps: seq<Pair>, fs: seq<tree.FnDecl>, k: nat, acc: seq<tree.FnD
 }
 
 struct Joined {
+  // with the questions to prove
   program: tree.Program,
+  // with the tests to run (see Test)
+  tested: tree.Program,
   pairs: seq<Pair>,
   // the first of the pairs, this many, are the definitions that were rewritten: they are looked at first and told last
   definitions: nat,
+  // for each pair, the tests of its two contracts
+  tests: seq<seq<Test>>,
+}
+
+fn with_ending(names: seq<string>, k: nat, acc: set<string>) -> set<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { acc } else { with_ending(names, k + 1, add(acc, names[k] + ending())) }
+}
+
+fn all_tests(n: Names, ps: seq<Pair>, k: nat) -> seq<seq<Test>>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] }
+  else {
+    let ts: seq<Test> = match ps[k].relation { Compared(a, b) => tests_of(n, a, b), _ => [] };
+    [ts] + all_tests(n, ps, k + 1)
+  }
+}
+
+fn all_test_fns(ps: seq<Pair>, tests: seq<seq<Test>>, k: nat) -> seq<tree.FnDecl>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(tests) { [] }
+  else { (match ps[k].relation { Compared(a, b) => test_fns(a, b, tests[k], 0), _ => [] }) + all_test_fns(ps, tests, k + 1) }
 }
 
 fn joined(old: check.Loaded, new: check.Loaded, name: option.Option<string>) -> Joined {
@@ -255,12 +326,13 @@ fn joined(old: check.Loaded, new: check.Loaded, name: option.Option<string>) -> 
   let new_own = own_names(new, 0, set_of([]));
   let was = seal.by_name(old.program.fns, 0, map_of([]));
   let now = seal.by_name(new.program.fns, 0, map_of([]));
-  let more: seq<Pair> = if option.is_some(name) { [] } else { rewritten(was, now, old_own, new_own, new.program.fns, 0) };
-  let ps = more + pairs(was, now, old_own, new_own, new.program.fns, name, 0) + gone(old.program.fns, now, name, 0);
-  Joined(new.program with {
-           types: new.program.types + gone_types(old.program.types, new.program.types, 0),
-           fns: all_with_facts(ps, new.program.fns + old_fns(old, old_own, all_names(new.program.fns, 0, set_of([])), 0, []), 0, []) + questions(ps, 0),
-         }, ps, len(more))
+  let renamed = diff(old_own, same_through(was, old_own, written_same(was, now, sorted(inter(old_own, new_own)), 0, set_of([])), len(old_own) + 1));
+  let more: seq<Pair> = if option.is_some(name) { [] } else { rewritten(was, now, old_own, new_own, renamed, new.program.fns, 0) };
+  let ps = more + pairs(was, now, old_own, new_own, renamed, new.program.fns, name, 0) + gone(old.program.fns, now, name, 0);
+  let fns = all_with_facts(ps, new.program.fns + old_fns(old, renamed, all_names(new.program.fns, 0, set_of([])), 0, []), 0, []);
+  let both = new.program with { types: new.program.types + gone_types(old.program.types, new.program.types, 0), fns: fns };
+  let tests = all_tests(Names(seal.by_name(fns, 0, map_of([])), with_ending(sorted(renamed), 0, set_of([])), renamed), ps, 0);
+  Joined(both with { fns: fns + questions(ps, 0) }, both with { fns: fns + all_test_fns(ps, tests, 0) }, ps, len(more), tests)
 }
 
 // --- the inputs that tell them apart -----------------------------------------------------------
@@ -377,8 +449,20 @@ struct Told {
   now: set<string>,
   refused_now: option.Option<seq<eval.Value>>,
   accepted_now: option.Option<seq<eval.Value>>,
+  // inputs where the result changes, and others where it does not; fewer of them while they are drawn at random, to
+  // leave room for those near the edges
+  changing: seq<Both>,
+  still: seq<seq<eval.Value>>,
+  is_walking: bool,
   kept: nat,
   work: int,
+}
+
+fn sampled(t: Told, b: Both) -> Told {
+  let most = if t.is_walking { 400 } else { 250 };
+  if len(b.deltas) > 0 { if len(t.changing) >= most { t } else { t with { changing: t.changing + [b] } } }
+  else if len(t.still) >= 2 * most { t }
+  else { t with { still: t.still + [b.args] } }
 }
 
 fn gap_of(xs: seq<examples.Seen>, key: string, k: nat) -> int
@@ -452,9 +536,13 @@ fn result_of(r: eval.R) -> option.Option<eval.Value> {
   match r { Ok(v, _) => option.Some(v), _ => option.None }
 }
 
-// A result that its contract accepts: the code is not proved here
-fn kept_by(cx: eval.Cx, f: typed.TFn, env: map<string, eval.Value>, v: option.Option<eval.Value>) -> option.Option<eval.Value> {
-  match v { None => v, Some(x) => if concrete.requires_true(cx, f.post, 0, put(env, "result", x), eval.fresh()).holds { v } else { option.None } }
+// A result that its contract accepts: the code is not proved here. And what this costs.
+fn kept_by(cx: eval.Cx, f: typed.TFn, env: map<string, eval.Value>, v: option.Option<eval.Value>) -> (option.Option<eval.Value>, nat) {
+  match v { None => (v, 0), Some(x) => kept_or_none(v, concrete.requires_true(cx, f.post, 0, put(env, "result", x), eval.fresh())) }
+}
+
+fn kept_or_none(v: option.Option<eval.Value>, h: concrete.Held) -> (option.Option<eval.Value>, nat) {
+  (if h.holds { v } else { option.None }, h.ev.steps)
 }
 
 // The two versions on one input: what it shows is noted, and given back when both accept it
@@ -471,21 +559,25 @@ fn tried_in(d: Duel, args: seq<eval.Value>, env: map<string, eval.Value>, look: 
   else if !b.holds { (if option.is_some(t.refused_now) { spent } else { spent with { refused_now: option.Some(args) } }, option.None) }
   else if !a.holds { (if option.is_some(t.accepted_now) { spent } else { spent with { accepted_now: option.Some(args) } }, option.None) }
   else {
-    let cx = d.cx with { checking: true, limit: 100000 };
+    let cx = d.cx;
     let x = eval.run(cx, 1000000000, d.old, args, eval.fresh());
     let y = eval.run(cx, 1000000000, d.new, args, eval.fresh());
-    compared(d, args, look, env, kept_by(d.cx, d.old, env, result_of(x)), kept_by(d.cx, d.new, env, result_of(y)), spent with { work: spent.work - 3 * (eval.ev_of(x).steps + eval.ev_of(y).steps), kept: spent.kept + 1 })
+    let u = kept_by(d.cx, d.old, env, result_of(x));
+    let v = kept_by(d.cx, d.new, env, result_of(y));
+    compared(d, args, look, env, u.0, v.0, spent with { work: spent.work - 3 * (eval.ev_of(x).steps + eval.ev_of(y).steps + u.1 + v.1), kept: spent.kept + 1 })
   }
 }
 
 fn noted(d: Duel, args: seq<eval.Value>, look: bool, env: map<string, eval.Value>, a: eval.Value, b: eval.Value, t: Told) -> (Told, option.Option<Both>) {
   let ds = deltas(d.cx.data, 100, d.new.ret, "", a, b);
-  let looks = look && (t.kept <= 400 || len(ds) > 0);
+  let contract = examples.contract_steps(d.cx, d.old.post, 0, env, eval.fresh()) + examples.contract_steps(d.cx, d.new.post, 0, env, eval.fresh());
+  // each part of the contract is computed again to be looked at: too long for a large input
+  let looks = look && contract < 6000 && (t.kept <= 400 || len(ds) > 0);
   let was: seq<examples.Seen> = if looks { measures(examples.seen_all(d.cx, d.old.post, 0, env), 0) } else { [] };
   let now: seq<examples.Seen> = if looks { measures(examples.seen_all(d.cx, d.new.post, 0, env), 0) } else { [] };
   let both = Both(args, ds, was + now, examples.dullness_all(d.cx.data, 100, args, 0) + examples.repeats(args, 0));
-  let cost = if looks { 10 * (examples.contract_steps(d.cx, d.old.post, 0, env, eval.fresh()) + examples.contract_steps(d.cx, d.new.post, 0, env, eval.fresh())) } else { 0 };
-  (noted_edges(noted_changes(t with { work: t.work - cost, was: with_keys(was, 0, t.was), now: with_keys(now, 0, t.now) }, both, 0), both, 0), option.Some(both))
+  let cost = if looks { 30 * contract } else { contract };
+  (noted_edges(noted_changes(sampled(t, both) with { work: t.work - cost, was: with_keys(was, 0, t.was), now: with_keys(now, 0, t.now) }, both, 0), both, 0), option.Some(both))
 }
 
 fn compared(d: Duel, args: seq<eval.Value>, look: bool, env: map<string, eval.Value>, x: option.Option<eval.Value>, y: option.Option<eval.Value>, t: Told) -> (Told, option.Option<Both>) {
@@ -661,8 +753,8 @@ fn all_ints(xs: seq<int>, k: nat, acc: set<int>) -> set<int>
 
 fn searched(d: Duel) -> Told {
   let pool = sorted(all_ints(examples.pool_of(d.cx.fns, d.new), 0, all_ints(examples.pool_of(d.cx.fns, d.old), 0, set_of([]))));
-  let t = drawn(d, pool, concrete.new_rnd(7), 6000, Told(map_of([]), [], map_of([]), [], set_of([]), set_of([]), option.None, option.None, 0, 4000000));
-  along_edges(d, only_one(t, t.edges, 0) + in_both(t, t.edges, 0), 0, t with { work: 24000000 })
+  let t = drawn(d, pool, concrete.new_rnd(7), 6000, Told(map_of([]), [], map_of([]), [], set_of([]), set_of([]), option.None, option.None, [], [], false, 0, 4000000));
+  along_edges(d, only_one(t, t.edges, 0) + in_both(t, t.edges, 0), 0, t with { work: 24000000, is_walking: true })
 }
 
 // --- what is found -----------------------------------------------------------------------------
@@ -721,7 +813,7 @@ enum Finding {
   Same(string),
   // the inputs, one that is no longer accepted, one that now is
   // and the parts of the result that are higher for some inputs and lower for others
-  Differs(seq<Both>, seq<string>, option.Option<seq<eval.Value>>, option.Option<seq<eval.Value>>),
+  Differs(seq<Both>, seq<string>, option.Option<seq<eval.Value>>, option.Option<seq<eval.Value>>, Where),
   // no input was found that tells the versions apart: to be proved
   Open_question,
   // nothing found and nothing proved
@@ -733,7 +825,7 @@ fn uses_capability(ps: seq<typed.TParam>) -> bool {
   examples.uses_capability(ps, 0)
 }
 
-fn found(cx: eval.Cx, p: Pair, most: nat) -> Finding {
+fn found(cx: eval.Cx, p: Pair, ts: seq<Test>, most: nat) -> Finding {
   match p.relation {
     Unchanged(is_loose) => Same(if is_loose { "the contract is the same, a loose one: the code may give another of the results it accepts" } else { "the contract is the same" }),
     Apart(why) => Not_compared(why),
@@ -743,7 +835,7 @@ fn found(cx: eval.Cx, p: Pair, most: nat) -> Finding {
         Some(f) =>
           match values.find_fn(values_of(cx), b.name, 0) {
             None => Not_compared("it is not in the joined program"),
-            Some(g) => if uses_capability(g.params) { Not_compared("it uses a capability") } else { of_search(searched(Duel(cx, f, g, concrete.defined(cx.data, g))), most) },
+            Some(g) => if uses_capability(g.params) { Not_compared("it uses a capability") } else { of_search(cx, ts, searched(Duel(cx with { checking: true, limit: 30000 }, f, g, concrete.defined(cx.data, g))), most) },
           },
       },
   }
@@ -759,9 +851,9 @@ fn functions_at(fns: map<string, typed.TFn>, names: seq<string>, k: nat, acc: se
   if k >= len(names) { acc } else { functions_at(fns, names, k + 1, if names[k] in fns { acc + [fns[names[k]]] } else { acc }) }
 }
 
-fn of_search(t: Told, most: nat) -> Finding {
+fn of_search(cx: eval.Cx, ts: seq<Test>, t: Told, most: nat) -> Finding {
   if len(t.changes) == 0 && !option.is_some(t.refused_now) && !option.is_some(t.accepted_now) { Open_question }
-  else { Differs(chosen(ordered(t), 0, most, []), two_sided(t.changes, 0), t.refused_now, t.accepted_now) }
+  else { Differs(chosen(ordered(t), 0, most, []), two_sided(t.changes, 0), t.refused_now, t.accepted_now, where_of(cx, ts, t)) }
 }
 
 // Why a question stays open, with the input that z3 proposes, if any: it is not sure, or it would have been found
@@ -787,7 +879,7 @@ fn pairs_text(xs: seq<(string, string)>, k: nat) -> seq<string>
 fn differing(rs: seq<Result>, k: nat) -> seq<string>
   decreases len(rs) - k
 {
-  if k >= len(rs) { [] } else { (match rs[k].finding { Differs(_, _, _, _) => [rs[k].name], _ => [] }) + differing(rs, k + 1) }
+  if k >= len(rs) { [] } else { (match rs[k].finding { Differs(_, _, _, _, _) => [rs[k].name], _ => [] }) + differing(rs, k + 1) }
 }
 
 // A question left open because a definition is known to change: that nothing changes is not to be hoped for
@@ -804,6 +896,670 @@ fn to_prove(p: Pair) -> seq<string> {
   match p.relation {
     Compared(a, b) => (if len(a.pre) + len(b.pre) == 0 { [] } else { [domain_name(b.name)] }) + [same_name(b.name)],
     _ => [],
+  }
+}
+
+// --- where the result changes ------------------------------------------------------------------
+
+// A comparison or a condition of one of the two contracts, said of the parameters of the function compared: what the
+// contract calls is replaced by its definition. `head` is the comparison, `tail` the case it is under and its file.
+struct Test {
+  name: string,
+  expr: tree.Expr,
+  op: string,
+  left: string,
+  right: string,
+  head: string,
+  tail: string,
+  // it speaks of no definition that is not the same in the two files
+  is_neutral: bool,
+}
+
+// The branch of a `match` that a comparison is in
+struct Branch {
+  subject: tree.Expr,
+  arms: seq<tree.Arm>,
+  at: nat,
+}
+
+struct Bag {
+  tests: seq<Test>,
+  // the texts of the tests, and those of the calls already replaced
+  texts: set<string>,
+  calls: set<string>,
+}
+
+fn text_of(e: tree.Expr) -> string {
+  printer.expr_text(1000, e)
+}
+
+fn replaced(vars: map<string, tree.Expr>, fuel: nat, e: tree.Expr) -> tree.Expr
+  decreases fuel, 0
+{
+  if fuel == 0 { e }
+  else {
+    let f = fuel - 1;
+    match e.kind {
+      EVar(n) => if n in vars { vars[n] } else { e },
+      ESeq(xs) => e with { kind: tree.ESeq(replaced_all(vars, f, xs, 0)) },
+      ETuple(xs) => e with { kind: tree.ETuple(replaced_all(vars, f, xs, 0)) },
+      EIndex(a, b) => e with { kind: tree.EIndex(replaced(vars, f, a), replaced(vars, f, b)) },
+      ESlice(a, b, c) => e with { kind: tree.ESlice(replaced(vars, f, a), replaced_opt(vars, f, b), replaced_opt(vars, f, c)) },
+      EProj(a, k) => e with { kind: tree.EProj(replaced(vars, f, a), k) },
+      EField(a, n) => e with { kind: tree.EField(replaced(vars, f, a), n) },
+      EWith(a, ns, vs) => e with { kind: tree.EWith(replaced(vars, f, a), ns, replaced_all(vars, f, vs, 0)) },
+      EMatch(a, arms) => e with { kind: tree.EMatch(replaced(vars, f, a), replaced_arms(vars, f, arms, 0)) },
+      ECall(g, xs) => e with { kind: tree.ECall(g, replaced_all(vars, f, xs, 0)) },
+      EUnary(op, a) => e with { kind: tree.EUnary(op, replaced(vars, f, a)) },
+      EBinary(op, a, b) => e with { kind: tree.EBinary(op, replaced(vars, f, a), replaced(vars, f, b)) },
+      EIf(a, b, c) => e with { kind: tree.EIf(replaced(vars, f, a), replaced(vars, f, b), replaced(vars, f, c)) },
+      EQuant(q, v, a, b, c) => e with { kind: tree.EQuant(q, v, replaced(vars, f, a), replaced(vars, f, b), replaced(remove(vars, v), f, c)) },
+      EMember(a, b) => e with { kind: tree.EMember(replaced(vars, f, a), replaced(vars, f, b)) },
+      EQuantIn(q, v, a, b) => e with { kind: tree.EQuantIn(q, v, replaced(vars, f, a), replaced(remove(vars, v), f, b)) },
+      _ => e,
+    }
+  }
+}
+
+fn replaced_opt(vars: map<string, tree.Expr>, fuel: nat, x: option.Option<tree.Expr>) -> option.Option<tree.Expr>
+  decreases fuel, 1
+{
+  match x { None => x, Some(e) => option.Some(replaced(vars, fuel, e)) }
+}
+
+fn replaced_all(vars: map<string, tree.Expr>, fuel: nat, xs: seq<tree.Expr>, k: nat) -> seq<tree.Expr>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] } else { [replaced(vars, fuel, xs[k])] + replaced_all(vars, fuel, xs, k + 1) }
+}
+
+fn replaced_arms(vars: map<string, tree.Expr>, fuel: nat, arms: seq<tree.Arm>, k: nat) -> seq<tree.Arm>
+  decreases fuel, 1, len(arms) - k
+{
+  if k >= len(arms) { [] }
+  else { [arms[k] with { body: replaced(without_names(vars, arms[k].binders, 0), fuel, arms[k].body) }] + replaced_arms(vars, fuel, arms, k + 1) }
+}
+
+fn without_names(vars: map<string, tree.Expr>, names: seq<string>, k: nat) -> map<string, tree.Expr>
+  decreases len(names) - k
+{
+  if k >= len(names) { vars } else { without_names(remove(vars, names[k]), names, k + 1) }
+}
+
+fn with_args(ps: seq<tree.Param>, xs: seq<tree.Expr>, k: nat, acc: map<string, tree.Expr>) -> map<string, tree.Expr>
+  decreases len(ps) - k
+{
+  if k >= len(ps) || k >= len(xs) { acc } else { with_args(ps, xs, k + 1, put(acc, ps[k].name, xs[k])) }
+}
+
+fn no_names(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { ["_"] + no_names(xs, k + 1) }
+}
+
+// The names that the parameters and the branches give already: an arm gives others
+fn names_given(f: tree.FnDecl, bs: seq<Branch>) -> set<string> {
+  names_bound(bs, 0, names_of(f.params, 0, set_of([])))
+}
+
+fn names_of(ps: seq<tree.Param>, k: nat, acc: set<string>) -> set<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { acc } else { names_of(ps, k + 1, add(acc, ps[k].name)) }
+}
+
+fn names_bound(bs: seq<Branch>, k: nat, acc: set<string>) -> set<string>
+  decreases len(bs) - k
+{
+  if k >= len(bs) { acc } else { names_bound(bs, k + 1, if bs[k].at < len(bs[k].arms) { set_with(acc, bs[k].arms[bs[k].at].binders, 0) } else { acc }) }
+}
+
+fn set_with(s: set<string>, xs: seq<string>, k: nat) -> set<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { s } else { set_with(add(s, xs[k]), xs, k + 1) }
+}
+
+fn fresh_name(given: set<string>, x: string, n: nat) -> string
+  decreases 100 - n
+{
+  if x == "_" || !(x in given) { x } else if n >= 100 || !((x + strings.int_to_string(n)) in given) { x + strings.int_to_string(n) } else { fresh_name(given, x, n + 1) }
+}
+
+fn fresh_names(given: set<string>, xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [fresh_name(given, xs[k], 2)] + fresh_names(given, xs, k + 1) }
+}
+
+fn name_exprs(xs: seq<string>, a: tree.Arm, k: nat) -> seq<tree.Expr>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [tree.Expr(tree.EVar(xs[k]), a.start, a.stop)] + name_exprs(xs, a, k + 1) }
+}
+
+fn renamings(from: seq<string>, to: seq<tree.Expr>, k: nat, acc: map<string, tree.Expr>) -> map<string, tree.Expr>
+  decreases len(from) - k
+{
+  if k >= len(from) || k >= len(to) { acc } else { renamings(from, to, k + 1, put(acc, from[k], to[k])) }
+}
+
+fn fresh_arm(given: set<string>, a: tree.Arm) -> tree.Arm {
+  let xs = fresh_names(given, a.binders, 0);
+  if xs == a.binders { a } else { a with { binders: xs, body: replaced(renamings(a.binders, name_exprs(xs, a, 0), 0, map_of([])), 1000, a.body) } }
+}
+
+// The arms with false everywhere but in one
+fn only_arm(arms: seq<tree.Arm>, at: nat, body: tree.Expr, k: nat) -> seq<tree.Arm>
+  decreases len(arms) - k
+{
+  if k >= len(arms) { [] }
+  else {
+    [if k == at { arms[k] with { body: body } } else { arms[k] with { binders: no_names(arms[k].binders, 0), body: tree.Expr(tree.EBool(false), body.start, body.stop) } }]
+      + only_arm(arms, at, body, k + 1)
+  }
+}
+
+fn under(bs: seq<Branch>, e: tree.Expr) -> tree.Expr
+  decreases len(bs)
+{
+  if len(bs) == 0 { e }
+  else {
+    let b = bs[len(bs) - 1];
+    under(bs[..len(bs) - 1], tree.Expr(tree.EMatch(b.subject, only_arm(b.arms, b.at, e, 0)), e.start, e.stop))
+  }
+}
+
+fn no_name(xs: seq<string>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k >= len(xs) || (xs[k] == "_" && no_name(xs, k + 1))
+}
+
+// The branches without those that a deeper one says again, on the same value
+fn said_once(bs: seq<Branch>, k: nat) -> seq<Branch>
+  decreases len(bs) - k
+{
+  if k >= len(bs) { [] } else { (if said_later(bs, bs[k], k + 1) { [] } else { [bs[k]] }) + said_once(bs, k + 1) }
+}
+
+fn said_later(bs: seq<Branch>, b: Branch, k: nat) -> bool
+  decreases len(bs) - k
+{
+  k < len(bs) && ((text_of(bs[k].subject) == text_of(b.subject) && b.at < len(b.arms) && b.arms[b.at].case != "_" && no_name(b.arms[b.at].binders, 0)) || said_later(bs, b, k + 1))
+}
+
+fn case_text(a: tree.Arm) -> string {
+  if a.case == "_" { "another case" } else if no_name(a.binders, 0) { a.case } else { a.case + "(" + strings.join(a.binders, ", ") + ")" }
+}
+
+fn branches_text(bs: seq<Branch>, k: nat) -> string
+  decreases len(bs) - k
+{
+  if k >= len(bs) { "" }
+  else {
+    (if k == 0 { " where " } else { " and " }) + text_of(bs[k].subject) + " is " + (if bs[k].at < len(bs[k].arms) { case_text(bs[k].arms[bs[k].at]) } else { "another case" })
+      + branches_text(bs, k + 1)
+  }
+}
+
+fn without(s: string, what: string, k: nat) -> string
+  requires len(what) > 0
+  decreases len(s) - k
+{
+  if k >= len(s) { "" }
+  else if strings.starts_with(s[k..], what) { without(s, what, k + len(what)) }
+  else { [s[k]] + without(s, what, k + 1) }
+}
+
+// Does it call one of the names?
+fn calls_any(calls: seq<string>, names: set<string>, k: nat) -> bool
+  decreases len(calls) - k
+{
+  k < len(calls) && (calls[k] in names || calls_any(calls, names, k + 1))
+}
+
+// The functions of the joined program, and those that are not the same in the two files, under each name
+struct Names {
+  fns: map<string, tree.FnDecl>,
+  old: set<string>,
+  new: set<string>,
+}
+
+// A test in the bag, unless it is there, speaks of the result, or mixes the two files
+fn put_test(n: Names, f: tree.FnDecl, bs: seq<Branch>, op: string, a: tree.Expr, b: tree.Expr, e: tree.Expr, bag: Bag) -> Bag {
+  let whole = under(bs, e);
+  let calls = seal.calls_in(1000, whole);
+  let is_old = calls_any(calls, n.old, 0);
+  let is_new = calls_any(calls, n.new, 0);
+  let tail = branches_text(said_once(bs, 0), 0) + (if is_old { " in the old file" } else if is_new { " in the new file" } else { "" });
+  let text = text_of(e) + tail;
+  if len(bag.tests) >= 120 || text in bag.texts || (is_old && is_new) || seal.with_result(1000, "result__", whole) != whole { bag }
+  else {
+    bag with {
+      tests: bag.tests + [Test(f.name + "__test" + strings.int_to_string(len(bag.tests)), whole, op, without(text_of(a), ending(), 0), without(text_of(b), ending(), 0),
+                               without(text_of(e), ending(), 0), without(tail, ending(), 0), !is_old && !is_new)],
+      texts: add(bag.texts, text),
+    }
+  }
+}
+
+fn opposite(op: string) -> string {
+  if op == "<" { ">=" } else if op == "<=" { ">" } else if op == ">" { "<=" } else if op == ">=" { "<" } else if op == "==" { "!=" } else { "==" }
+}
+
+fn is_comparison(op: string) -> bool {
+  op == "<" || op == "<=" || op == ">" || op == ">=" || op == "==" || op == "!="
+}
+
+// Something true or false, and its contrary
+fn both_tests(n: Names, f: tree.FnDecl, bs: seq<Branch>, e: tree.Expr, bag: Bag) -> Bag {
+  match e.kind {
+    EBinary(op, a, b) =>
+      put_test(n, f, bs, opposite(op), a, b, e with { kind: tree.EBinary(opposite(op), a, b) }, put_test(n, f, bs, op, a, b, e, bag)),
+    _ => put_test(n, f, bs, "", e, e, e with { kind: tree.EUnary("!", e) }, put_test(n, f, bs, "", e, e, e, bag)),
+  }
+}
+
+// The tests of an expression, through the definitions that it calls, `deep` calls down. Not under a quantifier.
+fn tests_in(n: Names, f: tree.FnDecl, deep: nat, fuel: nat, bs: seq<Branch>, e: tree.Expr, bag: Bag) -> Bag
+  decreases fuel, 0
+{
+  if fuel == 0 || len(bag.tests) >= 120 { bag }
+  else {
+    match e.kind {
+      EBinary(op, a, b) =>
+        tests_in(n, f, deep, fuel - 1, bs, b, tests_in(n, f, deep, fuel - 1, bs, a, if is_comparison(op) { both_tests(n, f, bs, e, bag) } else { bag })),
+      EUnary(_, a) => tests_in(n, f, deep, fuel - 1, bs, a, bag),
+      EIf(a, b, c) => tests_all(n, f, deep, fuel - 1, bs, [a, b, c], 0, bag),
+      ESeq(xs) => tests_all(n, f, deep, fuel - 1, bs, xs, 0, bag),
+      ETuple(xs) => tests_all(n, f, deep, fuel - 1, bs, xs, 0, bag),
+      EIndex(a, b) => tests_all(n, f, deep, fuel - 1, bs, [a, b], 0, bag),
+      EProj(a, _) => tests_in(n, f, deep, fuel - 1, bs, a, bag),
+      EField(a, _) => tests_in(n, f, deep, fuel - 1, bs, a, bag),
+      EWith(a, _, vs) => tests_all(n, f, deep, fuel - 1, bs, [a] + vs, 0, bag),
+      EMember(a, b) => tests_all(n, f, deep, fuel - 1, bs, [a, b], 0, bag),
+      EMatch(a, arms) => tests_arms(n, f, deep, fuel - 1, bs, a, arms, 0, tests_in(n, f, deep, fuel - 1, bs, a, bag)),
+      ECall(g, xs) => tests_call(n, f, deep, fuel - 1, bs, e, g, xs, tests_all(n, f, deep, fuel - 1, bs, xs, 0, bag)),
+      _ => bag,
+    }
+  }
+}
+
+fn tests_all(n: Names, f: tree.FnDecl, deep: nat, fuel: nat, bs: seq<Branch>, xs: seq<tree.Expr>, k: nat, bag: Bag) -> Bag
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { bag } else { tests_all(n, f, deep, fuel, bs, xs, k + 1, tests_in(n, f, deep, fuel, bs, xs[k], bag)) }
+}
+
+// The arms, and that the value is of each case
+fn tests_arms(n: Names, f: tree.FnDecl, deep: nat, fuel: nat, bs: seq<Branch>, a: tree.Expr, arms: seq<tree.Arm>, k: nat, bag: Bag) -> Bag
+  decreases fuel, 1, len(arms) - k
+{
+  if k >= len(arms) { bag }
+  else {
+    let own = fresh_arm(names_given(f, bs), arms[k]);
+    tests_arms(n, f, deep, fuel, bs, a, arms, k + 1, tests_in(n, f, deep, fuel, bs + [Branch(a, arms[..k] + [own] + arms[k + 1..], k)], own.body, bag))
+  }
+}
+
+fn tests_call(n: Names, f: tree.FnDecl, deep: nat, fuel: nat, bs: seq<Branch>, e: tree.Expr, g: string, xs: seq<tree.Expr>, bag: Bag) -> Bag
+  decreases fuel, 1, 0
+{
+  let key = text_of(e) + branches_text(bs, 0);
+  if !(g in n.fns) || strings.find(g, ".") >= 0 || key in bag.calls { bag }
+  else {
+    let d = n.fns[g];
+    let told = (if d.ret == tree.TyBool { both_tests(n, f, bs, e, bag) } else { bag });
+    let next = told with { calls: add(told.calls, key) };
+    match d.body {
+      StmtBody(_) => next,
+      ExprBody(x) => if deep == 0 { next } else { tests_in(n, f, deep - 1, fuel, bs, replaced(with_args(d.params, xs, 0, map_of([])), 1000, x), next) },
+    }
+  }
+}
+
+fn tests_of(n: Names, old: tree.FnDecl, new: tree.FnDecl) -> seq<Test> {
+  tests_all(n, new, 6, 200, [], facts(old) + facts(new), 0, Bag([], set_of([]), set_of([]))).tests
+}
+
+// The tests as functions of the joined program: this is how they are typed, run and proved
+fn test_fns(old: tree.FnDecl, new: tree.FnDecl, ts: seq<Test>, k: nat) -> seq<tree.FnDecl>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] }
+  else {
+    [question(new, ts[k].name, [], old.pre + new.pre, []) with { is_lemma: false, body: tree.ExprBody(ts[k].expr) }] + test_fns(old, new, ts, k + 1)
+  }
+}
+
+fn faulty(ds: seq<report.Diagnostic>, k: nat, acc: set<string>) -> set<string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc } else { faulty(ds, k + 1, if ds[k].severity == "error" { add(acc, ds[k].fn_name) } else { acc }) }
+}
+
+fn without_fns(fs: seq<tree.FnDecl>, names: set<string>, k: nat, acc: seq<tree.FnDecl>) -> seq<tree.FnDecl>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { without_fns(fs, names, k + 1, if fs[k].name in names && strings.find(fs[k].name, "__test") > 0 { acc } else { acc + [fs[k]] }) }
+}
+
+// The program without the tests that these errors are about
+fn without_tests(p: tree.Program, ds: seq<report.Diagnostic>) -> tree.Program {
+  p with { fns: without_fns(p.fns, faulty(ds, 0, set_of([])), 0, []) }
+}
+
+struct Verdict {
+  value: option.Option<bool>,
+  steps: nat,
+}
+
+fn verdict(cx: eval.Cx, name: string, args: seq<eval.Value>) -> Verdict {
+  if !(name in cx.fns) { Verdict(option.None, 1) }
+  else {
+    let r = eval.run(cx with { checking: true, limit: 30000 }, 1000000000, cx.fns[name], args, eval.fresh());
+    Verdict(match result_of(r) { None => option.None, Some(v) => if v == eval.VBool(true) { option.Some(true) } else { option.Some(false) } }, eval.ev_of(r).steps + 1)
+  }
+}
+
+// Is the test true on each of these inputs? And the work left; none when it is used up, which is an answer no.
+fn holds_on(cx: eval.Cx, name: string, xs: seq<seq<eval.Value>>, k: nat, work: int) -> (bool, int)
+  decreases len(xs) - k
+{
+  if k >= len(xs) { (true, work) }
+  else if work <= 0 { (false, work) }
+  else {
+    let v = verdict(cx, name, xs[k]);
+    if v.value == option.Some(true) { holds_on(cx, name, xs, k + 1, work - v.steps) } else { (false, work - v.steps) }
+  }
+}
+
+// The inputs, by their places, on which the test is false; None when it cannot be computed on one
+fn left_out(cx: eval.Cx, name: string, xs: seq<seq<eval.Value>>, k: nat, work: int, acc: set<int>) -> (option.Option<set<int>>, int)
+  decreases len(xs) - k
+{
+  if k >= len(xs) { (option.Some(acc), work) }
+  else if work <= 0 { (option.None, work) }
+  else {
+    let v = verdict(cx, name, xs[k]);
+    match v.value {
+      None => (option.None, work - v.steps),
+      Some(b) => left_out(cx, name, xs, k + 1, work - v.steps, if b { acc } else { add(acc, k) }),
+    }
+  }
+}
+
+struct Candidate {
+  test: Test,
+  leaves_out: set<int>,
+}
+
+// The tests that hold wherever the result was seen to change, with the inputs that they leave out among the others
+fn candidates(cx: eval.Cx, ts: seq<Test>, changing: seq<seq<eval.Value>>, still: seq<seq<eval.Value>>, k: nat, work: int, acc: seq<Candidate>) -> seq<Candidate>
+  decreases len(ts) - k
+{
+  if k >= len(ts) || work <= 0 { acc }
+  else {
+    let h = holds_on(cx, ts[k].name, changing, 0, work);
+    if !h.0 { candidates(cx, ts, changing, still, k + 1, h.1, acc) }
+    else {
+      let l = left_out(cx, ts[k].name, still, 0, h.1, set_of([]));
+      candidates(cx, ts, changing, still, k + 1, l.1, match l.0 { None => acc, Some(s) => if len(s) == 0 { acc } else { acc + [Candidate(ts[k], s)] } })
+    }
+  }
+}
+
+fn is_plainer_than(a: Test, b: Test) -> bool {
+  if a.is_neutral != b.is_neutral { a.is_neutral } else { len(a.head) + len(a.tail) < len(b.head) + len(b.tail) }
+}
+
+// The candidate that leaves out the most of what is left; at equality one that speaks of no definition that changed,
+// then the shortest
+fn best_of(cs: seq<Candidate>, rest: set<int>, k: nat, best: option.Option<Candidate>, gain: nat) -> option.Option<Candidate>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { best }
+  else {
+    let g = len(inter(cs[k].leaves_out, rest));
+    let is_plainer = match best { None => false, Some(b) => g == gain && g > 0 && is_plainer_than(cs[k].test, b.test) };
+    if g > gain || is_plainer { best_of(cs, rest, k + 1, option.Some(cs[k]), g) } else { best_of(cs, rest, k + 1, best, gain) }
+  }
+}
+
+fn is_worth(gain: nat, rest: nat, all: nat) -> bool {
+  gain == rest || (gain * 2 >= rest && gain * 10 >= all)
+}
+
+// Up to three tests that together leave out the inputs where nothing changes. One that leaves out little is not worth
+// being read, unless nothing remains after it.
+fn picked(cs: seq<Candidate>, rest: set<int>, all: nat, acc: seq<Test>) -> seq<Test>
+  decreases 3 - len(acc)
+{
+  if len(acc) >= 3 || len(rest) == 0 { acc }
+  else {
+    match best_of(cs, rest, 0, option.None, 0) {
+      None => acc,
+      Some(c) =>
+        if is_worth(len(inter(c.leaves_out, rest)), len(rest), all) { picked(cs, diff(rest, c.leaves_out), all, acc + [c.test]) } else { acc },
+    }
+  }
+}
+
+fn is_kept(ts: seq<Test>, name: string, k: nat) -> bool
+  decreases len(ts) - k
+{
+  k < len(ts) && (ts[k].name == name || is_kept(ts, name, k + 1))
+}
+
+// The inputs that these tests do not leave out
+fn rest_after(cs: seq<Candidate>, ts: seq<Test>, rest: set<int>, k: nat) -> set<int>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { rest } else { rest_after(cs, ts, if is_kept(ts, cs[k].test.name, 0) { diff(rest, cs[k].leaves_out) } else { rest }, k + 1) }
+}
+
+fn numbers_to(n: nat, k: nat, acc: set<int>) -> set<int>
+  decreases n - k
+{
+  if k >= n { acc } else { numbers_to(n, k + 1, add(acc, k)) }
+}
+
+// Where the result changes: the tests, what is by the same amount each time; then what z3 proved of it
+struct Where {
+  tests: seq<Test>,
+  // no input was seen where nothing changes
+  is_everywhere: bool,
+  // no input was seen where the tests hold and nothing changes
+  is_exact: bool,
+  steady: seq<Delta>,
+  // proved: nothing changes elsewhere; the result always changes there; and by these amounts
+  only: bool,
+  always: bool,
+  by_steady: bool,
+}
+
+fn nowhere() -> Where {
+  Where([], false, false, [], false, false, false)
+}
+
+fn args_of(xs: seq<Both>, k: nat, acc: seq<seq<eval.Value>>) -> seq<seq<eval.Value>>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { args_of(xs, k + 1, acc + [xs[k].args]) }
+}
+
+fn is_steady(xs: seq<Both>, d: Delta, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k >= len(xs) || (by_at(xs[k].deltas, d.place, 0) == d.by && is_steady(xs, d, k + 1))
+}
+
+// A part named by fields alone (`sums.total`, or the result itself)
+fn is_plain(place: string) -> bool {
+  strings.find(place, "[") < 0 && strings.find(place, ".0") < 0 && strings.find(place, ".1") < 0 && !strings.starts_with(place, ".")
+}
+
+fn steady_of(xs: seq<Both>, ds: seq<Delta>, k: nat) -> seq<Delta>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { [] }
+  else { (if ds[k].by != 0 && is_plain(ds[k].place) && is_steady(xs, ds[k], 0) { [ds[k]] } else { [] }) + steady_of(xs, ds, k + 1) }
+}
+
+fn where_of(cx: eval.Cx, ts: seq<Test>, t: Told) -> Where {
+  if len(t.changing) < 8 { nowhere() }
+  else {
+    let all = len(t.still);
+    let cs = candidates(cx, ts, args_of(t.changing, 0, []), t.still, 0, 10000000, []);
+    let kept = picked(cs, numbers_to(all, 0, set_of([])), all, []);
+    Where(kept, all == 0, len(rest_after(cs, kept, numbers_to(all, 0, set_of([])), 0)) == 0, steady_of(t.changing, t.changing[0].deltas, 0), false, false, false)
+  }
+}
+
+// The lemmas that settle it
+
+fn elsewhere_name(f: string) -> string {
+  f + "__elsewhere"
+}
+
+fn there_name(f: string) -> string {
+  f + "__there"
+}
+
+fn test_calls(f: tree.FnDecl, ts: seq<Test>, k: nat) -> seq<tree.Expr>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] } else { [at_of(f, tree.ECall(ts[k].name, own_args(f, 0)))] + test_calls(f, ts, k + 1) }
+}
+
+fn own_args(f: tree.FnDecl, k: nat) -> seq<tree.Expr>
+  decreases len(f.params) - k
+{
+  if k >= len(f.params) { [] } else { [at_of(f, tree.EVar(f.params[k].name))] + own_args(f, k + 1) }
+}
+
+fn elsewhere(old: tree.FnDecl, new: tree.FnDecl, ts: seq<Test>) -> tree.FnDecl {
+  let s = same_results(old, new);
+  s with { name: elsewhere_name(new.name), pre: s.pre + [at_of(new, tree.EUnary("!", all_of(new, test_calls(new, ts, 0), 0)))] }
+}
+
+fn at_place(f: tree.FnDecl, x: tree.Expr, names: seq<string>, k: nat) -> tree.Expr
+  decreases len(names) - k
+{
+  if k >= len(names) || len(names[k]) == 0 { x } else { at_place(f, at_of(f, tree.EField(x, names[k])), names, k + 1) }
+}
+
+fn steady_facts(f: tree.FnDecl, a: tree.Expr, b: tree.Expr, ds: seq<Delta>, k: nat) -> seq<tree.Expr>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { [] }
+  else {
+    let names = strings.split(ds[k].place, '.');
+    let was = at_place(f, a, names, 0);
+    let now = at_place(f, b, names, 0);
+    let moved_by = if ds[k].by < 0 { tree.EBinary("-", was, at_of(f, tree.EInt(-ds[k].by))) } else { tree.EBinary("+", was, at_of(f, tree.EInt(ds[k].by))) };
+    [at_of(f, tree.EBinary("==", now, at_of(f, moved_by)))] + steady_facts(f, a, b, ds, k + 1)
+  }
+}
+
+// There, each result is another one: by the amounts seen when `ds` has some
+fn there(old: tree.FnDecl, new: tree.FnDecl, ts: seq<Test>, ds: seq<Delta>) -> tree.FnDecl {
+  let s = same_results(old, new);
+  let a = at_of(new, tree.EVar(old_result()));
+  let b = at_of(new, tree.EVar(new_result()));
+  s with { name: there_name(new.name), pre: s.pre + test_calls(new, ts, 0), post: if len(ds) > 0 { steady_facts(new, a, b, ds, 0) } else { [at_of(new, tree.EBinary("!=", a, b))] } }
+}
+
+// A program with a lemma and the tests that it calls
+fn with_lemma(p: tree.Program, r: Relation, ts: seq<Test>, lemma_fn: tree.FnDecl) -> tree.Program {
+  match r { Compared(a, b) => p with { fns: p.fns + test_fns(a, b, ts, 0) + [lemma_fn] }, _ => p }
+}
+
+fn elsewhere_program(j: Joined, r: Relation, ts: seq<Test>) -> tree.Program {
+  match r { Compared(a, b) => with_lemma(j.program, r, ts, elsewhere(a, b, ts)), _ => j.program }
+}
+
+fn there_program(j: Joined, r: Relation, ts: seq<Test>, ds: seq<Delta>) -> tree.Program {
+  match r { Compared(a, b) => with_lemma(j.program, r, ts, there(a, b, ts, ds)), _ => j.program }
+}
+
+fn where_in(f: Finding) -> Where {
+  match f { Differs(_, _, _, _, w) => w, _ => nowhere() }
+}
+
+fn with_where(f: Finding, w: Where) -> Finding {
+  match f { Differs(xs, sides, refused, accepted, _) => Differs(xs, sides, refused, accepted, w), _ => f }
+}
+
+// Two tests of the same number as one: `250 <= x < 300`, or `x == y`
+fn joined_tests(a: Test, b: Test) -> option.Option<string> {
+  let low = if a.op == ">=" || a.op == ">" { a } else { b };
+  let high = if a.op == ">=" || a.op == ">" { b } else { a };
+  if a.left != b.left || a.tail != b.tail || !(low.op == ">=" || low.op == ">") || !(high.op == "<" || high.op == "<=") { option.None }
+  else if low.right == high.right { if low.op == ">=" && high.op == "<=" { option.Some(low.left + " == " + low.right) } else { option.None } }
+  else { option.Some(low.right + (if low.op == ">=" { " <= " } else { " < " }) + low.left + " " + high.op + " " + high.right) }
+}
+
+fn partner(ts: seq<Test>, a: Test, k: nat) -> int
+  decreases len(ts) - k
+{
+  if k >= len(ts) { -1 } else if option.is_some(joined_tests(a, ts[k])) { k } else { partner(ts, a, k + 1) }
+}
+
+// What is said of each test, and the case it is under
+fn said_of(ts: seq<Test>) -> seq<(string, string)>
+  decreases len(ts)
+{
+  if len(ts) == 0 { [] }
+  else {
+    let p = partner(ts, ts[0], 1);
+    if 1 <= p && p < len(ts) { [(option.value_or(joined_tests(ts[0], ts[p]), ""), ts[0].tail)] + said_of(ts[1..p] + ts[p + 1..]) }
+    else { [(ts[0].head, ts[0].tail)] + said_of(ts[1..]) }
+  }
+}
+
+fn heads_under(xs: seq<(string, string)>, tail: string, is_same: bool, k: nat) -> seq<(string, string)>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { (if (xs[k].1 == tail) == is_same { [xs[k]] } else { [] }) + heads_under(xs, tail, is_same, k + 1) }
+}
+
+fn firsts(xs: seq<(string, string)>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [xs[k].0] + firsts(xs, k + 1) }
+}
+
+// Those under one case are said together. `left`: at most so many cases.
+fn grouped(xs: seq<(string, string)>, left: nat) -> seq<string>
+  decreases left
+{
+  if len(xs) == 0 || left == 0 { [] }
+  else { [strings.join(firsts(heads_under(xs, xs[0].1, true, 0), 0), " and ") + xs[0].1] + grouped(heads_under(xs, xs[0].1, false, 0), left - 1) }
+}
+
+fn tests_text(ts: seq<Test>) -> seq<string> {
+  let xs = said_of(ts);
+  grouped(xs, len(xs))
+}
+
+fn where_text(w: Where) -> string {
+  let when = strings.join(tests_text(w.tests), " and ");
+  if len(w.tests) == 0 { if w.is_everywhere && w.always { " for every input (proved)" } else { "" } }
+  else if w.only && w.always { " when " + when + ", and only then (proved)" }
+  else if w.only { " only when " + when + " (proved)" }
+  else { "" }
+}
+
+fn steady_lines(w: Where, ds: seq<Delta>, k: nat) -> seq<string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) || !w.by_steady { [] }
+  else {
+    ["    " + (if len(ds[k].place) == 0 { "the result" } else { ds[k].place }) + " is " + strings.int_to_string(if ds[k].by < 0 { -ds[k].by } else { ds[k].by })
+       + (if ds[k].by < 0 { " lower" } else { " higher" }) + (if len(w.tests) > 0 { " there" } else { "" }) + ", always (proved)"] + steady_lines(w, ds, k + 1)
   }
 }
 
@@ -856,10 +1612,10 @@ fn result_lines(cx: eval.Cx, r: Result) -> seq<string> {
   let ps = params_of(cx, r.name);
   match r.finding {
     Same(why) => [r.name + ": nothing changes (" + why + ")"],
-    Differs(xs, sides, refused, accepted) =>
-      [r.name + (if len(xs) > 0 { ": the result changes" } else { ": the inputs it accepts change" })] + both_lines(cx.data, ps, xs, 0)
+    Differs(xs, sides, refused, accepted, w) =>
+      [r.name + (if len(xs) > 0 { ": the result changes" + where_text(w) } else { ": the inputs it accepts change" })] + both_lines(cx.data, ps, xs, 0)
         + accepted_lines(cx.data, ps, refused, "accepted  ->  refused by its requires") + accepted_lines(cx.data, ps, accepted, "refused by its requires  ->  accepted")
-        + side_lines(sides, 0) + ["    (examples: other inputs may change in other ways)"],
+        + side_lines(sides, 0) + steady_lines(w, w.steady, 0) + (if w.only || (w.is_everywhere && w.always) { [] } else { ["    (examples: other inputs may change in other ways)"] }),
     Open_question => [r.name + ": not decided"],
     Undecided(why) => [r.name + ": not decided: " + why],
     Not_compared(why) => [r.name + ": not compared: " + why],
@@ -900,6 +1656,12 @@ fn args_json(ps: seq<typed.TParam>, name: string, x: option.Option<seq<eval.Valu
   match x { None => [], Some(vs) => [(name, json.JObj(examples.argument_json(ps, vs, 0)))] }
 }
 
+fn where_json(w: Where) -> seq<(string, json.Json)> {
+  if w.only { [("only_when", json.JArr(examples.strs(tests_text(w.tests), 0))), ("always_there", json.JBool(w.always))] }
+  else if w.is_everywhere && w.always { [("only_when", json.JArr([])), ("always_there", json.JBool(true))] }
+  else { [] }
+}
+
 fn results_json(cx: eval.Cx, rs: seq<Result>, k: nat) -> seq<json.Json>
   decreases len(rs) - k
 {
@@ -909,8 +1671,8 @@ fn results_json(cx: eval.Cx, rs: seq<Result>, k: nat) -> seq<json.Json>
     let head = [("function", json.JStr(rs[k].name))];
     [json.JObj(match rs[k].finding {
        Same(why) => head + [("status", json.JStr("same")), ("why", json.JStr(why))],
-       Differs(xs, sides, refused, accepted) =>
-         head + [("status", json.JStr("changes")), ("examples", json.JArr(boths_json(ps, xs, 0))), ("both_ways", json.JArr(examples.strs(sides, 0)))] + args_json(ps, "no_longer_accepted", refused) + args_json(ps, "now_accepted", accepted),
+       Differs(xs, sides, refused, accepted, w) =>
+         head + [("status", json.JStr("changes")), ("examples", json.JArr(boths_json(ps, xs, 0))), ("both_ways", json.JArr(examples.strs(sides, 0)))] + where_json(w) + args_json(ps, "no_longer_accepted", refused) + args_json(ps, "now_accepted", accepted),
        Open_question => head + [("status", json.JStr("undecided"))],
        Undecided(why) => head + [("status", json.JStr("undecided")), ("why", json.JStr(why))],
        Not_compared(why) => head + [("status", json.JStr("not_compared")), ("why", json.JStr(why))],

@@ -59,6 +59,8 @@ struct Settings {
   windows: bool,
   // load and type-check only
   skip_proofs: bool,
+  // prove without running the functions on examples first
+  skip_runs: bool,
   z3_missing: bool,
   lock: option.Option<Lock>,
 }
@@ -924,7 +926,7 @@ fn tried(p: process.Process, c: clock.Clock, r: prove.Run, j: Job, ps: smt.Ps, f
   loose (a, b) => true
 {
   let o = prove.over_budget(c, r);
-  if o.1 || stopped {
+  if o.1 || stopped || j.base.settings.skip_runs {
     return (p, o.0, r, ps);
   }
   let source = file_of(j.base.loaded.texts, f.name).1;

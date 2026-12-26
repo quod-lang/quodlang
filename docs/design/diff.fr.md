@@ -101,7 +101,7 @@ Ce que je n'ai trouvé chez aucun d'eux, après une recherche courte : une répo
 
 ## 9. Ce qui est difficile
 
-1. **Trouver la condition.** « 250 <= left < 300 » doit être deviné, puis prouvé. Piste : les comparaisons des deux contrats donnent les morceaux, comme pour `quod examples` ; on cherche ceux qui séparent les entrées changées des autres, et le solveur tranche. Sans condition trouvée : des exemples, et « not decided ».
+1. **Trouver la condition.** « 250 <= left < 300 » doit être deviné, puis prouvé. Piste : les comparaisons des deux contrats donnent les morceaux, comme pour `quod examples` ; on cherche ceux qui séparent les entrées changées des autres, et le solveur tranche. **Fait** le 26 décembre 2026 : la condition est dite et prouvée sur les trois petits devis. Sur le grand, elle l'est pour la fonction qui change (`goods == free_from() and count != 0`), pas encore pour le devis entier.
 2. **Trouver le cas rare.** Le cas « plus cher » touche 432 commandes sur 189 060 essayées. Une recherche au hasard peut le manquer ; il faut viser les bords des deux versions, et demander au solveur « le total peut-il monter ? ».
 3. **Dire dans quel sens.** Plus haut, plus bas, d'au plus combien : utile pour un nombre. Pour les autres champs, avant et après.
 4. **Les signatures.** Un champ ajouté, un cas d'enum en plus : la première version compare seulement les fonctions de même signature et liste les autres.

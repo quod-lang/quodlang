@@ -1,0 +1,26 @@
+// Shipping is free from an amount
+fn free_from() -> nat {
+  30000
+}
+
+struct Promo {
+  last: int,
+  least: int,
+}
+
+enum Code {
+  NoCode,
+  Coded(Promo),
+}
+
+fn is_ignored(c: Code, day: int, goods: int) -> bool {
+  match c { NoCode => true, Coded(x) => day > x.last || goods < x.least }
+}
+
+fn off(c: Code, day: int, goods: int) -> int {
+  match c { NoCode => 0, Coded(x) => if is_ignored(c, day, goods) { 0 } else { 10 } }
+}
+
+fn shipping_on(count: int, goods: int) -> int {
+  if count == 0 || goods >= free_from() { 0 } else { 1500 }
+}
