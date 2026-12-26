@@ -26,12 +26,16 @@ struct Diagnostic {
   end_col: int,
   // an error of loading or typing, found before the proofs
   early: bool,
+  // the line of the source with a mark under the place, for an error found before the proofs; else ""
+  excerpt: string,
 }
 
 struct Report {
   diags: seq<Diagnostic>,
   proved: nat,
   determined: nat,
+  // of these, those with a declared `loose`
+  freed: nat,
   with_contract: nat,
   lemmas: nat,
   // the obligations past the time budget, and those proved by an earlier check
@@ -67,7 +71,7 @@ fn body(d: Diagnostic) -> string {
 }
 
 fn text(d: Diagnostic) -> string {
-  place(d) + ": " + body(d)
+  place(d) + ": " + body(d) + d.excerpt
 }
 
 fn msbuild_code(kind: string) -> string {
@@ -304,6 +308,11 @@ fn list_of(before: string, xs: seq<string>) -> string {
   if len(xs) == 0 { "" } else { before + strings.join(xs, ", ") }
 }
 
+// A contract with a `loose` accepts several results: it does not promise what the others do
+fn up_to(count: nat) -> string {
+  if count == 0 { "" } else { " (" + strings.int_to_string(count) + " of them up to a declared 'loose')" }
+}
+
 // The counts, then the styles of the contracts and what to review.
 fn summary(r: Report) -> string {
   strings.int_to_string(r.proved) + " proof obligation(s) proved"
@@ -311,11 +320,11 @@ fn summary(r: Report) -> string {
   + counted(", ", errors(r.diags, "proof", "", ["inconclusive", "not-attempted"], 0), " failed")
   + counted(", ", errors(r.diags, "proof", "inconclusive", [], 0), " not proved (inconclusive: no counterexample either)")
   + counted(", ", r.not_attempted, " not attempted (time budget used up)")
-  + "; " + strings.int_to_string(r.determined) + " of " + strings.int_to_string(r.with_contract) + " contract(s) determine their result"
+  + "; " + strings.int_to_string(r.determined) + " of " + strings.int_to_string(r.with_contract) + " contract(s) determine their result" + up_to(r.freed)
   + counted(", ", errors(r.diags, "completeness", "", ["loose-accepts-all", "contradictory"], 0), " underspecified")
   + counted(", ", errors(r.diags, "", "contradictory", [], 0), " contradictory")
   + counted(", ", errors(r.diags, "", "loose-accepts-all", [], 0), " with a 'loose' that accepts every result")
-  + list_of("; contracts: ", styles(r))
+  + list_of("; how the contracts are stated: ", styles(r))
   + counted("; ", r.lemmas, " lemma(s)")
   + alone(r.diags, 0)
   + list_of("; loose: ", free_ones(r.diags, 0))

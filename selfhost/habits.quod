@@ -338,14 +338,30 @@ fn line_habits(t: string, a: Around) -> seq<Found> {
 
 // An error found before the proofs, at a place of a file
 fn early(file: string, fn_name: string, at: Place, stop: Place, kind: string, status: string, message: string) -> report.Diagnostic {
-  report.Diagnostic(file, fn_name, at.line, at.col, kind, status, "error", "", [], false, "", message, "", stop.line, stop.col, true)
+  report.Diagnostic(file, fn_name, at.line, at.col, kind, status, "error", "", [], false, "", message, "", stop.line, stop.col, true, "")
 }
 
-fn told(file: string, line: nat, xs: seq<Found>, k: nat) -> seq<report.Diagnostic>
+// The line, and a mark under its column (from 1); a long line is not shown
+fn excerpt(line: string, col: int) -> string {
+  let clean = strings.join(strings.split(strings.join(strings.split(line, char_of(13)), ""), char_of(9)), " ");
+  if col < 1 || col > len(clean) + 1 || len(clean) > 160 || len(clean) == 0 { "" } else { "\n    " + clean + "\n    " + blanks(col - 1) + "^" }
+}
+
+fn blanks(n: int) -> string
+  decreases if n > 0 { n } else { 0 }
+{
+  if n <= 0 { "" } else { " " + blanks(n - 1) }
+}
+
+fn line_at(lines: seq<string>, n: int) -> string {
+  if 1 <= n && n <= len(lines) { lines[n - 1] } else { "" }
+}
+
+fn told(file: string, line: nat, source: string, xs: seq<Found>, k: nat) -> seq<report.Diagnostic>
   decreases len(xs) - k
 {
   if k >= len(xs) { [] }
-  else { [early(file, "", Place(line, xs[k].col), Place(line, xs[k].col + xs[k].size), "syntax", "error", xs[k].message)] + told(file, line, xs, k + 1) }
+  else { [early(file, "", Place(line, xs[k].col), Place(line, xs[k].col + xs[k].size), "syntax", "error", xs[k].message) with { excerpt: excerpt(source, xs[k].col) }] + told(file, line, source, xs, k + 1) }
 }
 
 fn habits_from(file: string, lines: seq<string>, k: nat, a: Around, acc: seq<report.Diagnostic>) -> seq<report.Diagnostic>
@@ -354,7 +370,7 @@ fn habits_from(file: string, lines: seq<string>, k: nat, a: Around, acc: seq<rep
   if k >= len(lines) { acc }
   else {
     let t = code_of(lines[k]);
-    habits_from(file, lines, k + 1, after_line(t, a), acc + told(file, k + 1, line_habits(t, a), 0))
+    habits_from(file, lines, k + 1, after_line(t, a), acc + told(file, k + 1, lines[k], line_habits(t, a), 0))
   }
 }
 
@@ -373,7 +389,8 @@ fn line_end(src: string, k: nat) -> nat
 fn error_at(file: string, src: string, at: int, kind: string, message: string, fn_name: string) -> report.Diagnostic {
   let k = clipped(at, src);
   let stop = if unclosed(message) { line_end(src, k) } else if words(src, k) == k { k + 1 } else { words(src, k) };
-  early(file, fn_name, place_of(src, k), place_of(src, stop), kind, "", message)
+  let at_place = place_of(src, k);
+  early(file, fn_name, at_place, place_of(src, stop), kind, "", message) with { excerpt: excerpt(line_at(strings.split(src, '\n'), at_place.line), at_place.col) }
 }
 
 // Those that do not repeat the first error on its line

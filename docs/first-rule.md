@@ -54,7 +54,7 @@ fn delivery_fee(total: int) -> int
 **[Check it in the browser](https://quod-lang.github.io/quodlang/playground/#code=bY2xDsIwDET3fMWNMNB6gIGKVOJLUAWOFCkkIk4qoSr_jukG6nTn8_O573F9phqLYMoMH3FnHQaciAheVDs1XHOSzriIBwc_c37fHPOupDKFQa_KHofxqwbI_Ko-s2DdYrQgTTlK_QnXB9aOyksNRe0Gd9nCjmcyi6Le_bUtIDRwEFarFJpp5gM)**:
 
 ```
-verified: 2 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties
+verified: 2 proof obligation(s) proved; 1 of 1 contract(s) determine their result; how the contracts are stated: 1 by properties
 ```
 
 This is not a set of tests that passed. It holds for every order total.

@@ -218,7 +218,7 @@ fn about(ts: Texts, name: string, start: nat, stop: nat, kind: string, status: s
   let f = file_of(ts, name);
   let a = habits.place_of(f.1, start);
   let b = habits.place_of(f.1, stop);
-  report.Diagnostic(f.0, typed.shown(name), a.line, a.col, kind, status, severity, "", [], false, "", typed.shown(message), "", b.line, b.col, false)
+  report.Diagnostic(f.0, typed.shown(name), a.line, a.col, kind, status, severity, "", [], false, "", typed.shown(message), "", b.line, b.col, false, "")
 }
 
 fn of_note(ts: Texts, n: style.Note) -> report.Diagnostic {
@@ -523,7 +523,7 @@ enum Opened {
 }
 
 fn refused(ds: seq<report.Diagnostic>) -> Checked {
-  Checked(false, report.Report(ds, 0, 0, 0, 0, 0, 0, set_of([])), option.None, option.None, option.None)
+  Checked(false, report.Report(ds, 0, 0, 0, 0, 0, 0, 0, set_of([])), option.None, option.None, option.None)
 }
 
 fn impossible(why: string) -> Checked {
@@ -593,7 +593,7 @@ fn position(fs: seq<typed.TFn>, name: string, k: nat) -> int
 // load or type-check is told without it.
 fn ready(b: Base) -> Opened {
   let unknown = match b.settings.only { None => false, Some(name) => position(b.prog.fns, name, 0) < 0 };
-  if b.settings.skip_proofs { Over(ended(b, report.Report(settled(b.loaded.texts, b.sealing, []), 0, 0, 0, 0, 0, 0, b.loaded.library))) }
+  if b.settings.skip_proofs { Over(ended(b, report.Report(settled(b.loaded.texts, b.sealing, []), 0, 0, 0, 0, 0, 0, 0, b.loaded.library))) }
   else if unknown {
     Over(impossible("--function: the program has no function '" + option.value_or(b.settings.only, "") + "' (a function of an imported module is named with its module: lib.f)"))
   }
@@ -638,6 +638,8 @@ struct Job {
   proved_by: map<string, nat>,
   // the functions whose contract determines the result, of those that have one
   determined: nat,
+  // of these, the functions with a declared `loose`: determined up to it
+  freed: nat,
   with_contract: nat,
 }
 
@@ -740,6 +742,17 @@ fn contracts(s: Settings, cached: set<string>, earlier: bool, fs: seq<typed.TFn>
   }
 }
 
+// Of those proved earlier, the functions with a `loose`
+fn freed_before(s: Settings, cached: set<string>, fs: seq<typed.TFn>, k: nat) -> nat
+  decreases len(fs) - k
+{
+  if k >= len(fs) { 0 }
+  else {
+    (if fs[k].relax != option.None && has_contract(fs, fs[k]) && is_counted(fs[k]) && !is_omitted(s, fs[k].name) && fs[k].name in cached { 1 } else { 0 })
+      + freed_before(s, cached, fs, k + 1)
+  }
+}
+
 fn data_by_name(ds: seq<typed.Data>, k: nat, acc: map<string, typed.Data>) -> map<string, typed.Data>
   decreases len(ds) - k
 {
@@ -818,7 +831,7 @@ fn begin(c: clock.Clock, f: files.Files, b: Base) -> (clock.Clock, files.Files, 
   let comps = completenesses(s, cached, by_name, fs, 0, []);
   let tasks = [Prelude] + endings(s, cached, fs, 0, []) + [Definitions] + obs + comps + pinnings(s, cached, by_name, fs, 0, []);
   return (start.0, found.0, Job(b, by_module, found.1, found.2, concrete.program_constants(fs), first.cx, first.v, start.1, tasks, 0, 0, len(obs) + len(comps), map_of([]),
-    contracts(s, cached, true, fs, 0), contracts(s, cached, false, fs, 0)));
+    contracts(s, cached, true, fs, 0), freed_before(s, cached, fs, 0), contracts(s, cached, false, fs, 0)));
 }
 
 fn is_done(j: Job) -> bool {
@@ -963,7 +976,7 @@ fn completed(p: process.Process, c: clock.Clock, j: Job, f: typed.TFn, stopped: 
   let d0 = prove.completeness(p, o.0, j.r, j.cx, j.v, f);
   let d = if can_contradict(j, f) { prove.contradicted(d0.0, d0.1, d0.2, j.cx, d0.3, f) } else { (d0.0, d0.1, d0.2, d0.3, false) };
   let more: nat = if d0.4 && !d.4 && is_counted(f) && has_contract(j.base.prog.fns, f) && !is_left_open(j.base.prog.fns, f.name) { 1 } else { 0 };
-  return (d.0, d.1, credited(j with { r: d.2, v: d.3, determined: j.determined + more }, f, j.r.proved));
+  return (d.0, d.1, credited(j with { r: d.2, v: d.3, determined: j.determined + more, freed: j.freed + (if f.relax == option.None { 0 } else { more }) }, f, j.r.proved));
 }
 
 // --- the report --------------------------------------------------------------------------------
@@ -1129,7 +1142,7 @@ fn all_said(j: Job) -> seq<report.Diagnostic> {
 
 fn checked(j: Job) -> Checked {
   let earlier = recalled_count(j.recalled, 0);
-  ended(j.base, report.Report(all_said(j), j.r.proved + earlier, j.determined, j.with_contract, lemma_count(j.base, j.base.prog.fns, 0), j.r.not_attempted, earlier, j.base.loaded.library))
+  ended(j.base, report.Report(all_said(j), j.r.proved + earlier, j.determined, j.freed, j.with_contract, lemma_count(j.base, j.base.prog.fns, 0), j.r.not_attempted, earlier, j.base.loaded.library))
 }
 
 // The report of a job whose tasks are done. The modules proved now are remembered: the cache is only a speed-up, and a
