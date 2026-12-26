@@ -7,7 +7,7 @@ Three small windows draw what `view` gives and pass the keys to `step`. They dec
 - `window.py` (tkinter), `cs/` (Avalonia), `rust/` (egui): the windows. `gen/`, `cs/gen/` and `rust/src/` hold the generated code.
 - `web/`: the same Rust as WebAssembly, for [the page where you can play it](https://quod-lang.github.io/quodlang/tetris/).
 - `test.py`: drives the three windows, and compares the three languages on the games of `games.txt` (played by `record.py`).
-- `bugs.py`: plants 24 bugs in the rules, one at a time; the proof refuses each of them. `bugs.py --full` proves the whole game
+- `bugs.py`: plants 25 bugs in the rules, one at a time; the proof refuses each of them. `bugs.py --full` proves the whole game
   again for each one: to try a bug of your own, that no promise may be aimed at.
 
 ## Who does what

@@ -12,7 +12,7 @@ et **vérifié par la machine**. Le programme arrive avec sa démonstration.
 *Une vraie session, 2 min 18, en anglais : l'agent écrit le code et sa preuve, une personne scelle le contrat, et une
 demande qui le contredit plus tard s'arrête là.*
 
-> **État : Quod 1.9.0, un langage jeune, qui avance.**
+> **État : Quod 1.10.0, un langage jeune, qui avance.**
 > [Le télécharger](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS ; z3 est inclus), ou
 > [l'essayer dans le navigateur](https://quod-lang.github.io/quodlang/playground/).
 > Première visite ? [Votre première règle](docs/first-rule.fr.md) prend dix minutes, et commence dans le navigateur.
@@ -71,8 +71,8 @@ le code et le contrat**, et qu'une personne doit pouvoir se fier au résultat sa
 - **Une source, trois cibles.** Les mêmes fonctions prouvées se compilent en Python, en C# (avec un
   paquet MSBuild pour les projets .NET) et en Rust.
 - **Le compilateur est écrit en Quod, et vérifié par Quod.** Environ 40 000 lignes en 41 modules,
-  de la ligne de commande à la vérification et aux trois générateurs. Dans la version 1.9.0, ses
-  3 835 fonctions sont toutes prouvées comme tout programme Quod : chaque indice est dans les bornes, aucune
+  de la ligne de commande à la vérification et aux trois générateurs. Dans la version 1.10.0, ses
+  3 868 fonctions sont toutes prouvées comme tout programme Quod : chaque indice est dans les bornes, aucune
   division n'est par zéro, chaque appel respecte les préconditions de ce qu'il appelle, et chaque boucle et
   chaque récursion se termine. Environ 270 d'entre elles, surtout dans le lexer et le parser, énoncent
   aussi un fait sur leur résultat (`ensures` ou `property`), prouvé lui aussi. Le `quod` que vous téléchargez est ce compilateur,
@@ -342,6 +342,7 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
    **Quod 1.7** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.7.0)) : les résultats qu'une personne attend sont scellés avec les contrats ; `quod examples` nomme les champs des structs et regarde dans ce qu'un quantificateur compare ; [un Tétris aux règles prouvées](examples/tetris/).
    **Quod 1.8** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.8.0)) : une `spec fn` nomme une règle qui dit « pour tout », pour les contrats seulement ; une fonction que seuls des lemmes décrivent est exécutée pour trouver un résultat faux qu'ils acceptent ; [un devis au prix prouvé](examples/quote/).
    **Quod 1.9** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.9.0)) : `quod examples` dit d'où vient chaque résultat (la clause qui décide, le calcul, l'entrée la plus proche qui le change) ; un contrat dont le résultat contient plusieurs listes est tranché champ par champ ; une erreur de syntaxe ou de type montre sa ligne.
+   **Quod 1.10** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.10.0)) : `quod examples` montre un choix qui ne change rien au bout du compte, comme une remise perdue sous un plafond ; une vérification dont les essais tournent beaucoup en boucle prend environ un tiers du temps.
 11. **Ensuite** : les interfaces qui en contiennent d'autres.
 
 Le développement se fait en public. Si vous écrivez du Dafny, ou laissez des agents écrire du code

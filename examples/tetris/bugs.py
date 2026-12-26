@@ -29,6 +29,8 @@ BUGS = [
     ("the rows that stay are upside down", "board", "kept(b, k - 1) + (if is_full(b[k - 1]) { [] } else { [b[k - 1]] })", "(if is_full(b[k - 1]) { [] } else { [b[k - 1]] }) + kept(b, k - 1)", "board", "kept_in_order"),
     ("a laid piece has a cell of another colour", "pieces", "p.y + s.d.y, p.kind + 1)\n}", "p.y + s.d.y, 1)\n}", "pieces", "laid_where_it_is"),
     ("a falling piece jumps over a filled cell", "pieces", "{ landed(b, below(p)) } else { p }", "{ landed(b, below(p)) } else if p.y < 20 && fits(b, below(below(p))) { landed(b, below(below(p))) } else { p }", "pieces", "falls_through_nothing"),
+    # suggested by Alex Shev: as many rows leave as should, but not the right ones
+    ("between two full rows, the wrong row stays", "board", "{ [] } else { kept(b, k - 1) + (if is_full(b[k - 1]) { [] } else { [b[k - 1]] }) }", "{ [] } else if 1 < k && k < len(b) && is_full(b[k - 2]) && !is_full(b[k - 1]) && is_full(b[k]) { kept(b, k - 1) + [b[k - 2]] } else { kept(b, k - 1) + (if is_full(b[k - 1]) { [] } else { [b[k - 1]] }) }", "board", "kept_in_order"),
     # found by quod itself, which looks for a wrong result that the lemmas accept
     ("a move sounds like a line", "tetris", "{ x: g.piece.x - 1 }), Silent),\n      Right", "{ x: g.piece.x - 1 }), Line),\n      Right", "tetris", "nothing_is_heard_for_nothing"),
     ("a line is not heard", "tetris", "else if lines > 0 { Line } else { Silent })\n}", "else { Silent })\n}", "tetris", "entering_is_heard"),

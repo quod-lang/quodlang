@@ -129,7 +129,7 @@ the Rust, compiled to 32 KB of WebAssembly.</p>
 <p>The game would start, and play. Quod refuses it, and says for which piece (the T is piece 2, before any turn):</p>
 <pre><code><span class="out-bad">error: in four_cells: cannot prove: postcondition (ensures #2): it fails when the function runs on the inputs below
     counterexample: kind = 2, turn = 0</span></code></pre>
-<p>Twenty-four bugs are planted this way, one at a time: a row counted full at nine cells, a turn that is not checked, a wrong score... All
+<p>Twenty-five bugs are planted this way, one at a time: a row counted full at nine cells, a turn that is not checked, a wrong score... All
 are refused. It does not always come with a case as clear as this one: for most of them, Quod only says that it cannot prove the promise.</p>
 <p>Seven of them went through at first. The rules were right, but no promise spoke of what these bugs break: the "next" box could show
 the wrong piece, and left could go right. Six were found by claude.ai, which was given an article about this game. A proof holds you to

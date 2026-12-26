@@ -127,24 +127,33 @@ fn read_program(f: files.Files, w: World, path: string) -> (files.Files, option.
   }
 }
 
+// The module named n, read and added to acc under its name when it can be read
+fn read_module(f: files.Files, p: string, n: string, acc: map<string, (string, string)>) -> (files.Files, map<string, (string, string)>)
+  ensures files.contents(result.0) == files.contents(f)
+  loose (a, b) => true
+{
+  let r = files.try_read(f, p);
+  (r.0, with_module(r.1, p, n, acc))
+}
+
+fn with_module(read: option.Option<string>, p: string, n: string, acc: map<string, (string, string)>) -> map<string, (string, string)> {
+  match read {
+    None => acc,
+    Some(t) => put(acc, check.stem(n), (p, read_text(t))),
+  }
+}
+
 // The modules beside the program, named as its path names its folder
 fn read_modules(f: files.Files, w: World, folder: string, names: seq<string>, k: nat, acc: map<string, (string, string)>) -> (files.Files, map<string, (string, string)>)
   ensures files.contents(result.0) == files.contents(f)
   loose (a, b) => true
   decreases len(names) - k
 {
-  if k >= len(names) {
-    return (f, acc);
-  }
-  let n = names[k];
-  if !strings.ends_with(n, ".quod") {
-    return read_modules(f, w, folder, names, k + 1, acc);
-  }
-  let p = paths.join(w.run.place, paths.native(w.run.place, folder), n);
-  let r = files.try_read(f, p);
-  match r.1 {
-    None => { return read_modules(r.0, w, folder, names, k + 1, acc); }
-    Some(t) => { return read_modules(r.0, w, folder, names, k + 1, put(acc, check.stem(n), (p, read_text(t)))); }
+  if k >= len(names) { (f, acc) }
+  else if !strings.ends_with(names[k], ".quod") { read_modules(f, w, folder, names, k + 1, acc) }
+  else {
+    let r = read_module(f, paths.join(w.run.place, paths.native(w.run.place, folder), names[k]), names[k], acc);
+    read_modules(r.0, w, folder, names, k + 1, r.1)
   }
 }
 
