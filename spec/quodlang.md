@@ -2,7 +2,7 @@
 
 *English · [Français](quodlang.fr.md)*
 
-> This is the reference of Quod as it is today (1.5.1, and what has been added since and is marked
+> This is the reference of Quod as it is today (1.9, and what has been added since and is marked
 > as such). `quod reference` prints its language part, from [The language](#the-language) to the
 > backends, and `quod mcp` serves the same text to agents. The principles are in the [kernel draft](kernel.md).
 
@@ -214,7 +214,7 @@ fn decide(f: Field, threshold: i32) -> Decision
 - **Across modules:** `fields.Candidate`, `fields.Candidate("a", 1)`, `option.None`. In a `match`, the type is known, so a case is written by its short name: `Some(x)`.
 - **In Python,** frozen dataclasses, which check what their fields' types promise when they are built; a copy of a generic has names of its own, such as `Option__int_Some`.
 - **In C#,** immutable classes equal by value (`IEquatable<T>`, `==`, and a hash on what they hold), which copy the lists they are given and hand out views that cannot be cast back. An enum has a `Match` method with one function per case, which gives the caller the exhaustiveness of `match`. Nested in the class of the module: `Rules.Field`, and for an enum an abstract class with a sealed class per case: `Rules.Decision.Accepted`, whose fields are `Value`, or `F0`, `F1` if they have no name. Two underscores in a row are reserved for the compiler. A copy of a generic is a class of its own, `Option.Option_int`, and not a C# generic. A function whose name would be that of a type gets `Of`: `level` next to `Level` is `LevelOf`.
-- **In Rust,** structs and enums that derive `Clone`, `Eq`, `Ord` and `Hash` (the order of an enum is that of Quod: by the names of its cases); a field that holds its own type is boxed. A parameter is borrowed (`&T`), and a value is never shared: a local that Quod rebuilds (`r = r + [x]`) is changed in place.
+- **In Rust,** structs and enums that derive `Clone`, `Eq`, `Ord` and `Hash` (the order of an enum is that of Quod: by the names of its cases); a field that holds its own type is shared (an `Rc`). A parameter is borrowed (`&T`), and a value that nothing else holds is changed in place: a local that Quod rebuilds (`r = r + [x]`) is not copied.
 
 ### Interfaces
 
@@ -314,7 +314,7 @@ Since 0.3, `char` is a Unicode scalar value, and `string` is `seq<char>`: `len`,
 - `char` is not an integer. `'a' + 1` is a type error. `code(c)` gives its number, and `char_of(n)` the char, with the obligation that `n` be a scalar value (0 to 10FFFF, without D800 to DFFF). Two chars compare with `<` by their scalar values.
 - `import strings` gives the standard library, in Quod and proved with your program: `is_digit`, `is_space`, `is_letter` (ASCII), `starts_with`, `ends_with`, `occurs_at`, `find`, `trim`, `split`, `join`, `all_digits`, `is_int`, `parse_int`, `int_to_string`. A local file `strings.quod` hides it, with a warning.
 - In Python, a string is a `str` and a char a one-character `str`. In C#, a string is a `string` and a char an `int`, its scalar value. Both refuse a lone surrogate at the boundary.
-- In Rust, a string is a `Vec<char>` and a char a `char`. The capabilities are in Rust too (`console::Console::new()`, `files::Files::new(root)`, `clock::Clock::new()`, `rand::Rand::new()`, `net::Net::new(&["api.example.com"])`, each with a way to give it what a test needs); the network needs `ureq = "2"` in the `Cargo.toml` of the crate.
+- In Rust, a string is a sequence of characters (`quod_rt::Seq<char>`) and a char a `char`. The capabilities are in Rust too (`console::Console::new()`, `files::Files::new(root)`, `clock::Clock::new()`, `rand::Rand::new()`, `net::Net::new(&["api.example.com"])`, each with a way to give it what a test needs); the network needs `ureq = "2"` in the `Cargo.toml` of the crate.
 
 - **A long input:** a function ending by calling itself runs as a loop, whatever the length. Otherwise the depth of a recursion follows its input. For that case, `run_by`: contracts read a definition by recursion, and code runs a loop proved equal. The loop cannot require more than the function it runs for, nor call it back.
 
@@ -770,6 +770,12 @@ Human-readable by default, JSON with `--json`. One entry per finding:
   (`review`, with `property: "used by the contracts of f, g"`): a determined contract can still
   describe the wrong function. The summary line lists them:
   `...; loose: binary_search; to review with the contracts: sum (prefix_sums, range_sum)`.
+- **The counts of the summary.** `2 of 2 contract(s) determine their result (1 of them up to a declared 'loose')`: one of
+  the two still allows several results, those that its `loose` accepts. `how the contracts are stated` sorts the contracts
+  by what they say: `by properties` (facts about the result), `by a model` (the result is that of a simpler function),
+  `restating the body` (the `ensures` repeats the code: the proof shows little), `missing (no ensures)`, `promised by
+  lemmas only`. It is a guide for a review, not a verdict.
+- An error of syntax or type shows its line, with a mark under the place, in text mode (*new in 1.9*).
 
 ## Command line
 
@@ -858,6 +864,31 @@ of time is not proved: the function's definition stays unknown to the solver.
 - With `--runtime-checks`, unproved contracts and what a type promises raise `QuodContractException` (an operation on `i32` or `i64` is computed without bounds, then checked), and the bounds of a list always raise.
 - The generator is not proved. The generated code is tested against the evaluator on the programs of the
   repository, for both targets, and against the hidden tests of VerifBench.
+
+## Rust backend
+
+- One file per module (`app.rs`, `option.rs`...), to declare side by side in a crate (`mod app; mod option;`). The small
+  runtime, `quod_rt`, is in the file of the root module. Only Rust's standard library is needed, except for the network:
+  a program that imports `net` needs `ureq = "2"`, and `quod build` says so.
+- Each function is a public `pub fn name`, which checks what it can of its `requires`, and an implementation
+  `quod_f_name`, which Quod code calls. Lemmas are not generated. A name that is a Rust keyword is written `r#type`.
+- `int` and `nat` are `i64`, computed with checked operations (an overflow panics; use `i64` to have it proved
+  impossible); `--int big` makes them an exact `Int` of the runtime. `i32`, `i64` and `bool` are native, `/` and `%`
+  are Euclidean, tuples are tuples.
+- `seq<T>`, `map<K, V>` and `set<T>` are `Seq<T>`, `Map<K, V>` and `Set<T>` of the runtime, and `string` is a
+  `Seq<char>` (`quod_rt::text("abc")`). They are read as a `Vec`, a `BTreeMap` and a `BTreeSet`, and are made from them
+  with `into()`. They are shared until one is changed: a copy costs a pointer. The count is an `Rc`, so they do not go from one
+  thread to another.
+- Structs and enums derive `Clone`, `Debug`, `Eq`, `Ord` and `Hash`; a field that holds its own type is shared too. A parameter that is
+  not a number is borrowed (`&T`).
+- **A Rust caller proves nothing.** A public function checks its `requires` without quantifier or call, and that a `nat`
+  is `>= 0`: it panics otherwise. The others stay the caller's duty: the comment of the function says so, and `quod build` names these
+  functions in a warning. `--check-requires all` does not add them in Rust.
+- With `--runtime-checks`, unproved contracts and what a type promises panic, with the values.
+- Recursion is Rust recursion: one too deep for the stack ends the process. Give a deep one a large stack
+  (`std::thread::Builder::stack_size`), or a `run_by` loop.
+- The generator is not proved to keep the meaning of a program: it is tested against the evaluator, as the two others are.
+  Its largest test is the compiler, which is generated by it.
 
 ## Example
 

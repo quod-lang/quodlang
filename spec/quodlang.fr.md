@@ -2,7 +2,7 @@
 
 *[English](quodlang.md) · Français*
 
-> Ceci est la référence de Quod tel qu'il est aujourd'hui (1.5.1, et ce qui a été ajouté depuis,
+> Ceci est la référence de Quod tel qu'il est aujourd'hui (1.9, et ce qui a été ajouté depuis,
 > signalé comme tel). `quod reference` affiche sa partie « langage » (en anglais), du
 > [Langage](#le-langage) aux backends, et `quod mcp` sert ce même texte aux agents. Les principes sont dans le
 > [brouillon du noyau](kernel.fr.md).
@@ -208,7 +208,7 @@ fn decide(f: Field, threshold: i32) -> Decision
 - **Entre modules :** `fields.Candidate`, `fields.Candidate("a", 1)`, `option.None`. Dans un `match`, le type est connu, donc un cas s'écrit par son nom court : `Some(x)`.
 - **En Python,** des `dataclass` figées, qui contrôlent ce que les types de leurs champs promettent à leur construction ; une copie de générique a ses propres noms, comme `Option__int_Some`.
 - **En C#,** des classes immuables égales par valeur (`IEquatable<T>`, `==`, et un hachage sur ce qu'elles contiennent), qui copient les listes reçues et exposent des vues non convertibles. Un `enum` a une méthode `Match` avec une fonction par cas, qui donne à l'appelant l'exhaustivité de `match`. Imbriquées dans la classe du module : `Rules.Field`, et pour un `enum` une classe abstraite avec une classe `sealed` par cas : `Rules.Decision.Accepted`, dont les champs sont `Value`, ou `F0`, `F1` s'ils n'ont pas de nom. Deux soulignés de suite sont réservés au compilateur. Une copie de générique est une classe à part, `Option.Option_int`, et non un générique C#. Une fonction dont le nom serait celui d'un type reçoit `Of` : `level` à côté de `Level` donne `LevelOf`.
-- **En Rust,** des structs et des enums qui dérivent `Clone`, `Eq`, `Ord` et `Hash` (l'ordre d'un enum est celui de Quod : par les noms de ses cas) ; un champ qui contient son propre type est mis dans une `Box`. Un paramètre est emprunté (`&T`), et une valeur n'est jamais partagée : une variable locale que Quod reconstruit (`r = r + [x]`) est modifiée sur place.
+- **En Rust,** des structs et des enums qui dérivent `Clone`, `Eq`, `Ord` et `Hash` (l'ordre d'un enum est celui de Quod : par les noms de ses cas) ; un champ qui contient son propre type est partagé (un `Rc`). Un paramètre est emprunté (`&T`), et une valeur que rien d'autre ne tient est modifiée sur place : une variable locale que Quod reconstruit (`r = r + [x]`) n'est pas recopiée.
 
 ### Interfaces
 
@@ -310,7 +310,7 @@ Depuis la 0.3, `char` est une valeur scalaire Unicode, et `string` est `seq<char
 `, donc les lignes d'un fichier écrit sous Windows, coupées à `'
 '`, se lisent une fois rognées. `quod run` calcule `split` et `join` par des boucles (leur `run_by`) : ils prennent un texte de toute longueur.
 - En Python, une chaîne est un `str` et un `char` un `str` d'un caractère. En C#, une chaîne est un `string` et un `char` un `int`, sa valeur scalaire. Les deux refusent un surrogate isolé à la frontière.
-- En Rust, une chaîne est un `Vec<char>` et un `char` un `char`. Les capacités existent aussi en Rust (`console::Console::new()`, `files::Files::new(racine)`, `clock::Clock::new()`, `rand::Rand::new()`, `net::Net::new(&["api.example.com"])`, chacune avec un moyen de lui donner ce dont un test a besoin) ; le réseau demande `ureq = "2"` dans le `Cargo.toml` de la crate.
+- En Rust, une chaîne est une suite de caractères (`quod_rt::Seq<char>`) et un `char` un `char`. Les capacités existent aussi en Rust (`console::Console::new()`, `files::Files::new(racine)`, `clock::Clock::new()`, `rand::Rand::new()`, `net::Net::new(&["api.example.com"])`, chacune avec un moyen de lui donner ce dont un test a besoin) ; le réseau demande `ureq = "2"` dans le `Cargo.toml` de la crate.
 
 - **Une longue entrée :** une fonction qui finit par s'appeler elle-même s'exécute en boucle, quelle que soit la longueur. Sinon, la profondeur d'une récursion suit son entrée. Pour ce cas, `run_by` : les contrats lisent une définition par récursion, et le code exécute une boucle prouvée égale. La boucle ne peut pas exiger plus que la fonction qu'elle exécute, ni la rappeler.
 
@@ -749,6 +749,12 @@ Lisibles par un humain par défaut, en JSON avec `--json`. Une entrée par const
   les fonctions-expressions qu'ils appellent (`review`, avec `property: "used by the contracts of
   f, g"`) : un contrat déterminé peut encore décrire la mauvaise fonction. La ligne de résumé les
   liste : `...; loose: binary_search; to review with the contracts: sum (prefix_sums, range_sum)`.
+- **Les comptes du résumé.** `2 of 2 contract(s) determine their result (1 of them up to a declared 'loose')` : l'un des
+  deux permet encore plusieurs résultats, ceux que son `loose` accepte. `how the contracts are stated` range les contrats
+  selon ce qu'ils disent : `by properties` (des faits sur le résultat), `by a model` (le résultat est celui d'une fonction
+  plus simple), `restating the body` (l'`ensures` répète le code : la preuve montre peu), `missing (no ensures)`,
+  `promised by lemmas only`. C'est un guide de relecture, pas un verdict.
+- Une erreur de syntaxe ou de type montre sa ligne, avec une marque sous l'endroit, en mode texte (*nouveau en 1.9*).
 
 ## Ligne de commande
 
@@ -846,6 +852,31 @@ déplié, est classé `restated`.
 - Avec `--runtime-checks`, les contrats non prouvés et ce qu'un type promet lèvent `QuodContractException` (une opération sur `i32` ou `i64` est calculée sans borne, puis vérifiée), et les bornes d'une liste lèvent toujours.
 - Le générateur n'est pas prouvé. Le code généré est testé contre l'évaluateur sur les programmes du dépôt, pour
   les deux cibles, et contre les tests cachés de VerifBench.
+
+## Backend Rust
+
+- Un fichier par module (`app.rs`, `option.rs`...), à déclarer côte à côte dans une crate (`mod app; mod option;`). Le petit
+  moteur d'exécution, `quod_rt`, est dans le fichier du module racine. Seule la bibliothèque standard de Rust est nécessaire, sauf
+  pour le réseau : un programme qui importe `net` demande `ureq = "2"`, et `quod build` le dit.
+- Chaque fonction donne une `pub fn nom` publique, qui vérifie ce qu'elle peut de ses `requires`, et une implémentation
+  `quod_f_nom`, que le code Quod appelle. Les lemmes ne sont pas générés. Un nom qui est un mot-clé de Rust s'écrit `r#type`.
+- `int` et `nat` sont des `i64`, calculés par des opérations vérifiées (un dépassement panique ; `i64` le fait prouver
+  impossible) ; `--int big` en fait un `Int` exact du moteur. `i32`, `i64` et `bool` sont natifs, `/` et `%` sont
+  euclidiens, les tuples sont des tuples.
+- `seq<T>`, `map<K, V>` et `set<T>` sont `Seq<T>`, `Map<K, V>` et `Set<T>` du moteur, et `string` est un `Seq<char>`
+  (`quod_rt::text("abc")`). Ils se lisent comme un `Vec`, une `BTreeMap` et un `BTreeSet`, et s'obtiennent à partir d'eux avec
+  `into()`. Ils sont partagés tant qu'aucun n'est modifié : une copie coûte un pointeur. Le compteur est un `Rc` : ils ne passent
+  donc pas d'un thread à un autre.
+- Les structs et les enums dérivent `Clone`, `Debug`, `Eq`, `Ord` et `Hash` ; un champ qui contient son propre type est partagé lui aussi. Un
+  paramètre qui n'est pas un nombre est emprunté (`&T`).
+- **Un appelant Rust ne prouve rien.** Une fonction publique vérifie ses `requires` sans quantificateur ni appel, et qu'un
+  `nat` est `>= 0` : sinon, elle panique. Les autres restent à la charge de l'appelant : le commentaire de la fonction le dit, et
+  `quod build` nomme ces fonctions dans un avertissement. `--check-requires all` ne les ajoute pas en Rust.
+- Avec `--runtime-checks`, les contrats non prouvés et ce qu'un type promet paniquent, avec les valeurs.
+- La récursion est celle de Rust : trop profonde pour la pile, elle met fin au processus. Donnez à une récursion profonde une
+  grande pile (`std::thread::Builder::stack_size`), ou une boucle `run_by`.
+- Il n'est pas prouvé que le générateur garde le sens d'un programme : il est testé contre l'évaluateur, comme les deux autres. Son plus
+  grand test est le compilateur, qu'il génère.
 
 ## Exemple
 
