@@ -117,5 +117,5 @@ Aucun outil ne devine une exigence à laquelle personne n'a pensé : le compilat
     requires a <= b
     ensures self.price(a) <= self.price(b)
   ```
-- **Une remise qui contient d'autres remises** (`struct Both { first: Rate, second: Rate }`) : un type récursif à travers l'interface, avec une terminaison à prouver. Jusque-là, une implémentation qui contient ou appelle sa propre interface est refusée.
+- **Une remise qui contient d'autres remises** ([note](interfaces-imbriquees.fr.md), `struct Both { first: Rate, second: Rate }`) : un type récursif à travers l'interface, avec une terminaison à prouver. Jusque-là, une implémentation qui contient ou appelle sa propre interface est refusée.
 - **Le C# écrit à la main** : il n'est pas prouvé. Ses promesses devraient être contrôlées à chaque appel, et le code généré doit le dire clairement.
