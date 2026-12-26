@@ -1,0 +1,544 @@
+// A business quote: lines, discounts, VAT, shipping. Every rule of the price is here, and says why.
+// Amounts are whole cents, without VAT unless said. The rates and the thresholds are made up.
+import option
+
+// --- what is asked -----------------------------------------------------------------------------------
+
+enum Vat { Normal, Middle, Reduced }
+
+struct Line { quantity: int, price: int, vat: Vat }
+
+enum Client { Standard, Loyal, Partner }
+
+// A percentage, or an amount
+enum Gift { Percent(int), Amount(int) }
+
+struct Promo { gift: Gift, minimum: int, last_day: int }
+
+// The day is a number that grows by one each day, like that of the promo
+struct Order { lines: seq<Line>, client: Client, promo: option.Option<Promo>, day: int }
+
+// --- what is answered --------------------------------------------------------------------------------
+
+// What became of the promo code
+enum Fate { NoCode, Expired, UnderMinimum, Applied, Capped }
+
+struct Sums {
+  subtotal: int,        // of the lines, quantity discounts included
+  client_off: int,      // the discount of the client
+  fate: Fate,
+  promo_asked: int,     // what the code gives, before the cap
+  cap: int,
+  promo_off: int,       // what it gives in the end
+  goods: int,           // the subtotal without the discounts
+  shipping: int,
+  vat_normal: int,
+  vat_middle: int,
+  vat_reduced: int,
+  total: int,           // to pay, VAT included
+}
+
+struct Row {
+  amount: int,          // the price of the line, quantity discount included
+  share: int,           // its part of the discounts
+  net: int,             // what is left of it
+}
+
+struct Quote { rows: seq<Row>, sums: Sums }
+
+// The place of a wrong line is counted from 0
+enum Refusal { TooManyLines, WrongLine(nat), WrongCode, TooLarge }
+
+enum Answer { Refused(Refusal), Priced(Quote) }
+
+// --- the rates ---------------------------------------------------------------------------------------
+
+// In thousandths
+fn vat_rate(v: Vat) -> nat { match v { Normal => 200, Middle => 100, Reduced => 55 } }
+
+fn client_rate(c: Client) -> nat { match c { Standard => 0, Loyal => 30, Partner => 80 } }
+
+// The discount on a unit, by its rank in the line
+fn unit_rate(rank: nat) -> nat { if rank <= 9 { 0 } else if rank <= 49 { 50 } else if rank <= 99 { 100 } else { 150 } }
+
+// --- the rules ---------------------------------------------------------------------------------------
+
+// A number of thousandths, to the nearest unit; a half goes up
+fn rounded(n: int) -> int
+  ensures 2000 * result <= 2 * n + 1000 && 2 * n + 1000 < 2000 * result + 2000
+{ (2 * n + 1000) / 2000 }
+
+fn is_line(l: Line) -> bool { 1 <= l.quantity && l.quantity <= 10000 && 0 <= l.price && l.price <= 1000000 }
+
+fn is_code(p: option.Option<Promo>) -> bool {
+  match p {
+    None => true,
+    Some(x) => x.minimum >= 0 && match x.gift { Percent(n) => 0 <= n && n <= 100, Amount(a) => 0 <= a },
+  }
+}
+
+// Rule 2: what the units of a line count for, one after the other, in thousandths of a unit
+fn weight(quantity: int) -> nat
+  decreases quantity
+{ if quantity <= 0 { 0 } else { weight(quantity - 1) + 1000 - unit_rate(quantity) } }
+
+fn amount(l: Line) -> int { rounded(l.price * weight(l.quantity)) }
+
+// The amounts of the k first lines
+fn gross(lines: seq<Line>, k: nat) -> int
+  requires k <= len(lines)
+  decreases k
+{ if k == 0 { 0 } else { gross(lines, k - 1) + amount(lines[k - 1]) } }
+
+// The part of an amount in the whole, to the cent below
+fn part(off: int, a: int, whole: int) -> int { if whole == 0 { 0 } else { off * a / whole } }
+
+// Rule 6: what the k first lines take of the discounts, to the cent below
+fn due(lines: seq<Line>, off: int, k: nat) -> int
+  requires k <= len(lines)
+{ part(off, gross(lines, k), gross(lines, len(lines))) }
+
+fn share(lines: seq<Line>, off: int, k: nat) -> int
+  requires k < len(lines)
+{ due(lines, off, k + 1) - due(lines, off, k) }
+
+fn net(lines: seq<Line>, off: int, k: nat) -> int
+  requires k < len(lines)
+{ amount(lines[k]) - share(lines, off, k) }
+
+fn row(lines: seq<Line>, off: int, k: nat) -> Row
+  requires k < len(lines)
+{ Row(amount(lines[k]), share(lines, off, k), net(lines, off, k)) }
+
+// The k first lines, with their figures
+fn rows_of(lines: seq<Line>, off: int, k: nat) -> seq<Row>
+  requires k <= len(lines)
+  property len(result) == k && forall i in 0..k: result[i] == row(lines, off, i)
+  decreases k
+{ if k == 0 { [] } else { rows_of(lines, off, k - 1) + [row(lines, off, k - 1)] } }
+
+// What is left of the k first lines, for those at this VAT
+fn at_rate(lines: seq<Line>, off: int, v: Vat, k: nat) -> int
+  requires k <= len(lines)
+  decreases k
+{ if k == 0 { 0 } else { at_rate(lines, off, v, k - 1) + (if lines[k - 1].vat == v { net(lines, off, k - 1) } else { 0 }) } }
+
+// Rule 4: the code
+fn is_ignored(p: option.Option<Promo>, day: int, subtotal: int) -> bool {
+  match p { None => true, Some(x) => day > x.last_day || subtotal < x.minimum }
+}
+
+fn asked(p: option.Option<Promo>, day: int, subtotal: int, left: int) -> int {
+  match p {
+    None => 0,
+    Some(x) => if is_ignored(p, day, subtotal) { 0 } else {
+      match x.gift { Percent(n) => rounded(left * (10 * n)), Amount(a) => if a < left { a } else { left } }
+    },
+  }
+}
+
+// Rule 3: the client, on the subtotal
+fn client_part(o: Order, subtotal: int) -> int { rounded(subtotal * client_rate(o.client)) }
+
+// What the code would give, on what is left
+fn code_gives(o: Order, subtotal: int) -> int { asked(o.promo, o.day, subtotal, subtotal - client_part(o, subtotal)) }
+
+// Rule 5: no more than 20 % together; over it, the code gives less
+fn cap_on(subtotal: int) -> int { subtotal / 5 }
+
+fn is_over(o: Order, subtotal: int) -> bool { client_part(o, subtotal) + code_gives(o, subtotal) > cap_on(subtotal) }
+
+fn code_part(o: Order, subtotal: int) -> int
+{ if is_over(o, subtotal) { cap_on(subtotal) - client_part(o, subtotal) } else { code_gives(o, subtotal) } }
+
+fn off_on(o: Order, subtotal: int) -> int { client_part(o, subtotal) + code_part(o, subtotal) }
+
+fn fate_on(o: Order, subtotal: int) -> Fate {
+  match o.promo {
+    None => NoCode,
+    Some(x) => if o.day > x.last_day { Expired } else if subtotal < x.minimum { UnderMinimum } else if is_over(o, subtotal) { Capped } else { Applied },
+  }
+}
+
+fn free_from() -> nat { 30000 }
+
+// Rule 7: free from 300 euros of goods, or when there is nothing to send
+fn shipping_on(count: int, goods: int) -> int { if count == 0 || goods >= free_from() { 0 } else { 1500 } }
+
+// Rule 8: once for each rate, on what the lines at this rate come to
+fn vat_on(v: Vat, base: int) -> int { rounded(base * vat_rate(v)) }
+
+// The same, said of an order
+fn subtotal_of(o: Order) -> int { gross(o.lines, len(o.lines)) }
+
+fn off_of(o: Order) -> int { off_on(o, subtotal_of(o)) }
+
+fn goods_of(o: Order) -> int { subtotal_of(o) - off_of(o) }
+
+fn shipping_of(o: Order) -> int { shipping_on(len(o.lines), goods_of(o)) }
+
+fn base_at(o: Order, v: Vat) -> int { at_rate(o.lines, off_of(o), v, len(o.lines)) }
+
+fn vat_of(o: Order, v: Vat) -> int { vat_on(v, base_at(o, v) + (if v == Normal { shipping_of(o) } else { 0 })) }
+
+fn total_of(o: Order) -> int { goods_of(o) + shipping_of(o) + vat_of(o, Normal) + vat_of(o, Middle) + vat_of(o, Reduced) }
+
+// The quote as a whole, in the order of the fields
+fn sums_of(o: Order) -> Sums {
+  Sums(subtotal_of(o), client_part(o, subtotal_of(o)), fate_on(o, subtotal_of(o)), code_gives(o, subtotal_of(o)), cap_on(subtotal_of(o)),
+    code_part(o, subtotal_of(o)), goods_of(o), shipping_of(o), vat_of(o, Normal), vat_of(o, Middle), vat_of(o, Reduced), total_of(o))
+}
+
+// The limit of a quote: ten million euros
+fn most() -> nat { 1000000000 }
+
+// The first line that is out of bounds, from the k-th; the number of lines if there is none
+fn first_wrong(lines: seq<Line>, k: nat) -> nat
+  requires k <= len(lines)
+  property k <= result && result <= len(lines) && forall i in k..result: is_line(lines[i])
+  property result < len(lines) ==> !is_line(lines[result])
+  decreases len(lines) - k
+{ if k < len(lines) && is_line(lines[k]) { first_wrong(lines, k + 1) } else { k } }
+
+// Why an order has no price: the first of these reasons
+fn refusal_of(o: Order) -> option.Option<Refusal> {
+  if len(o.lines) > 100 { option.Some(TooManyLines) }
+  else if first_wrong(o.lines, 0) < len(o.lines) { option.Some(WrongLine(first_wrong(o.lines, 0))) }
+  else if !is_code(o.promo) { option.Some(WrongCode) }
+  else if subtotal_of(o) > most() { option.Some(TooLarge) }
+  else { option.None }
+}
+
+// The answer that the rules give. It would do as a program, but a slow one: it counts unit by unit.
+fn answer_to(o: Order) -> Answer {
+  match refusal_of(o) {
+    Some(why) => Refused(why),
+    None => Priced(Quote(rows_of(o.lines, off_of(o), len(o.lines)), sums_of(o))),
+  }
+}
+
+// --- the calculation -----------------------------------------------------------------------------------
+
+lemma weights_by_slices(q: int)
+  requires 0 <= q
+  ensures weight(q) == (if q <= 9 { 1000 * q } else if q <= 49 { 950 * q + 450 } else if q <= 99 { 900 * q + 2900 } else { 850 * q + 7850 })
+  decreases q
+{ if q > 0 { weights_by_slices(q - 1); } }
+
+// The same without a turn for each unit
+fn amount_of(l: Line) -> nat
+  requires is_line(l)
+  ensures result == amount(l)
+{
+  weights_by_slices(l.quantity);
+  let q = l.quantity;
+  let w = if q <= 9 { 1000 * q } else if q <= 49 { 950 * q + 450 } else if q <= 99 { 900 * q + 2900 } else { 850 * q + 7850 };
+  assert l.price * w >= 0;
+  return rounded(l.price * w);
+}
+
+fn add_up(lines: seq<Line>) -> int
+  requires forall i in 0..len(lines): is_line(lines[i])
+  ensures result == gross(lines, len(lines))
+{
+  let mut k: nat = 0;
+  let mut acc = 0;
+  while k < len(lines)
+    invariant k <= len(lines) && acc == gross(lines, k)
+    decreases len(lines) - k
+  {
+    acc = acc + amount_of(lines[k]);
+    k = k + 1;
+  }
+  return acc;
+}
+
+struct Shared { rows: seq<Row>, normal: int, middle: int, reduced: int }
+
+// The figures of the lines, and what is left for each VAT
+fn shared(lines: seq<Line>, off: int, all: int) -> Shared
+  requires (forall i in 0..len(lines): is_line(lines[i])) && all == gross(lines, len(lines))
+  ensures result == Shared(rows_of(lines, off, len(lines)), at_rate(lines, off, Normal, len(lines)),
+    at_rate(lines, off, Middle, len(lines)), at_rate(lines, off, Reduced, len(lines)))
+{
+  let mut rows: seq<Row> = [];
+  let mut k: nat = 0;
+  let mut acc = 0;
+  let mut before = part(off, 0, all);
+  let mut normal = 0;
+  let mut middle = 0;
+  let mut reduced = 0;
+  while k < len(lines)
+    invariant k <= len(lines) && acc == gross(lines, k)
+    invariant rows == rows_of(lines, off, k)
+    invariant before == due(lines, off, k)
+    invariant normal == at_rate(lines, off, Normal, k) && middle == at_rate(lines, off, Middle, k) && reduced == at_rate(lines, off, Reduced, k)
+    decreases len(lines) - k
+  {
+    let m = amount_of(lines[k]);
+    acc = acc + m;
+    assert acc == gross(lines, k + 1);
+    let now = part(off, acc, all);
+    assert now == due(lines, off, k + 1);
+    let taken = now - before;
+    assert taken == share(lines, off, k);
+    let left = m - taken;
+    assert left == net(lines, off, k);
+    let next = Row(m, taken, left);
+    assert next == row(lines, off, k);
+    rows = rows + [next];
+    assert rows == rows_of(lines, off, k + 1);
+    match lines[k].vat {
+      Normal => { normal = normal + left; }
+      Middle => { middle = middle + left; }
+      Reduced => { reduced = reduced + left; }
+    }
+    before = now;
+    k = k + 1;
+  }
+  return Shared(rows, normal, middle, reduced);
+}
+
+fn price(o: Order, subtotal: int) -> Quote
+  requires (forall i in 0..len(o.lines): is_line(o.lines[i])) && subtotal == subtotal_of(o)
+  ensures result == Quote(rows_of(o.lines, off_of(o), len(o.lines)), sums_of(o))
+{
+  let client_off = client_part(o, subtotal);
+  let promo_off = code_part(o, subtotal);
+  let off = client_off + promo_off;
+  assert off == off_of(o);
+  let s = shared(o.lines, off, subtotal);
+  let goods = subtotal - off;
+  let shipping = shipping_on(len(o.lines), goods);
+  assert goods == goods_of(o) && shipping == shipping_of(o);
+  let normal = vat_on(Normal, s.normal + shipping);
+  let middle = vat_on(Middle, s.middle);
+  let reduced = vat_on(Reduced, s.reduced);
+  assert s.normal == base_at(o, Normal) && s.middle == base_at(o, Middle) && s.reduced == base_at(o, Reduced);
+  assert normal == vat_of(o, Normal);
+  assert middle == vat_of(o, Middle);
+  assert reduced == vat_of(o, Reduced);
+  let total = goods + shipping + normal + middle + reduced;
+  assert total == total_of(o);
+  let sums = Sums(subtotal, client_off, fate_on(o, subtotal), code_gives(o, subtotal), cap_on(subtotal), promo_off,
+    goods, shipping, normal, middle, reduced, total);
+  assert sums == sums_of(o);
+  assert s.rows == rows_of(o.lines, off_of(o), len(o.lines));
+  return Quote(s.rows, sums);
+}
+
+// The answer, whatever is asked
+fn answer(o: Order) -> Answer
+  ensures result == answer_to(o)
+{
+  if len(o.lines) > 100 { return Refused(TooManyLines); }
+  let wrong = first_wrong(o.lines, 0);
+  if wrong < len(o.lines) { return Refused(WrongLine(wrong)); }
+  if !is_code(o.promo) { return Refused(WrongCode); }
+  let subtotal = add_up(o.lines);
+  if subtotal > most() { return Refused(TooLarge); }
+  return Priced(price(o, subtotal));
+}
+
+// How many units of a line are at each rate, for who wants to know where its price comes from
+struct Units { full: int, five: int, ten: int, fifteen: int }
+
+fn units_at(quantity: int, rate: int) -> int
+  decreases quantity
+{ if quantity <= 0 { 0 } else { units_at(quantity - 1, rate) + (if unit_rate(quantity) == rate { 1 } else { 0 }) } }
+
+lemma units_by_slices(q: int)
+  requires 0 <= q
+  ensures units_at(q, 0) == (if q <= 9 { q } else { 9 })
+  ensures units_at(q, 50) == (if q <= 9 { 0 } else if q <= 49 { q - 9 } else { 40 })
+  ensures units_at(q, 100) == (if q <= 49 { 0 } else if q <= 99 { q - 49 } else { 50 })
+  ensures units_at(q, 150) == (if q <= 99 { 0 } else { q - 99 })
+  decreases q
+{ if q > 0 { units_by_slices(q - 1); } }
+
+fn units_of(quantity: nat) -> Units
+  ensures result == Units(units_at(quantity, 0), units_at(quantity, 50), units_at(quantity, 100), units_at(quantity, 150))
+{
+  units_by_slices(quantity);
+  let q = quantity;
+  return if q <= 9 { Units(q, 0, 0, 0) } else if q <= 49 { Units(9, q - 9, 0, 0) } else if q <= 99 { Units(9, 40, q - 49, 0) } else { Units(9, 40, 50, q - 99) };
+}
+
+// They are all the units, and their prices make the price of the line
+lemma units_make_the_price(l: Line)
+  requires is_line(l)
+  ensures units_at(l.quantity, 0) + units_at(l.quantity, 50) + units_at(l.quantity, 100) + units_at(l.quantity, 150) == l.quantity
+  ensures weight(l.quantity) == 1000 * units_at(l.quantity, 0) + 950 * units_at(l.quantity, 50) + 900 * units_at(l.quantity, 100) + 850 * units_at(l.quantity, 150)
+{
+  units_by_slices(l.quantity);
+  weights_by_slices(l.quantity);
+}
+
+// --- what a customer or a merchant would want to know ---------------------------------------------------
+
+// The discounts are never negative, nor over the cap
+lemma discounts_hold(o: Order, subtotal: nat)
+  requires is_code(o.promo)
+  ensures 0 <= client_part(o, subtotal) && 0 <= code_gives(o, subtotal) && 0 <= code_part(o, subtotal)
+  ensures off_on(o, subtotal) <= cap_on(subtotal) && cap_on(subtotal) <= subtotal
+{ }
+
+// The discounts never go over a fifth of the subtotal
+lemma never_over_the_cap(o: Order)
+  requires is_code(o.promo) && subtotal_of(o) >= 0
+  ensures 0 <= off_of(o) && 5 * off_of(o) <= subtotal_of(o)
+{ discounts_hold(o, subtotal_of(o)); }
+
+lemma grows(off: nat, a: nat, b: nat, s: nat)
+  requires a <= b && 0 < s && off <= s
+  ensures off * a / s <= off * b / s && off * b / s <= off * a / s + (b - a)
+{
+  let d: nat = b - a;
+  assert off * b == off * a + off * d;
+  assert off * d <= s * d;
+  let x = off * a / s;
+  assert s * x <= off * a && off * a < s * x + s;
+  assert s * (x + d) == s * x + s * d;
+  assert off * b < s * (x + d) + s;
+}
+
+lemma gross_grows(lines: seq<Line>, k: nat, n: nat)
+  requires k <= n && n <= len(lines) && forall i in 0..len(lines): is_line(lines[i])
+  ensures 0 <= gross(lines, k) && gross(lines, k) <= gross(lines, n)
+  decreases n
+{
+  if n > 0 {
+    assert is_line(lines[n - 1]);
+    assert lines[n - 1].price * weight(lines[n - 1].quantity) >= 0;
+    if k < n { gross_grows(lines, k, n - 1); } else { gross_grows(lines, k - 1, n - 1); }
+  }
+}
+
+// A line takes no more than it has, and no less than nothing
+lemma fair_share(lines: seq<Line>, off: nat, k: nat)
+  requires k < len(lines) && (forall i in 0..len(lines): is_line(lines[i])) && off <= gross(lines, len(lines))
+  ensures 0 <= share(lines, off, k) && share(lines, off, k) <= amount(lines[k])
+{
+  gross_grows(lines, 0, k);
+  gross_grows(lines, k, k + 1);
+  if gross(lines, len(lines)) > 0 { grows(off, gross(lines, k), gross(lines, k + 1), gross(lines, len(lines))); }
+}
+
+lemma nothing_wrong(o: Order)
+  requires refusal_of(o) == option.None
+  ensures (forall i in 0..len(o.lines): is_line(o.lines[i])) && is_code(o.promo)
+{ let w = first_wrong(o.lines, 0); assert w == len(o.lines); }
+
+// So no line goes below zero
+lemma no_line_below_zero(o: Order, k: nat)
+  requires refusal_of(o) == option.None && k < len(o.lines)
+  ensures 0 <= share(o.lines, off_of(o), k) && 0 <= net(o.lines, off_of(o), k)
+{
+  nothing_wrong(o);
+  gross_grows(o.lines, 0, len(o.lines));
+  never_over_the_cap(o);
+  fair_share(o.lines, off_of(o), k);
+}
+
+fn sum_of_shares(rows: seq<Row>, k: nat) -> int
+  requires k <= len(rows)
+  decreases k
+{ if k == 0 { 0 } else { sum_of_shares(rows, k - 1) + rows[k - 1].share } }
+
+fn sum_of_nets(rows: seq<Row>, k: nat) -> int
+  requires k <= len(rows)
+  decreases k
+{ if k == 0 { 0 } else { sum_of_nets(rows, k - 1) + rows[k - 1].net } }
+
+lemma nothing_due(lines: seq<Line>, off: int)
+  ensures due(lines, off, 0) == 0
+{ assert off * gross(lines, 0) == 0; }
+
+lemma whole(off: int, s: int)
+  requires s > 0
+  ensures off * s / s == off
+{ }
+
+lemma sums_so_far(lines: seq<Line>, off: int, rows: seq<Row>, k: nat)
+  requires k <= len(lines) && len(rows) == len(lines) && forall i in 0..len(lines): rows[i] == row(lines, off, i)
+  ensures sum_of_shares(rows, k) == due(lines, off, k) && sum_of_nets(rows, k) == gross(lines, k) - due(lines, off, k)
+  decreases k
+{ if k > 0 { sums_so_far(lines, off, rows, k - 1); assert rows[k - 1] == row(lines, off, k - 1); } else { nothing_due(lines, off); } }
+
+// The discounts of an order are within what the next lemma asks
+lemma discounts_fit(o: Order)
+  requires (forall i in 0..len(o.lines): is_line(o.lines[i])) && is_code(o.promo)
+  ensures 0 <= off_of(o) && off_of(o) <= gross(o.lines, len(o.lines))
+{
+  gross_grows(o.lines, 0, len(o.lines));
+  never_over_the_cap(o);
+}
+
+// Not a cent is lost: the parts of the lines add up to the discounts, and what is left of them to the goods
+lemma lines_add_up(lines: seq<Line>, off: int, rows: seq<Row>)
+  requires rows == rows_of(lines, off, len(lines)) && 0 <= off && off <= gross(lines, len(lines))
+  ensures sum_of_shares(rows, len(rows)) == off && sum_of_nets(rows, len(rows)) == gross(lines, len(lines)) - off
+{
+  sums_so_far(lines, off, rows, len(lines));
+  if gross(lines, len(lines)) > 0 { whole(off, gross(lines, len(lines))); }
+  assert due(lines, off, len(lines)) == off;
+}
+
+lemma near_the_proportion(off: int, a: int, m: int, s: int, d: int)
+  requires s > 0 && d == part(off, a + m, s) - part(off, a, s)
+  ensures d * s - off * m < s && off * m - d * s < s
+{
+  let x = off * a / s;
+  let y = off * (a + m) / s;
+  assert off * (a + m) == off * a + off * m;
+  assert (y - x) * s == s * y - s * x;
+  assert s * x <= off * a && off * a < s * x + s;
+  assert s * y <= off * (a + m) && off * (a + m) < s * y + s;
+}
+
+// The part of a line is less than a cent away from its exact proportion
+lemma fair_to_the_cent(o: Order, k: nat, given: int, m: int, s: int)
+  requires k < len(o.lines) && s > 0 && s == subtotal_of(o)
+  requires given == share(o.lines, off_of(o), k) && m == amount(o.lines[k])
+  ensures given * s - off_of(o) * m < s && off_of(o) * m - given * s < s
+{ near_the_proportion(off_of(o), gross(o.lines, k), m, s, given); }
+
+lemma bigger(p: nat, a: int, b: int)
+  requires a <= b
+  ensures p * a <= p * b
+{ }
+
+// One unit more never costs less
+lemma more_never_costs_less(l: Line)
+  requires is_line(l)
+  ensures amount(l) <= amount(l with { quantity: l.quantity + 1 })
+{ bigger(l.price, weight(l.quantity), weight(l.quantity + 1)); }
+
+lemma same_bases(a: Order, b: Order, v: Vat)
+  requires a.lines == b.lines && off_of(a) == off_of(b)
+  ensures base_at(a, v) == base_at(b, v)
+{ }
+
+// A code that is ignored changes no amount: the price is that of the same order without a code
+lemma ignored_changes_nothing(o: Order)
+  requires is_code(o.promo) && subtotal_of(o) >= 0 && is_ignored(o.promo, o.day, subtotal_of(o))
+  ensures sums_of(o).promo_off == 0 && off_of(o) == off_of(o with { promo: option.None }) && total_of(o) == total_of(o with { promo: option.None })
+{
+  let bare = o with { promo: option.None };
+  discounts_hold(o, subtotal_of(o));
+  same_bases(o, bare, Normal);
+  same_bases(o, bare, Middle);
+  same_bases(o, bare, Reduced);
+}
+
+// What is said of the code is true
+lemma fate_is_true(o: Order, subtotal: int)
+  ensures is_ignored(o.promo, o.day, subtotal) <==> (fate_on(o, subtotal) == NoCode || fate_on(o, subtotal) == Expired || fate_on(o, subtotal) == UnderMinimum)
+  ensures match fate_on(o, subtotal) {
+    NoCode => o.promo == option.None,
+    Expired => match o.promo { None => false, Some(x) => o.day > x.last_day },
+    UnderMinimum => match o.promo { None => false, Some(x) => o.day <= x.last_day && subtotal < x.minimum },
+    Applied => code_part(o, subtotal) == code_gives(o, subtotal),
+    Capped => code_part(o, subtotal) < code_gives(o, subtotal) && off_on(o, subtotal) == cap_on(subtotal),
+  }
+{ }

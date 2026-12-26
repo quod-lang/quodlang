@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A business quote with its price proved, in Quod</title>
+<meta name="description" content="Change a quantity, a client or a promo code, and see the price and the reason for each figure. The rules are proved for every order, not only tested: written once in Quod, checked by Z3, built to Python, C#, Rust and the WebAssembly of this page.">
+<link rel="canonical" href="https://quod-lang.github.io/quodlang/quote/">
+<link rel="stylesheet" href="../style.css">
+<style>
+h1 { margin-top: 1.4rem; }
+.quote { margin: 1.2rem 0; border: 1px solid var(--border); border-radius: 8px; font-family: system-ui, "Segoe UI", sans-serif; font-size: .95rem; line-height: 1.45; }
+.quote > * { padding: 14px 16px; }
+.quote > * + * { border-top: 1px solid var(--border); }
+.quote input, .quote select, .quote button { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--muted); border-radius: 5px; min-height: 40px; padding: 0 .55rem; width: 100%; }
+.quote input { font-variant-numeric: tabular-nums; }
+.quote button { width: auto; cursor: pointer; }
+.quote :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.quote [aria-invalid=true] { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad); }
+.quote label > span, .heads { color: var(--muted); font-size: .88rem; }
+.tries { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.line, .heads { display: grid; grid-template-columns: 5.5rem 7rem 6rem minmax(0, 1fr) 40px; gap: 0 .6rem; align-items: center; }
+.line { padding: .45rem 0; }
+.line .amount { text-align: right; font-variant-numeric: tabular-nums; }
+.line .why { grid-column: 1 / -1; }
+.line button { padding: 0; width: 40px; }
+.why { color: var(--muted); font-size: .88rem; margin: .15rem 0 0; }
+.terms { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: .7rem; }
+.terms label > span { display: block; }
+.bill { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .55rem 0; }
+.bill dt, .bill dd { margin: 0; }
+.bill dd { padding-left: 1rem; text-align: right; font-variant-numeric: tabular-nums; }
+.bill .total { font-size: 1.35rem; font-weight: 600; border-top: 2px solid var(--fg); padding-top: .5rem; }
+.refused { color: var(--bad); margin: 0; font-weight: 600; }
+.quote summary { cursor: pointer; }
+.quote pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .5rem 0 0; }
+[hidden] { display: none !important; }
+@media (max-width: 520px) {
+  .heads { display: none; }
+  .line { grid-template-columns: 1fr 1.3fr 1.2fr 40px; }
+  .line .amount { grid-row: 2; grid-column: 1 / -1; text-align: left; font-weight: 600; margin-top: .3rem; }
+}
+</style>
+</head>
+<body>
+<header>
+  <a class="name" href="../">Quodlang</a>
+  <nav>
+    <a href="../playground/">Playground</a>
+    <a href="../tetris/">Tetris</a>
+    <a href="../compare.html">How it differs</a>
+    <a href="../faq.html">FAQ</a>
+    <a href="https://github.com/quod-lang/quodlang/tree/main/examples/quote">Source of this quote</a>
+    <a href="https://github.com/quod-lang/quodlang">GitHub</a>
+  </nav>
+</header>
+<main>
+<h1>A quote with its price proved</h1>
+<p class="lead">Quantity discounts, a client discount, a promo code, a cap, three VAT rates. Whatever you enter, the price follows the rules to the cent. That is proved, not only tested.</p>
+
+<form class="quote" id="quote" autocomplete="off" aria-label="A quote">
+  <div class="tries"><span>Try:</span>
+    <button type="button" data-try="capped">A code cut by the cap</button>
+    <button type="button" data-try="tiers">49 units, then 50</button>
+    <button type="button" data-try="shipping">One cent from free shipping</button>
+  </div>
+  <div>
+    <div class="heads"><span>Quantity</span><span>Unit price, €</span><span>VAT</span><span style="text-align:right">Amount</span><span></span></div>
+    <div id="lines"></div>
+    <p style="margin:.6rem 0 0"><button type="button" id="add">Add a line</button></p>
+  </div>
+  <div class="terms">
+    <label><span>Client</span><select id="client"><option value="Standard">Standard</option><option value="Loyal">Loyal</option><option value="Partner">Partner</option></select></label>
+    <label><span>Date of the order</span><input id="day" type="date"></label>
+    <label><span>Promo code</span><select id="kind"><option value="">None</option><option value="Percent">A percentage</option><option value="Amount">An amount</option></select></label>
+    <label class="code"><span id="valueLabel">Value</span><input id="value" inputmode="decimal"></label>
+    <label class="code"><span>Minimum order, €</span><input id="minimum" inputmode="decimal"></label>
+    <label class="code"><span>Last day</span><input id="last" type="date"></label>
+  </div>
+  <div aria-live="polite">
+    <p class="refused" id="refused">Loading the rules</p>
+    <dl class="bill" id="bill" hidden></dl>
+  </div>
+  <details><summary>What the page asks, and what the proved rules answer</summary><pre id="said"></pre></details>
+</form>
+<noscript><p>The quote needs JavaScript and WebAssembly. The rest of this page can be read without them.</p></noscript>
+<p>The rates and the thresholds are made up for this example.</p>
+
+<h2>What is proved, for every order</h2>
+<ul>
+  <li>The answer is the one the rules give, and there is only one.</li>
+  <li>Not a cent is lost when the discounts are shared between the lines: the parts add up exactly.</li>
+  <li>The part of a line is less than a cent away from its exact proportion.</li>
+  <li>The two discounts never go over 20 % together, and no line goes below zero.</li>
+  <li>One unit more on a line never makes this line cheaper.</li>
+  <li>A promo code that is ignored changes no amount, and the reason given is the true one.</li>
+</ul>
+<p>The rules are written once, in <a href="../">Quod</a>, a language where the compiler proves what each function promises, with the
+Z3 solver: 312 proof obligations here. From them, <code>quod build</code> writes Python, C# and Rust. This page runs the Rust, compiled to
+33 KB of WebAssembly.</p>
+
+<h2>What the proof cannot tell</h2>
+<p><strong>Whether these are the rules you want.</strong> Make shipping free from 310 euros instead of 300, and Quod still proves everything:
+the program follows the new rule just as well. A person has to read the rules. They are the first half of
+<a href="https://github.com/quod-lang/quodlang/blob/main/examples/quote/quote.quod">the file</a>, apart from the calculation, and they look like this:</p>
+<pre><code>// Rule 7: free from 300 euros of goods, or when there is nothing to send
+fn shipping_on(count: int, goods: int) -> int { if count == 0 || goods >= free_from() { 0 } else { 1500 } }</code></pre>
+<p>Some rules also surprise. Goods at 299.99 come to 377.99 with shipping and VAT; goods at 300.00 come to 360.00, because shipping
+becomes free (the third button starts there). No proof is against it: it is what the rule says.</p>
+<p>And this is an example, not tax advice.</p>
+
+<h2>Who does what</h2>
+<table>
+  <thead><tr><th>Quod: written once, proved</th><th>The page: written by hand, tested</th></tr></thead>
+  <tbody>
+    <tr><td>Every amount, in cents</td><td>Reading "2.50" as 250 cents, and writing it back</td></tr>
+    <tr><td>How many units are at each rate</td><td>The sentences around the figures</td></tr>
+    <tr><td>What became of the promo code, and why</td><td>Turning a date into a number of days</td></tr>
+    <tr><td>Which order is refused, and at which line</td><td>Saying that "abc" is not a number</td></tr>
+  </tbody>
+</table>
+<p>The translation is tested too: on 20,001 orders, Python, C#, Rust and this WebAssembly give the same answers as the same rules written
+apart, in plain Python, before the Quod.</p>
+
+<h2>Plant a bug</h2>
+<p>Give the discount of the tier to the whole line, as many price lists do. At 10 euros a unit, 49 units would cost 465.50, and 50 units
+450.00. Quod refuses it: it no longer proves that one unit more never costs less.</p>
+<p>Fourteen bugs are planted this way, one at a time: no VAT on shipping, a code that works after its last day, each part of the discount
+rounded on its own... All are refused.</p>
+
+<div class="buttons">
+  <a class="primary" href="https://github.com/quod-lang/quodlang/tree/main/examples/quote">Read the rules</a>
+  <a href="../playground/">Prove something yourself</a>
+  <a href="https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md">Your first rule, in ten minutes</a>
+</div>
+</main>
+<footer>
+<p>Quod is free software under the Apache 2.0 license.</p>
+</footer>
+<script type="module">
+// This page works out no price: it sends the order to the proved rules, and writes their answer.
+import { engine } from "./engine.js";
+const $ = id => document.getElementById(id);
+const VATS = ["Normal", "Middle", "Reduced"], CLIENTS = ["Standard", "Loyal", "Partner"];
+let quod, vat, client, tiers, freeFrom;
+
+const make = (tag, text = "", props = {}) => Object.assign(document.createElement(tag), { textContent: text }, props);
+
+// "2.5" and "2,50" are 250 cents; undefined if it is not an amount
+function cents(text) {
+  const m = /^(-?)(\d{1,12})(?:[.,](\d{1,2}))?$/.exec(text.trim());
+  return m ? m[1] + BigInt(m[2] + (m[3] ?? "").padEnd(2, "0")) : undefined;
+}
+const whole = text => /^-?\d{1,12}$/.test(text.trim()) ? String(BigInt(text.trim())) : undefined;
+
+function euros(cents) {
+  const digits = String(cents).padStart(3, "0");
+  return digits.slice(0, -2).replace(/\B(?=(\d{3})+$)/g, ",") + "." + digits.slice(-2) + " €";
+}
+const percent = thousandths => String(thousandths / 10) + " %";
+const dayOf = date => date ? String(Date.parse(date + "T00:00:00Z") / 864e5) : undefined;
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
+
+function addLine(quantity = "1", price = "10.00", rate = "Normal") {
+  const line = make("div", "", { className: "line" });
+  const q = make("input", "", { value: quantity, inputMode: "numeric", ariaLabel: "Quantity" });
+  const p = make("input", "", { value: price, inputMode: "decimal", ariaLabel: "Unit price in euros" });
+  const v = make("select", "", { ariaLabel: "VAT" });
+  VATS.forEach((name, i) => v.append(make("option", percent(vat[i]), { value: name })));
+  v.value = rate;
+  const x = make("button", "×", { type: "button", ariaLabel: "Remove this line", onclick: () => { line.remove(); show(); $("add").focus(); } });
+  line.append(q, p, v, make("div", "", { className: "amount" }), x, make("p", "", { className: "why" }));
+  $("lines").append(line);
+  return q;
+}
+
+// The order as text, or the field that cannot be read
+function order() {
+  const bad = [], read = (field, f) => { const r = f(field.value); if (r === undefined) bad.push(field); return r; };
+  const lines = [...$("lines").children].map(l => [read(l.children[0], whole), read(l.children[1], cents), l.children[2].value].join(" "));
+  const kind = $("kind").value;
+  const code = kind ? [kind, read($("value"), kind === "Percent" ? whole : cents), read($("minimum"), cents), read($("last"), dayOf)].join(" ") : "-";
+  const text = [[$("client").value, read($("day"), dayOf), code].join(" "), ...lines].join(";");
+  return { text, bad };
+}
+
+const FATES = {
+  Expired: () => "Ignored: the code ended before the date of the order.",
+  UnderMinimum: s => `Ignored: the order comes to ${euros(s.subtotal)}, under the minimum of the code.`,
+  Applied: () => "On what is left after the client discount.",
+  Capped: s => `The code would give ${euros(s.asked)}. Both discounts together stop at 20 % of the subtotal, ${euros(s.cap)}, so it gives less.`,
+};
+
+function bill(s) {
+  const rows = [];
+  const row = (name, amount, why, className = "") => {
+    const dt = make("dt", name, { className });
+    if (why) dt.append(make("p", why, { className: "why" }));
+    rows.push(dt, make("dd", amount, { className }));
+  };
+  const off = n => n === "0" ? euros(n) : "−" + euros(n);
+  row("Subtotal", euros(s.subtotal), "The lines, quantity discounts included.");
+  row("Client discount", off(s.clientOff), `${$("client").value}: ${percent(client[CLIENTS.indexOf($("client").value)])} of the subtotal.`);
+  if (s.fate !== "NoCode") row("Promo code", off(s.promoOff), FATES[s.fate](s));
+  row("Goods", euros(s.goods), "What is left, before VAT.");
+  row("Shipping", euros(s.shipping), !$("lines").children.length ? "Nothing to send." : s.shipping === "0" ? `Free from ${euros(freeFrom)} of goods.` : `It would be free from ${euros(freeFrom)} of goods.`);
+  s.vat.forEach((amount, i) => {
+    if (amount !== "0") row("VAT at " + percent(vat[i]), euros(amount), "On the lines at this rate, after discounts" + (i || s.shipping === "0" ? "." : ", and on shipping."));
+  });
+  row("Total to pay", euros(s.total), "", "total");
+  $("bill").replaceChildren(...rows);
+}
+
+function refuse(text, field) {
+  $("refused").textContent = text;
+  field?.setAttribute("aria-invalid", "true");
+}
+
+const REFUSALS = {
+  TooManyLines: () => refuse("Refused: a quote has 100 lines at most."),
+  WrongLine: i => refuse(`Refused: line ${i + 1} needs 1 to 10,000 units, at 0 to 10,000 euros.`, $("lines").children[i].children[0]),
+  WrongCode: () => refuse("Refused: a promo code gives 0 to 100 %, or an amount that is not negative, from a minimum that is not negative.", $("value")),
+  TooLarge: () => refuse("Refused: a quote comes to ten million euros at most, before discounts."),
+};
+
+function show() {
+  $("quote").querySelectorAll("[aria-invalid]").forEach(e => e.removeAttribute("aria-invalid"));
+  const kind = $("kind").value;
+  document.querySelectorAll(".code").forEach(e => { e.hidden = !kind; });
+  $("valueLabel").textContent = kind === "Percent" ? "Percentage" : "Amount, €";
+  const { text, bad } = order(), lines = [...$("lines").children];
+  for (const l of lines) l.children[3].textContent = l.children[5].textContent = "";
+  $("bill").hidden = true;
+  $("refused").hidden = false;
+  if (bad.length) {
+    $("said").textContent = "Nothing is asked: the page cannot read a field.";
+    refuse("This is not something the page can read: a whole number, an amount such as 12.50, or a date.", bad[0]);
+    return;
+  }
+  const said = quod.answer(text);
+  $("said").textContent = "asked     " + text + "\nanswered  " + said;
+  const [head, ...rows] = said.split(";"), f = head.split(" ");
+  if (REFUSALS[f[0]]) return REFUSALS[f[0]](Number(f[1]));
+  $("refused").hidden = true;
+  $("bill").hidden = false;
+  rows.forEach((r, i) => {
+    const [amount, share, net] = r.split(" "), l = lines[i];
+    const units = quod.units(Number(l.children[0].value)).map((n, t) => n ? `${n} at ${tiers[t] ? "−" + percent(tiers[t]) : "full price"}` : "").filter(Boolean).join(", ");
+    l.children[3].textContent = euros(amount);
+    l.children[5].textContent = units + (share === "0" ? "." : `. Its part of the discounts is ${euros(share)}, which leaves ${euros(net)}.`);
+  });
+  bill({ subtotal: f[0], clientOff: f[1], fate: f[2], asked: f[3], cap: f[4], promoOff: f[5], goods: f[6], shipping: f[7], vat: f.slice(8, 11), total: f[11] });
+}
+
+const TRIES = {
+  capped: { lines: [["60", "2.50", "Normal"], ["12", "19.90", "Reduced"], ["1", "49.99", "Normal"]], client: "Partner", code: ["Percent", "15", "200.00"] },
+  tiers: { lines: [["49", "10.00", "Normal"], ["50", "10.00", "Normal"]], client: "Standard" },
+  shipping: { lines: [["1", "299.99", "Normal"]], client: "Standard" },
+};
+function set({ lines, client, code }) {
+  $("lines").replaceChildren();
+  lines.forEach(l => addLine(...l));
+  $("client").value = client;
+  $("day").value = $("last").value = today();
+  [$("kind").value, $("value").value, $("minimum").value] = code ?? ["", "10", "0.00"];
+  show();
+}
+
+try {
+  const answer = await fetch("quote.wasm");
+  if (!answer.ok) throw new Error("quote.wasm: " + answer.status);
+  quod = await engine(await answer.arrayBuffer());
+  const rates = quod.rates();
+  vat = rates.slice(0, 3);
+  client = rates.slice(3, 6);
+  tiers = rates.slice(6, 10);
+  freeFrom = rates[10];
+  set(TRIES.capped);
+  $("quote").addEventListener("input", show);
+  $("quote").addEventListener("submit", e => e.preventDefault());
+  $("add").onclick = () => { const q = addLine(); show(); q.focus(); q.select(); };
+  document.querySelectorAll("[data-try]").forEach(b => { b.onclick = () => set(TRIES[b.dataset.try]); });
+} catch (e) {
+  $("refused").textContent = "The rules could not be loaded: " + e.message;
+}
+</script>
+</body>
+</html>

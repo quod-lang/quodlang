@@ -64,6 +64,8 @@ site/playground/
 
 # the rules of the Tetris, built by examples/tetris/web/build.sh (pages.yml)
 site/tetris/tetris.wasm
+# the rules of the quote, built by examples/quote/web/build.sh (pages.yml)
+site/quote/quote.wasm
 
 # tools/runtime.py --keep
 tests/runtime/out/

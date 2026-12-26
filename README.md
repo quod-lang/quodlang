@@ -212,7 +212,7 @@ When a contract must also be watched where the code runs, `quod build --check-re
 | [src/Quod/](src/Quod/) | The first compiler, in **F#**, kept as it was at 1.3 and still tested: parser, type checker, verifier (Z3 through SMT-LIB), completeness check, Python, C# and Rust backends, MCP server |
 | [tests/](tests/) | The compiler's tests (xUnit), among them differential tests of the generated Python and Rust against the evaluator |
 | [spec/](spec/) | The language: [reference](spec/quodlang.md) (what exists, kept up to date), [kernel draft](spec/kernel.md) (where it is going) |
-| [examples/](examples/) | Programs that verify, [programs that must be rejected](examples/bugs/), and [a Tetris with its rules proved](examples/tetris/), in Python, C# and Rust |
+| [examples/](examples/) | Programs that verify, [programs that must be rejected](examples/bugs/), and [a Tetris with its rules proved](examples/tetris/) and [a business quote](examples/quote/), in Python, C# and Rust |
 | [bench/](bench/) | **VerifBench**: Phase 0 (Python vs Dafny, written by agents), and [the six tasks in Quod](bench/quod/), by hand and by an agent |
 
 ## Install and try
