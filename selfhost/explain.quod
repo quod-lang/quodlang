@@ -1,0 +1,786 @@
+// Where the result of an example comes from (`quod examples`): the rule of the contract that applies to the input, the
+// calculation with its values, and the nearest input to which another rule applies. All of it is read in the contract
+// and in the definitions that it calls, never in the code of the function.
+import codegen
+import concrete
+import eval
+import option
+import specs
+import strings
+import typecheck
+import typed
+
+// A condition that holds: as it is written, and with its values. `side` is the same for all the inputs on one side of
+// a comparison.
+struct Fact {
+  side: string,
+  raw: string,
+  filled: string,
+}
+
+// An expression followed through the calls, the conditionals and the matches, down to what gives its value
+struct Origin {
+  e: typed.TExpr,
+  facts: seq<Fact>,
+  is_deep: bool,
+}
+
+// A part of the result: its name ("" for the whole), its value, the calculation, and the conditions met on the way
+struct Step {
+  name: string,
+  value: string,
+  how: string,
+  facts: seq<Fact>,
+  rule: string,
+}
+
+fn value_at(cx: eval.Cx, e: typed.TExpr, env: map<string, eval.Value>) -> option.Option<eval.Value> {
+  match eval.expr(cx, 1000000000, e, env, eval.fresh()) {
+    Ok(v, _) => option.Some(v),
+    _ => option.None,
+  }
+}
+
+fn is_true(cx: eval.Cx, e: typed.TExpr, env: map<string, eval.Value>) -> bool {
+  value_at(cx, e, env) == option.Some(eval.VBool(true))
+}
+
+// --- expressions with their values ---------------------------------------------------------------
+
+// A parameter, or something in it: it is shown as it is written
+fn is_path(e: typed.TExpr) -> bool
+  decreases e
+{
+  match e.kind {
+    KVar(_) => true,
+    KResult => true,
+    KField(a, _, _) => is_path(a),
+    KProj(a, _) => is_path(a),
+    KIndex(a, _) => is_path(a),
+    _ => false,
+  }
+}
+
+fn is_literal(e: typed.TExpr) -> bool {
+  match e.kind { KInt(_) => true, KBool(_) => true, KCons(_, xs) => len(xs) == 0, _ => false }
+}
+
+fn as_literal(data: map<string, typed.Data>, e: typed.TExpr, v: eval.Value) -> typed.TExpr {
+  match v {
+    VInt(n) => e with { kind: typed.KInt(n) },
+    VChar(n) => e with { kind: typed.KInt(n) },
+    VBool(b) => e with { kind: typed.KBool(b) },
+    VData(name, xs) =>
+      if len(xs) > 0 { e }
+      else { match e.ty { TData(n) => if n in data { e with { kind: typed.KCons(eval.case_index(data[n], name, 0), []) } } else { e }, _ => e } },
+    _ => e,
+  }
+}
+
+// The value of an expression in its place, when it is a number, a truth value or a case without fields
+fn literal(cx: eval.Cx, e: typed.TExpr, env: map<string, eval.Value>) -> typed.TExpr {
+  if is_literal(e) { e } else { match value_at(cx, e, env) { Some(v) => as_literal(cx.data, e, v), None => e } }
+}
+
+// The operators kept, the values in the place of the rest: `100 / 2` for `paid / 2`
+fn filled(cx: eval.Cx, e: typed.TExpr, env: map<string, eval.Value>) -> typed.TExpr
+  decreases e, 1, 0
+{
+  match e.kind {
+    KArith(_, _, _) => codegen.rebuilt(e, filled_parts(cx, e, env, 0), ""),
+    KCmp(_, _, _) => codegen.rebuilt(e, filled_parts(cx, e, env, 0), ""),
+    KEq(_, _) => codegen.rebuilt(e, filled_parts(cx, e, env, 0), ""),
+    KNeg(_) => codegen.rebuilt(e, filled_parts(cx, e, env, 0), ""),
+    KToNat(_) => codegen.rebuilt(e, filled_parts(cx, e, env, 0), ""),
+    _ => literal(cx, e, env),
+  }
+}
+
+fn filled_parts(cx: eval.Cx, e: typed.TExpr, env: map<string, eval.Value>, k: nat) -> seq<typed.TExpr>
+  decreases e, 0, codegen.parts(e) - k
+{
+  if k >= codegen.parts(e) { [] } else { [filled(cx, codegen.part(e, k), env)] + filled_parts(cx, e, env, k + 1) }
+}
+
+fn text(cx: eval.Cx, e: typed.TExpr) -> string {
+  typed.shown(typecheck.etext(cx.data, e))
+}
+
+fn name_of_call(e: typed.TExpr) -> string {
+  match e.kind { KCall(g, _) => g, _ => "" }
+}
+
+// The expression, `values` in the place of the names, and `outcome` in that of the result
+fn placed(e: typed.TExpr, values: map<string, typed.TExpr>, outcome: option.Option<typed.TExpr>) -> typed.TExpr
+  decreases e, 1, 0
+{
+  match e.kind {
+    KVar(n) => if n in values { values[n] } else { e },
+    KResult => match outcome { Some(x) => x, None => e },
+    _ => codegen.rebuilt(e, placed_parts(e, values, outcome, 0), name_of_call(e)),
+  }
+}
+
+fn placed_parts(e: typed.TExpr, values: map<string, typed.TExpr>, outcome: option.Option<typed.TExpr>, k: nat) -> seq<typed.TExpr>
+  decreases e, 0, codegen.parts(e) - k
+{
+  if k >= codegen.parts(e) { [] } else { [placed(codegen.part(e, k), values, outcome)] + placed_parts(e, values, outcome, k + 1) }
+}
+
+// What a definition is given: a path as it is written, else its value
+fn handed(cx: eval.Cx, e: typed.TExpr, env: map<string, eval.Value>) -> typed.TExpr {
+  if is_path(e) { e } else { literal(cx, e, env) }
+}
+
+fn all_handed(cx: eval.Cx, e: typed.TExpr, env: map<string, eval.Value>, k: nat) -> seq<typed.TExpr>
+  decreases codegen.parts(e) - k
+{
+  if k >= codegen.parts(e) { [] } else { [handed(cx, codegen.part(e, k), env)] + all_handed(cx, e, env, k + 1) }
+}
+
+// A call replaced by the definition of its function; None for one that has its own contract or calls itself: its name is
+// what a person reads. The names that the definition binds are set apart (`x__`), its arguments may use the same.
+fn opened(cx: eval.Cx, e: typed.TExpr, env: map<string, eval.Value>) -> option.Option<typed.TExpr> {
+  match e.kind {
+    KCall(g, _) =>
+      if !(g in cx.fns) || strings.find(g, ".") >= 0 { option.None }
+      else if len(cx.fns[g].post) > 0 || len(cx.fns[g].cycle) > 0 { option.None }
+      else {
+        match cx.fns[g].body {
+          TExprBody(b) =>
+            option.Some(specs.written(0, specs.Place(cx.fns, specs.values(cx.fns[g].params, all_handed(cx, e, env, 0), 0, map_of([])), "", true, 0, 0), b)),
+          _ => option.None,
+        }
+      },
+    _ => option.None,
+  }
+}
+
+// --- conditions ------------------------------------------------------------------------------------
+
+fn opposite(op: string) -> string {
+  if op == "<" { ">=" } else if op == "<=" { ">" } else if op == ">" { "<=" } else { "<" }
+}
+
+fn plain(cx: eval.Cx, e: typed.TExpr, holds: bool) -> seq<Fact> {
+  let t = text(cx, if holds { e } else { e with { kind: typed.KNot(e) } });
+  [Fact(t, t, t)]
+}
+
+fn comparison(cx: eval.Cx, e: typed.TExpr, env: map<string, eval.Value>) -> seq<Fact> {
+  [Fact(match e.kind { KCmp(op, _, _) => op, _ => "==" }, text(cx, e), text(cx, filled(cx, e, env)))]
+}
+
+// Why a condition is true, or false: the comparisons that settle it, each told as it holds
+fn facts_of(cx: eval.Cx, fuel: nat, e: typed.TExpr, env: map<string, eval.Value>, holds: bool) -> seq<Fact>
+  decreases fuel, 0
+{
+  if fuel == 0 { [] }
+  else {
+    match e.kind {
+      KBool(_) => [],
+      KNot(a) => facts_of(cx, fuel - 1, a, env, !holds),
+      KLogic(op, a, b) =>
+        if op == "&&" || op == "||" {
+          if holds == (op == "&&") { facts_of(cx, fuel - 1, a, env, holds) + facts_of(cx, fuel - 1, b, env, holds) }
+          else { facts_of(cx, fuel - 1, if is_true(cx, a, env) == holds { a } else { b }, env, holds) }
+        }
+        else if op == "==>" {
+          if !holds { facts_of(cx, fuel - 1, a, env, true) + facts_of(cx, fuel - 1, b, env, false) }
+          else if is_true(cx, a, env) { facts_of(cx, fuel - 1, b, env, true) }
+          else { facts_of(cx, fuel - 1, a, env, false) }
+        }
+        else { plain(cx, e, holds) },
+      KCmp(op, a, b) => comparison(cx, if holds { e } else { e with { kind: typed.KCmp(opposite(op), a, b) } }, env),
+      KEq(a, b) =>
+        if holds { comparison(cx, e, env) }
+        else { [Fact("!=", text(cx, a) + " != " + text(cx, b), text(cx, filled(cx, a, env)) + " != " + text(cx, filled(cx, b, env)))] },
+      KCall(_, _) => match opened(cx, e, env) { Some(b) => facts_of(cx, fuel - 1, b, env, holds), None => plain(cx, e, holds) },
+      KMatch(_, _) => followed(cx, fuel - 1, e, env, holds),
+      KIf(_, _, _) => followed(cx, fuel - 1, e, env, holds),
+      _ => plain(cx, e, holds),
+    }
+  }
+}
+
+// The branch that applies: why it does, then why it is true or false
+fn followed(cx: eval.Cx, fuel: nat, e: typed.TExpr, env: map<string, eval.Value>, holds: bool) -> seq<Fact>
+  decreases fuel, 1
+{
+  if fuel == 0 { [] }
+  else {
+    let o = origin(cx, fuel - 1, e, env, [], false);
+    match o.e.kind {
+      KMatch(_, _) => plain(cx, e, holds),
+      KIf(_, _, _) => plain(cx, e, holds),
+      _ => o.facts + facts_of(cx, fuel - 1, o.e, env, holds),
+    }
+  }
+}
+
+fn sides(fs: seq<Fact>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k].side] + sides(fs, k + 1) }
+}
+
+fn raws(fs: seq<Fact>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k].raw] + raws(fs, k + 1) }
+}
+
+fn filled_texts(fs: seq<Fact>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { filled_texts(fs, k + 1, if fs[k].filled == "" || is_among(acc, fs[k].filled, 0) { acc } else { acc + [fs[k].filled] }) }
+}
+
+fn is_among(xs: seq<string>, x: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == x || is_among(xs, x, k + 1))
+}
+
+// --- the calculation -------------------------------------------------------------------------------
+
+// The arm for this case, its names replaced by the fields of the value
+fn arm(cx: eval.Cx, s: typed.TExpr, arms: seq<typed.TArm>, case: nat, tys: seq<typed.Ty>, env: map<string, eval.Value>, k: nat) -> option.Option<typed.TExpr>
+  decreases len(arms) - k
+{
+  if k >= len(arms) { option.None }
+  else if arms[k].case == case { option.Some(placed(arms[k].body, fields_named(cx, s, case, arms[k].names, tys, env, 0, map_of([])), option.None)) }
+  else { arm(cx, s, arms, case, tys, env, k + 1) }
+}
+
+fn fields_named(cx: eval.Cx, s: typed.TExpr, case: nat, names: seq<string>, tys: seq<typed.Ty>, env: map<string, eval.Value>, k: nat, acc: map<string, typed.TExpr>) -> map<string, typed.TExpr>
+  decreases len(names) - k
+{
+  if k >= len(names) || k >= len(tys) { acc }
+  else {
+    let field = typed.TExpr(typed.KField(s, case, k), tys[k], s.start, s.stop);
+    fields_named(cx, s, case, names, tys, env, k + 1, put(acc, names[k], literal(cx, field, env)))
+  }
+}
+
+fn case_met(data: map<string, typed.Data>, t: typed.Ty, v: option.Option<eval.Value>) -> int {
+  match t {
+    TData(n) => match v { Some(x) => match x { VData(name, _) => if n in data { eval.case_index(data[n], name, 0) } else { -1 }, _ => -1 }, None => -1 },
+    _ => -1,
+  }
+}
+
+fn case_tys(data: map<string, typed.Data>, t: typed.Ty, case: nat) -> seq<typed.Ty> {
+  match t { TData(n) => if n in data { if case < len(data[n].cases) { eval.field_tys(data[n].cases[case].fields, 0) } else { [] } } else { [] }, _ => [] }
+}
+
+// The arm of a match that applies, and what was met
+struct Met {
+  body: typed.TExpr,
+  facts: seq<Fact>,
+}
+
+fn met(cx: eval.Cx, s: typed.TExpr, arms: seq<typed.TArm>, case: int, env: map<string, eval.Value>) -> option.Option<Met> {
+  if case < 0 { option.None }
+  else {
+    let said = text(cx, s) + " is " + typed.shown(typecheck.case_label(cx.data, s.ty, case));
+    match arm(cx, s, arms, case, case_tys(cx.data, s.ty, case), env, 0) {
+      None => option.None,
+      Some(b) => option.Some(Met(b, if is_literal(s) { [] } else { [Fact(said, said, said)] })),
+    }
+  }
+}
+
+fn origin(cx: eval.Cx, fuel: nat, e: typed.TExpr, env: map<string, eval.Value>, facts: seq<Fact>, is_deep: bool) -> Origin
+  decreases fuel, 0
+{
+  let here = Origin(e, facts, is_deep);
+  if fuel == 0 { here }
+  else {
+    match e.kind {
+      KToNat(x) => origin(cx, fuel - 1, x, env, facts, is_deep),
+      KIf(c, a, b) =>
+        match value_at(cx, c, env) {
+          None => here,
+          Some(v) => origin(cx, fuel - 1, if v == eval.VBool(true) { a } else { b }, env, facts + facts_of(cx, fuel - 1, c, env, v == eval.VBool(true)), is_deep),
+        },
+      KMatch(s, arms) =>
+        match met(cx, s, arms, case_met(cx.data, s.ty, value_at(cx, s, env)), env) {
+          None => here,
+          Some(m) => origin(cx, fuel - 1, m.body, env, facts + m.facts, is_deep),
+        },
+      KCall(_, _) => match opened(cx, e, env) { Some(b) => origin(cx, fuel - 1, b, env, facts, true), None => here },
+      _ => here,
+    }
+  }
+}
+
+fn is_calculation(e: typed.TExpr) -> bool {
+  match e.kind { KArith(_, _, _) => true, KNeg(_) => true, _ => false }
+}
+
+// How the value is obtained; "" when there is nothing to add to the value
+fn how(cx: eval.Cx, o: Origin, env: map<string, eval.Value>) -> string {
+  if is_literal(o.e) { "" }
+  else if is_calculation(o.e) {
+    let raw = text(cx, o.e);
+    let with_values = text(cx, filled(cx, o.e, env));
+    if o.is_deep || len(raw) > 50 || raw == with_values { with_values } else { raw + " = " + with_values }
+  }
+  else {
+    match o.e.kind {
+      KCall(g, _) => text(cx, codegen.rebuilt(o.e, filled_parts(cx, o.e, env, 0), g)),
+      KSeq(_) => "",
+      KTuple(_) => "",
+      KCons(_, _) => "",
+      _ => text(cx, o.e),
+    }
+  }
+}
+
+// A value short enough for a column: a number, a truth value, a case, a short text; "" for another
+fn short_value(v: option.Option<eval.Value>) -> string {
+  match v {
+    None => "",
+    Some(x) =>
+      match x {
+        VInt(_) => eval.text(x),
+        VBool(_) => eval.text(x),
+        VChar(_) => eval.text(x),
+        VData(name, xs) => if len(xs) == 0 { typed.shown(name) } else { "" },
+        VSeq(xs) => if len(xs) > 0 && len(xs) <= 30 && eval.all_chars(xs, 0) { eval.text(x) } else { "" },
+        _ => "",
+      },
+  }
+}
+
+fn joined(name: string, field: string) -> string {
+  if name == "" { field } else { name + "." + field }
+}
+
+fn field_name(data: map<string, typed.Data>, t: typed.Ty, name: string, case: nat, k: nat) -> string {
+  match t {
+    TData(n) => if n in data { if data[n].is_struct { joined(name, typecheck.field_label(data, t, case, k)) } else { name } } else { name },
+    TTuple(_) => joined(name, strings.int_to_string(k)),
+    _ => name,
+  }
+}
+
+fn case_of(e: typed.TExpr) -> nat {
+  match e.kind { KCons(k, _) => k, _ => 0 }
+}
+
+// The parts of a result that the contract writes as `e`, each with its calculation
+fn steps_of(cx: eval.Cx, fuel: nat, e: typed.TExpr, env: map<string, eval.Value>, name: string, rule: string, given: seq<Fact>) -> seq<Step>
+  decreases fuel, 1, 0
+{
+  if fuel == 0 { [] }
+  else {
+    let o = origin(cx, 40, e, env, given, false);
+    let v = value_at(cx, o.e, env);
+    match o.e.kind {
+      KCons(k, xs) =>
+        if len(xs) == 0 { [Step(name, short_value(v), "", o.facts, rule)] }
+        else {
+          (if len(o.facts) > 0 || rule != "" { [Step(name, typed.shown(typecheck.case_label(cx.data, o.e.ty, k)), "", o.facts, rule)] } else { [] })
+            + parts_steps(cx, fuel - 1, o.e, env, name, 0)
+        },
+      KTuple(_) => parts_steps(cx, fuel - 1, o.e, env, name, 0),
+      _ =>
+        if o.e.ty == typed.TBool && !is_literal(o.e) { [Step(name, short_value(v), "", o.facts + facts_of(cx, 40, o.e, env, v == option.Some(eval.VBool(true))), rule)] }
+        else { [Step(name, short_value(v), how(cx, o, env), o.facts, rule)] },
+    }
+  }
+}
+
+fn parts_steps(cx: eval.Cx, fuel: nat, e: typed.TExpr, env: map<string, eval.Value>, name: string, k: nat) -> seq<Step>
+  decreases fuel, 2, codegen.parts(e) - k
+{
+  if k >= codegen.parts(e) { [] }
+  else { steps_of(cx, fuel, codegen.part(e, k), env, field_name(cx.data, e.ty, name, case_of(e), k), "", []) + parts_steps(cx, fuel, e, env, name, k + 1) }
+}
+
+// The result, or a field of it: its name in the steps
+fn target(data: map<string, typed.Data>, e: typed.TExpr) -> option.Option<string>
+  decreases e
+{
+  match e.kind {
+    KResult => option.Some(""),
+    KField(a, k, i) => match target(data, a) { Some(n) => option.Some(field_name(data, a.ty, n, k, i)), None => option.None },
+    KProj(a, i) => match target(data, a) { Some(n) => option.Some(joined(n, strings.int_to_string(i))), None => option.None },
+    _ => option.None,
+  }
+}
+
+// The text of a condition as the person wrote it when `source` has it (`24 <= hours <= 48`), else as the compiler reads it
+fn written(cx: eval.Cx, source: string, e: typed.TExpr) -> string {
+  if e.start < e.stop && e.stop <= len(source) && strings.find(source[e.start..e.stop], "\n") < 0 { source[e.start..e.stop] } else { text(cx, e) }
+}
+
+fn calls_definition(cx: eval.Cx, e: typed.TExpr) -> bool
+  decreases e, 1, 0
+{
+  (match e.kind { KCall(g, _) => g in cx.fns && len(cx.fns[g].post) == 0 && len(cx.fns[g].cycle) == 0, _ => false }) || any_calls(cx, e, 0)
+}
+
+fn any_calls(cx: eval.Cx, e: typed.TExpr, k: nat) -> bool
+  decreases e, 0, codegen.parts(e) - k
+{
+  k < codegen.parts(e) && (calls_definition(cx, codegen.part(e, k)) || any_calls(cx, e, k + 1))
+}
+
+// What a rule rests on when it names a definition: `31 > 30` for `late(days)`; nothing for one that says it itself
+fn behind(cx: eval.Cx, rule: typed.TExpr, env: map<string, eval.Value>, holds: bool) -> seq<Fact> {
+  if calls_definition(cx, rule) { facts_of(cx, 40, rule, env, holds) } else { [] }
+}
+
+// What an ensures says of the result on this input: `result == E`, or `result.field == E`, under the conditions that hold
+fn told(cx: eval.Cx, fuel: nat, source: string, e: typed.TExpr, env: map<string, eval.Value>, rule: string, given: seq<Fact>) -> seq<Step>
+  decreases fuel
+{
+  if fuel == 0 { [] }
+  else {
+    match e.kind {
+      KLogic(op, a, b) =>
+        if op == "&&" { told(cx, fuel - 1, source, a, env, rule, given) + told(cx, fuel - 1, source, b, env, rule, given) }
+        else if op == "==>" { if is_true(cx, a, env) { told(cx, fuel - 1, source, b, env, written(cx, source, a), behind(cx, a, env, true)) } else { [] } }
+        else if op == "<==>" { equated(cx, a, b, env, rule, given) }
+        else { [] },
+      KEq(a, b) => equated(cx, a, b, env, rule, given),
+      KIf(c, a, b) =>
+        if is_true(cx, c, env) { told(cx, fuel - 1, source, a, env, written(cx, source, c), behind(cx, c, env, true)) }
+        else { told(cx, fuel - 1, source, b, env, "!(" + written(cx, source, c) + ")", behind(cx, c, env, false)) },
+      _ => [],
+    }
+  }
+}
+
+fn equated(cx: eval.Cx, a: typed.TExpr, b: typed.TExpr, env: map<string, eval.Value>, rule: string, given: seq<Fact>) -> seq<Step> {
+  match target(cx.data, a) {
+    Some(n) => steps_of(cx, 8, b, env, n, rule, given),
+    None => match target(cx.data, b) { Some(n) => steps_of(cx, 8, a, env, n, rule, given), None => [] },
+  }
+}
+
+fn steps(cx: eval.Cx, source: string, es: seq<typed.TExpr>, env: map<string, eval.Value>, k: nat) -> seq<Step>
+  decreases len(es) - k
+{
+  if k >= len(es) { [] } else { told(cx, 20, source, es[k], env, "", []) + steps(cx, source, es, env, k + 1) }
+}
+
+// --- a result among others -------------------------------------------------------------------------
+
+// `forall j in lo..hi: before(xs[result], xs[j])`: the condition for the first j that is not the result, and why it holds
+fn compared_with(cx: eval.Cx, e: typed.TExpr, env: map<string, eval.Value>, outcome: eval.Value) -> seq<string> {
+  match e.kind {
+    KQuant(is_all, name, lo, hi, b) =>
+      if !is_all || !is_rule(cx, b, env) { [] }
+      else {
+        match value_at(cx, lo, env) {
+          None => [],
+          Some(l) =>
+            match value_at(cx, hi, env) {
+              None => [],
+              Some(h) =>
+                match l {
+                  VInt(first) => other_than(cx, name, if outcome == l { first + 1 } else { first }, h, lo, b, env, outcome),
+                  _ => [],
+                },
+            },
+        }
+      },
+    _ => [],
+  }
+}
+
+fn other_than(cx: eval.Cx, name: string, i: int, h: eval.Value, lo: typed.TExpr, b: typed.TExpr, env: map<string, eval.Value>, outcome: eval.Value) -> seq<string> {
+  if eval.compare_value(1, eval.VInt(i), h) >= 0 { [] }
+  else { instance(cx, placed(b, put(map_of([]), name, lo with { kind: typed.KInt(i) }), option.Some(lo with { kind: result_kind(outcome) })), env) }
+}
+
+fn result_kind(v: eval.Value) -> typed.TKind {
+  match v { VInt(n) => typed.KInt(n), _ => typed.KResult }
+}
+
+// A call of a definition, or its negation
+fn is_rule(cx: eval.Cx, e: typed.TExpr, env: map<string, eval.Value>) -> bool
+  decreases e
+{
+  match e.kind {
+    KNot(a) => is_rule(cx, a, env),
+    KCall(g, _) => g in cx.fns && len(cx.fns[g].post) == 0 && len(cx.fns[g].cycle) == 0,
+    _ => false,
+  }
+}
+
+fn instance(cx: eval.Cx, e: typed.TExpr, env: map<string, eval.Value>) -> seq<string> {
+  let fs = facts_of(cx, 40, e, env, true);
+  ["since  " + text(cx, e)] + fact_lines(fs, widest(raws(fs, 0), 0, 0), 0)
+}
+
+fn fact_lines(fs: seq<Fact>, width: nat, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else { ["         " + (if fs[k].raw == fs[k].filled { fs[k].raw } else { padded(fs[k].raw, if width > 60 { 60 } else { width }) + "    " + fs[k].filled })] + fact_lines(fs, width, k + 1) }
+}
+
+// The last ensures that says something: the strictest is written last, as a rule
+fn among(cx: eval.Cx, es: seq<typed.TExpr>, env: map<string, eval.Value>, outcome: eval.Value, k: nat) -> seq<string>
+  requires k <= len(es)
+  decreases k
+{
+  if k == 0 { [] }
+  else {
+    let xs = compared_with(cx, es[k - 1], env, outcome);
+    if len(xs) > 0 { xs } else { among(cx, es, env, outcome, k - 1) }
+  }
+}
+
+// --- the nearest input to which another rule applies -------------------------------------------------
+
+// An input changed in one place: what is said of the change, and the value of the whole
+struct Change {
+  said: string,
+  value: eval.Value,
+}
+
+fn other_cases(cs: seq<typed.DCase>, name: string, place: string, k: nat) -> seq<Change>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] }
+  else { (if len(cs[k].fields) == 0 && cs[k].name != name { [Change(place + " = " + typed.shown(cs[k].name), eval.VData(cs[k].name, []))] } else { [] }) + other_cases(cs, name, place, k + 1) }
+}
+
+fn moved(n: int, place: string) -> Change {
+  Change(place + " = " + strings.int_to_string(n), eval.VInt(n))
+}
+
+fn changes(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, v: eval.Value, place: string) -> seq<Change>
+  decreases fuel, 1, 0
+{
+  if fuel == 0 { [] }
+  else {
+    match v {
+      VInt(n) => [moved(n + 1, place), moved(n - 1, place)],
+      VBool(b) => [Change(place + " = " + (if b { "false" } else { "true" }), eval.VBool(!b))],
+      VData(name, xs) =>
+        match t {
+          TData(d) =>
+            if !(d in data) { [] }
+            else {
+              (if len(xs) == 0 { other_cases(data[d].cases, name, place, 0) } else { [] })
+                + field_changes(data, fuel - 1, t, eval.case_index(data[d], name, 0), name, xs, place, 0)
+            },
+          _ => [],
+        },
+      VSeq(xs) => match t { TSeq(e) => if e == typed.TChar { [] } else { item_changes(data, fuel - 1, e, xs, place, 0) }, _ => [] },
+      _ => [],
+    }
+  }
+}
+
+fn field_changes(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, case: nat, name: string, xs: seq<eval.Value>, place: string, k: nat) -> seq<Change>
+  decreases fuel, 2, len(xs) - k
+{
+  let tys = case_tys(data, t, case);
+  if k >= len(xs) || k >= len(tys) { [] }
+  else {
+    fields_back(name, if is_struct(data, t) { "" } else { place }, xs, k, changes(data, fuel, tys[k], xs[k], field_name(data, t, place, case, k)), 0)
+      + field_changes(data, fuel, t, case, name, xs, place, k + 1)
+  }
+}
+
+fn is_struct(data: map<string, typed.Data>, t: typed.Ty) -> bool {
+  match t { TData(n) => n in data && data[n].is_struct, _ => false }
+}
+
+// `whole`: the place of a case of an enum, whose fields have no name: it is said whole
+fn fields_back(name: string, whole: string, xs: seq<eval.Value>, at: nat, cs: seq<Change>, k: nat) -> seq<Change>
+  requires at < len(xs)
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] } else { [said_whole(cs[k], whole, eval.VData(name, xs[..at] + [cs[k].value] + xs[at + 1..]))] + fields_back(name, whole, xs, at, cs, k + 1) }
+}
+
+fn said_whole(c: Change, whole: string, v: eval.Value) -> Change {
+  Change(if whole == "" { c.said } else { whole + " = " + typed.shown(eval.text(v)) }, v)
+}
+
+fn item_changes(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, xs: seq<eval.Value>, place: string, k: nat) -> seq<Change>
+  decreases fuel, 2, len(xs) - k
+{
+  if k >= len(xs) || k >= 3 { [] }
+  else { items_back(xs, k, changes(data, fuel, t, xs[k], place + "[" + strings.int_to_string(k) + "]"), 0) + item_changes(data, fuel, t, xs, place, k + 1) }
+}
+
+fn items_back(xs: seq<eval.Value>, at: nat, cs: seq<Change>, k: nat) -> seq<Change>
+  requires at < len(xs)
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] } else { [Change(cs[k].said, eval.VSeq(xs[..at] + [cs[k].value] + xs[at + 1..]))] + items_back(xs, at, cs, k + 1) }
+}
+
+// Which rules a result went through: two inputs with the same are of the same kind
+fn way(ss: seq<Step>, k: nat) -> string
+  decreases len(ss) - k
+{
+  if k >= len(ss) { "" } else { ss[k].name + ":" + ss[k].rule + ":" + strings.join(sides(ss[k].facts, 0), ";") + "|" + way(ss, k + 1) }
+}
+
+// The way of each part of the result, to look for an example of each
+fn ways(ss: seq<Step>, k: nat) -> seq<string>
+  decreases len(ss) - k
+{
+  if k >= len(ss) { [] } else { (if len(ss[k].facts) == 0 { [] } else { [way([ss[k]], 0)] }) + ways(ss, k + 1) }
+}
+
+// The ways of the result `outcome` of f on `vs`
+fn paths(cx: eval.Cx, f: typed.TFn, vs: seq<eval.Value>, outcome: eval.Value) -> seq<string> {
+  ways(steps(cx, "", f.post, env_of(f, vs, outcome), 0), 0)
+}
+
+fn said_value(ss: seq<Step>, name: string, k: nat) -> string
+  decreases len(ss) - k
+{
+  if k >= len(ss) { "" } else if ss[k].name == name && ss[k].value != "" { ss[k].value } else { said_value(ss, name, k + 1) }
+}
+
+// The parts of the result that a change moves, the last ones first (a total comes last)
+fn moves(old: seq<Step>, new: seq<Step>, k: nat, acc: seq<string>) -> seq<string>
+  requires k <= len(new)
+  decreases k
+{
+  if k == 0 || len(acc) >= 3 { acc }
+  else {
+    let s = new[k - 1];
+    moves(old, new, k - 1, if s.value == "" || said_value(old, s.name, 0) == s.value { acc } else { acc + [(if s.name == "" { "" } else { s.name + " = " }) + s.value] })
+  }
+}
+
+fn conditions_of(s: Step) -> string {
+  let conditions = strings.join(filled_texts(s.facts, 0, []), " && ");
+  if s.rule == "" { conditions } else if conditions == "" { s.rule } else { s.rule + " && " + conditions }
+}
+
+// Why the first part that changed is what it is now
+fn reason(old: seq<Step>, new: seq<Step>, k: nat) -> string
+  decreases len(new) - k
+{
+  if k >= len(new) { "" }
+  else if way([new[k]], 0) == (if k < len(old) { way([old[k]], 0) } else { "" }) { reason(old, new, k + 1) }
+  else { conditions_of(new[k]) }
+}
+
+fn env_of(f: typed.TFn, vs: seq<eval.Value>, outcome: eval.Value) -> map<string, eval.Value> {
+  put(eval.param_env(f.params, vs, 0, map_of([])), "result", outcome)
+}
+
+// What f gives on an input; None when its requires refuse it, or when it takes too long
+fn ran(cx: eval.Cx, f: typed.TFn, vs: seq<eval.Value>) -> option.Option<eval.Value> {
+  if !concrete.requires_true(cx, f.pre, 0, eval.param_env(f.params, vs, 0, map_of([])), eval.fresh()).holds { option.None }
+  else { match eval.run(cx with { checking: true, limit: 100000 }, 1000000000, f, vs, eval.fresh()) { Ok(v, _) => option.Some(v), _ => option.None } }
+}
+
+fn first_change(cx: eval.Cx, source: string, f: typed.TFn, vs: seq<eval.Value>, at: nat, old: seq<Step>, cs: seq<Change>, k: nat) -> seq<string>
+  requires at < len(vs) && at < len(f.params)
+  decreases len(cs) - k
+{
+  if k >= len(cs) || k >= 40 { [] }
+  else {
+    let xs = vs[..at] + [cs[k].value] + vs[at + 1..];
+    let new: seq<Step> = if !eval.fits(cx.data, 100, f.params[at].ty, cs[k].value) { [] } else { match ran(cx, f, xs) { Some(v) => steps(cx, source, f.post, env_of(f, xs, v), 0), None => [] } };
+    let ms = moves(old, new, len(new), []);
+    if len(ms) == 0 || way(old, 0) == way(new, 0) { first_change(cx, source, f, vs, at, old, cs, k + 1) }
+    else {
+      let why = reason(old, new, 0);
+      ["near   " + cs[k].said + "  ->  " + strings.join(ms, ", ") + (if why == "" { "" } else { "    since " + why })]
+    }
+  }
+}
+
+fn near(cx: eval.Cx, source: string, f: typed.TFn, vs: seq<eval.Value>, old: seq<Step>, k: nat) -> seq<string>
+  decreases len(vs) - k
+{
+  if k >= len(vs) || k >= len(f.params) { [] }
+  else {
+    let xs = first_change(cx, source, f, vs, k, old, changes(cx.data, 6, f.params[k].ty, vs[k], f.params[k].name), 0);
+    if len(xs) > 0 { xs } else { near(cx, source, f, vs, old, k + 1) }
+  }
+}
+
+// --- as lines --------------------------------------------------------------------------------------
+
+fn widest(xs: seq<string>, k: nat, most: nat) -> nat
+  decreases len(xs) - k
+{
+  if k >= len(xs) { most } else { widest(xs, k + 1, if len(xs[k]) > most { len(xs[k]) } else { most }) }
+}
+
+fn padded(s: string, width: nat) -> string
+  decreases width - len(s)
+{
+  if len(s) >= width { s } else { padded(s + " ", width) }
+}
+
+fn right(s: string, width: nat) -> string
+  decreases width - len(s)
+{
+  if len(s) >= width { s } else { right(" " + s, width) }
+}
+
+fn explained(s: Step) -> string {
+  let since = conditions_of(s);
+  if since == "" { s.how } else if s.how == "" { "since " + since } else { s.how + ", since " + since }
+}
+
+fn names_of(ss: seq<Step>, k: nat) -> seq<string>
+  decreases len(ss) - k
+{
+  if k >= len(ss) { [] } else { [ss[k].name] + names_of(ss, k + 1) }
+}
+
+fn values_of(ss: seq<Step>, k: nat) -> seq<string>
+  decreases len(ss) - k
+{
+  if k >= len(ss) { [] } else { [ss[k].value] + values_of(ss, k + 1) }
+}
+
+fn table(ss: seq<Step>, wide: nat, tall: nat, k: nat) -> seq<string>
+  decreases len(ss) - k
+{
+  if k >= len(ss) { [] }
+  else if k >= 20 { ["(" + strings.int_to_string(len(ss) - k) + " more)"] }
+  else { [padded(if ss[k].name == "" { "result" } else { ss[k].name }, wide) + "  " + right(ss[k].value, tall) + "  " + explained(ss[k])] + table(ss, wide, tall, k + 1) }
+}
+
+// One result that is one value: the rule, then the calculation
+fn single(s: Step) -> seq<string> {
+  let conditions = strings.join(filled_texts(s.facts, 0, []), " && ");
+  (if s.rule == "" { [] } else { ["rule   " + s.rule] })
+    + (if conditions == "" { [] } else { ["since  " + conditions] })
+    + (if s.how == "" || s.how == s.value { [] } else { ["value  " + s.how + (if s.value == "" { "" } else { " = " + s.value })] })
+}
+
+fn trimmed(s: string) -> string
+  decreases len(s)
+{
+  if len(s) > 0 && s[len(s) - 1] == ' ' { trimmed(s[..len(s) - 1]) } else { s }
+}
+
+fn all_trimmed(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [trimmed(xs[k])] + all_trimmed(xs, k + 1) }
+}
+
+// Where the result `outcome` of f on `vs` comes from, as lines; [] when the contract shows no more than the result
+fn lines(cx: eval.Cx, source: string, f: typed.TFn, vs: seq<eval.Value>, outcome: eval.Value) -> seq<string> {
+  let env = env_of(f, vs, outcome);
+  let ss = steps(cx, source, f.post, env, 0);
+  if len(ss) == 0 { among(cx, f.post, env, outcome, len(f.post)) }
+  else {
+    all_trimmed((if len(ss) == 1 && ss[0].name == "" { single(ss[0]) } else { table(ss, widest(names_of(ss, 0), 0, 6), widest(values_of(ss, 0), 0, 0), 0) })
+                + near(cx, source, f, vs, ss, 0), 0)
+  }
+}

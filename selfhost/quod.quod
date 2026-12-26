@@ -9,6 +9,7 @@ import codegen
 import smt
 import concrete
 import examples
+import explain
 import style
 import capabilities
 import json

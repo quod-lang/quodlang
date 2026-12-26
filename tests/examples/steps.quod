@@ -1,0 +1,71 @@
+// Where a result comes from: a calculation in several steps, each a field of the result, through the definitions that
+// the contract calls. A discount that brings the goods under 300 makes the shipping due.
+enum Client { Standard, Loyal, Partner }
+
+enum Gift { Percent(nat), Amount(nat) }
+
+enum Code { NoCode, Coded(Gift, int) }
+
+enum Fate { None_given, Expired, Capped, Applied }
+
+struct Order { client: Client, code: Code, goods: nat, day: int }
+
+struct Sums { client_off: int, fate: Fate, code_off: int, left: int, shipping: int, total: int }
+
+fn client_rate(c: Client) -> nat { match c { Standard => 0, Loyal => 3, Partner => 8 } }
+
+fn client_part(o: Order) -> int { o.goods * client_rate(o.client) / 100 }
+
+fn cap(goods: nat) -> int { goods / 5 }
+
+fn is_late(c: Code, day: int) -> bool { match c { NoCode => false, Coded(_, last) => day > last } }
+
+fn asked(c: Code, day: int, left: int) -> int {
+  match c {
+    NoCode => 0,
+    Coded(gift, _) => if is_late(c, day) { 0 } else { match gift { Percent(n) => left * n / 100, Amount(a) => a } },
+  }
+}
+
+fn gives(o: Order) -> int { asked(o.code, o.day, o.goods - client_part(o)) }
+
+fn is_over(o: Order) -> bool { client_part(o) + gives(o) > cap(o.goods) }
+
+fn code_part(o: Order) -> int { if is_over(o) { cap(o.goods) - client_part(o) } else { gives(o) } }
+
+fn fate_of(o: Order) -> Fate {
+  match o.code { NoCode => None_given, Coded(_, _) => if is_late(o.code, o.day) { Expired } else if is_over(o) { Capped } else { Applied } }
+}
+
+fn left_of(o: Order) -> int { o.goods - (client_part(o) + code_part(o)) }
+
+fn shipping_on(goods: int) -> int { if goods == 0 || goods >= 300 { 0 } else { 15 } }
+
+fn price(o: Order) -> Sums
+  ensures result == Sums(client_part(o), fate_of(o), code_part(o), left_of(o), shipping_on(left_of(o)), left_of(o) + shipping_on(left_of(o)))
+{
+  let c = client_part(o);
+  let p = code_part(o);
+  let left = o.goods - (c + p);
+  let s = shipping_on(left);
+  Sums(c, fate_of(o), p, left, s, left + s)
+}
+
+// The same said field by field
+struct Pay { base: int, extra: int, total: int }
+
+fn pay(hours: nat, rate: nat) -> Pay
+  ensures result.base == (if hours > 35 { 35 } else { hours }) * rate
+  ensures hours > 35 ==> result.extra == (hours - 35) * rate * 5 / 4
+  ensures hours <= 35 ==> result.extra == 0
+  ensures result.total == result.base + result.extra
+{
+  let b = (if hours > 35 { 35 } else { hours }) * rate;
+  let e = if hours > 35 { (hours - 35) * rate * 5 / 4 } else { 0 };
+  Pay(b, e, b + e)
+}
+
+fn is_open(day: nat, hour: nat) -> bool
+  requires day < 7 && hour < 24
+  ensures result <==> (day < 5 && 9 <= hour && hour < 18)
+{ day < 5 && 9 <= hour && hour < 18 }

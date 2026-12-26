@@ -672,17 +672,29 @@ fn refund(paid: nat, hours: nat) -> nat
   ensures 24 <= hours <= 48 ==> result == paid / 2
   ensures hours < 24 ==> result == 0
     paid = 100, hours = 24  ->  50     at the edge of 24 <= hours
+        rule   24 <= hours <= 48
+        value  paid / 2 = 100 / 2 = 50
+        near   hours = 23  ->  0    since hours < 24
+
     paid = 100, hours = 48  ->  50     at the edge of hours > 48
-    paid = 100, hours = 49  ->  100
-    paid = 100, hours = 23  ->  0
-    paid = 100, hours = 0   ->  0      at the lower bound of hours
+        rule   24 <= hours <= 48
+        value  paid / 2 = 100 / 2 = 50
+        near   hours = 49  ->  100    since hours > 48
+    ...
     (other cases are not shown: --function refund shows up to 20 examples)
 ```
 
-Un remboursement demandé 48 heures avant devait-il être total ? La deuxième ligne répond.
+Un remboursement demandé 48 heures avant devait-il être total ? Le deuxième exemple répond.
 
-- **Les entrées sont aux bords** des comparaisons du contrat, là où les deux côtés sont égaux (`hours == 48`, ou le dernier jour d'un séjour égal au premier d'un autre), puis de chaque côté, puis à 0 pour un paramètre `nat` (le premier indice, un prix nul), puis d'autres combinaisons de ce que le contrat teste. Les définitions des fonctions du programme que le contrat appelle sont regardées aussi.
+- **Les entrées sont aux bords** des comparaisons du contrat, là où les deux côtés sont égaux (`hours == 48`, ou le dernier jour d'un séjour égal au premier d'un autre), puis de chaque côté, puis à 0 pour un paramètre `nat` (le premier indice, un prix nul), puis d'autres combinaisons de ce que le contrat teste, les chemins les plus rares dans ses définitions d'abord (*nouveau en 1.9*) : un code expiré, une remise qui atteint son plafond. Les définitions des fonctions du programme que le contrat appelle sont regardées aussi.
 - **Les structs sont montrées avec leurs champs** (*nouveau dans la 1.7*) : `Line(price: 2, count: 10)`. Quand elles ne tiennent pas sur une ligne, chacune a la sienne : `team[0] = Person(trainee: true, this_week: 3, last_day: 1)`. Quand une règle est sous un quantificateur d'un `ensures` (`forall j in 0..len(team): !before(team[j], team[result])`), ce qui décide dans `before` est regardé aussi : un exemple pour les jours de la semaine, un autre pour deux personnes à égalité.
+- **Chaque résultat dit d'où il vient** (*nouveau en 1.9*), et tout est calculé à partir du contrat et des définitions qu'il appelle :
+  - `rule` est la condition de la clause qui s'applique, `value` son calcul, tel qu'il est écrit puis avec les valeurs ;
+  - `since` donne les comparaisons qui ont décidé, jusque dans les définitions : `since 2 != 0 && 2 < 300` ;
+  - un résultat à plusieurs champs a une ligne pour chacun : sa valeur, son calcul, ses conditions ;
+  - pour un choix dans une liste (`forall j in 0..result: before(team[result], team[j])`), la comparaison avec un autre élément, critère par critère ;
+  - `near` est une entrée qui diffère en un seul endroit (un nombre à un près, un autre cas d'un enum) et à laquelle une autre règle s'applique, avec ce qui change dans le résultat. Pas de telle ligne : aucune n'a été trouvée, ce qui ne prouve pas qu'il n'y en a pas.
+  Un contrat qui énonce des propriétés de son résultat (une liste triée, un arrondi) n'a pas de calcul à montrer. Dans le JSON, ces lignes sont dans `from`.
 - **Le programme est d'abord vérifié**, et un programme qui ne l'est pas n'a pas d'exemples : ce seraient les résultats du code, pas ceux du contrat. Un contrat complet n'accepte aucun autre résultat ; sous un `loose`, la page dit qu'il en accepte d'autres.
 - **Cinq exemples au plus par fonction**, pour celles du fichier qui ont un `ensures` et ne sont pas privées ; `--function NOM` en montre jusqu'à 20 pour l'une d'elles. Ce qui manque est dit : des bords ou des cas non montrés, un `ensures` dont aucun exemple ne remplit la condition (`no example for ensures #1`), une fonction qui utilise une capacité.
 - **Le choix est une recherche, pas une preuve :** les exemples montrent ce que dit le contrat sur ces entrées, et une règle que personne n'a écrite n'y apparaît pas.
