@@ -904,23 +904,26 @@ fn at(xs: seq<Value>, k: nat) -> Value {
 // An operation on one or two values (three for a slice, see ev_slice): they are given to it as they are. A list of them,
 // built and read again for each operation, was half the time of a run.
 fn ev_sides(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
-  requires parts(e) == 1 || parts(e) == 2
   decreases fuel, e, 0, 0
 {
-  match expr(cx, fuel, part(e, 0), env, ev) {
-    Ok(a, ev1) =>
-      if parts(e) < 2 { of_sides(cx, e, a, VBool(false), ev1) }
-      else {
-        match expr(cx, fuel, part(e, 1), env, ev1) {
-          Ok(b, ev2) => of_sides(cx, e, a, b, ev2),
-          Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
-          Cannot(w_, e_) => Cannot(w_, e_),
-          Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
-        }
-      },
-    Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
-    Cannot(w_, e_) => Cannot(w_, e_),
-    Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+  // not a requires: expr would have to prove it at each of its calls, which took a minute
+  if parts(e) < 1 { Cannot("not an operation", ev) }
+  else {
+    match expr(cx, fuel, part(e, 0), env, ev) {
+      Ok(a, ev1) =>
+        if parts(e) < 2 { of_sides(cx, e, a, VBool(false), ev1) }
+        else {
+          match expr(cx, fuel, part(e, 1), env, ev1) {
+            Ok(b, ev2) => of_sides(cx, e, a, b, ev2),
+            Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+            Cannot(w_, e_) => Cannot(w_, e_),
+            Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+          }
+        },
+      Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+      Cannot(w_, e_) => Cannot(w_, e_),
+      Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+    }
   }
 }
 
