@@ -132,22 +132,24 @@ fn calls_of_fn(f: tree.FnDecl) -> seq<string> {
 // --- names as a file writes them ---------------------------------------------------------------
 
 // A renaming: the names of a module without their `m.` (strip), or the names of the module m
-// given their `m.` when the program has them (qualify).
+// given their `m.` when the program has them (qualify), or `names` with `ending` after each (diff.quod).
 struct Ren {
   strip: string,
   qualify: string,
   names: set<string>,
+  ending: string,
 }
 
 fn renamed(r: Ren, n: string) -> string {
-  if len(r.strip) > 0 && strings.starts_with(n, r.strip) { n[len(r.strip)..] }
+  if len(r.ending) > 0 { if n in r.names { n + r.ending } else { n } }
+  else if len(r.strip) > 0 && strings.starts_with(n, r.strip) { n[len(r.strip)..] }
   else if len(r.qualify) > 0 && strings.find(n, ".") < 0 && (r.qualify + "." + n) in r.names { r.qualify + "." + n }
   else { n }
 }
 
 // A call read back from a lock: `rate.price(base)`, where no module has this function, calls it on `rate`.
 fn on_value(r: Ren, g: string) -> bool {
-  len(r.strip) == 0 && strings.find(g, ".") > 0 && !(g in r.names)
+  len(r.strip) == 0 && len(r.ending) == 0 && strings.find(g, ".") > 0 && !(g in r.names)
 }
 
 fn ren_ty(fuel: nat, r: Ren, t: tree.Ty) -> tree.Ty
@@ -301,20 +303,21 @@ fn base_of(name: string) -> string {
 // A function with every name of its module m written as the module's file writes it (without `m.`)
 fn localize(m: string, f: tree.FnDecl) -> tree.FnDecl {
   if len(m) == 0 { f }
-  else {
-    let r = Ren(m + ".", "", set_of([]));
-    f with {
-      name: renamed(r, f.name),
-      run_by: ren_name_opt(r, f.run_by),
-      params: ren_params(r, f.params, 0),
-      ret: ren_ty(deep(), r, f.ret),
-      pre: ren_all(deep(), r, f.pre, 0),
-      post: ren_all(deep(), r, f.post, 0),
-      props: ren_all(deep(), r, f.props, 0),
-      relax: ren_relax(r, f.relax),
-      measure: ren_opt(deep(), r, f.measure),
-      body: match f.body { ExprBody(x) => tree.ExprBody(ren_expr(deep(), r, x)), StmtBody(items) => tree.StmtBody(ren_stmts(deep(), r, items, 0)) },
-    }
+  else { with_names(Ren(m + ".", "", set_of([]), ""), f) }
+}
+
+fn with_names(r: Ren, f: tree.FnDecl) -> tree.FnDecl {
+  f with {
+    name: renamed(r, f.name),
+    run_by: ren_name_opt(r, f.run_by),
+    params: ren_params(r, f.params, 0),
+    ret: ren_ty(deep(), r, f.ret),
+    pre: ren_all(deep(), r, f.pre, 0),
+    post: ren_all(deep(), r, f.post, 0),
+    props: ren_all(deep(), r, f.props, 0),
+    relax: ren_relax(r, f.relax),
+    measure: ren_opt(deep(), r, f.measure),
+    body: match f.body { ExprBody(x) => tree.ExprBody(ren_expr(deep(), r, x)), StmtBody(items) => tree.StmtBody(ren_stmts(deep(), r, items, 0)) },
   }
 }
 
@@ -796,57 +799,57 @@ fn result_name() -> string {
   "result__"
 }
 
-fn with_result(fuel: nat, e: tree.Expr) -> tree.Expr
+fn with_result(fuel: nat, name: string, e: tree.Expr) -> tree.Expr
   decreases fuel, 0
 {
   if fuel == 0 { e }
   else {
     let f = fuel - 1;
     e with { kind: match e.kind {
-      EResult => tree.EVar(result_name()),
-      ESeq(xs) => tree.ESeq(with_result_all(f, xs, 0)),
-      ETuple(xs) => tree.ETuple(with_result_all(f, xs, 0)),
-      EIndex(a, b) => tree.EIndex(with_result(f, a), with_result(f, b)),
-      ESlice(a, b, c) => tree.ESlice(with_result(f, a), with_result_opt(f, b), with_result_opt(f, c)),
-      EProj(a, k) => tree.EProj(with_result(f, a), k),
-      EField(a, n) => tree.EField(with_result(f, a), n),
-      EWith(a, ns, vs) => tree.EWith(with_result(f, a), ns, with_result_all(f, vs, 0)),
-      EMatch(a, arms) => tree.EMatch(with_result(f, a), with_result_arms(f, arms, 0)),
-      ECall(g, args) => tree.ECall(g, with_result_all(f, args, 0)),
-      EUnary(op, a) => tree.EUnary(op, with_result(f, a)),
-      EBinary(op, a, b) => tree.EBinary(op, with_result(f, a), with_result(f, b)),
-      EIf(a, b, c) => tree.EIf(with_result(f, a), with_result(f, b), with_result(f, c)),
-      EQuant(q, v, a, b, c) => tree.EQuant(q, v, with_result(f, a), with_result(f, b), with_result(f, c)),
-      EMember(a, b) => tree.EMember(with_result(f, a), with_result(f, b)),
-      EQuantIn(q, v, a, b) => tree.EQuantIn(q, v, with_result(f, a), with_result(f, b)),
+      EResult => tree.EVar(name),
+      ESeq(xs) => tree.ESeq(with_result_all(f, name, xs, 0)),
+      ETuple(xs) => tree.ETuple(with_result_all(f, name, xs, 0)),
+      EIndex(a, b) => tree.EIndex(with_result(f, name, a), with_result(f, name, b)),
+      ESlice(a, b, c) => tree.ESlice(with_result(f, name, a), with_result_opt(f, name, b), with_result_opt(f, name, c)),
+      EProj(a, k) => tree.EProj(with_result(f, name, a), k),
+      EField(a, n) => tree.EField(with_result(f, name, a), n),
+      EWith(a, ns, vs) => tree.EWith(with_result(f, name, a), ns, with_result_all(f, name, vs, 0)),
+      EMatch(a, arms) => tree.EMatch(with_result(f, name, a), with_result_arms(f, name, arms, 0)),
+      ECall(g, args) => tree.ECall(g, with_result_all(f, name, args, 0)),
+      EUnary(op, a) => tree.EUnary(op, with_result(f, name, a)),
+      EBinary(op, a, b) => tree.EBinary(op, with_result(f, name, a), with_result(f, name, b)),
+      EIf(a, b, c) => tree.EIf(with_result(f, name, a), with_result(f, name, b), with_result(f, name, c)),
+      EQuant(q, v, a, b, c) => tree.EQuant(q, v, with_result(f, name, a), with_result(f, name, b), with_result(f, name, c)),
+      EMember(a, b) => tree.EMember(with_result(f, name, a), with_result(f, name, b)),
+      EQuantIn(q, v, a, b) => tree.EQuantIn(q, v, with_result(f, name, a), with_result(f, name, b)),
       _ => e.kind,
     } }
   }
 }
 
-fn with_result_opt(fuel: nat, x: option.Option<tree.Expr>) -> option.Option<tree.Expr>
+fn with_result_opt(fuel: nat, name: string, x: option.Option<tree.Expr>) -> option.Option<tree.Expr>
   decreases fuel, 1
 {
   match x {
-    Some(e) => option.Some(with_result(fuel, e)),
+    Some(e) => option.Some(with_result(fuel, name, e)),
     None => option.None,
   }
 }
 
-fn with_result_all(fuel: nat, xs: seq<tree.Expr>, k: nat) -> seq<tree.Expr>
+fn with_result_all(fuel: nat, name: string, xs: seq<tree.Expr>, k: nat) -> seq<tree.Expr>
   decreases fuel, 1, len(xs) - k
 {
-  if k >= len(xs) { [] } else { [with_result(fuel, xs[k])] + with_result_all(fuel, xs, k + 1) }
+  if k >= len(xs) { [] } else { [with_result(fuel, name, xs[k])] + with_result_all(fuel, name, xs, k + 1) }
 }
 
-fn with_result_arms(fuel: nat, arms: seq<tree.Arm>, k: nat) -> seq<tree.Arm>
+fn with_result_arms(fuel: nat, name: string, arms: seq<tree.Arm>, k: nat) -> seq<tree.Arm>
   decreases fuel, 1, len(arms) - k
 {
-  if k >= len(arms) { [] } else { [arms[k] with { body: with_result(fuel, arms[k].body) }] + with_result_arms(fuel, arms, k + 1) }
+  if k >= len(arms) { [] } else { [arms[k] with { body: with_result(fuel, name, arms[k].body) }] + with_result_arms(fuel, name, arms, k + 1) }
 }
 
 fn results_of(xs: seq<tree.Expr>) -> seq<tree.Expr> {
-  with_result_all(deep(), xs, 0)
+  with_result_all(deep(), result_name(), xs, 0)
 }
 
 // One expression, the whole text (Parser.parseExpression): None if it does not read as one
@@ -943,7 +946,7 @@ fn proposal_of(names: set<string>, sealed: seq<string>, now: seq<string>, f: tre
     || closed(head_or_empty(contract_part(sealed, 0))) != closed(head_or_empty(contract_part(now, 0)))
     || (len(contract_part(sealed, 0)) == 0) != (len(contract_part(now, 0)) == 0) { option.None }
   else {
-    let r = Ren("", module_of(f.name), names);
+    let r = Ren("", module_of(f.name), names, "");
     match read_clauses(r, clauses_of("requires", contract_part(sealed, 0), 0), 0, []) {
       Some(rs) =>
         match read_clauses(r, promised_text(f, sealed), 0, []) {

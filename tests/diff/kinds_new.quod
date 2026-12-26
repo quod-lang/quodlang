@@ -1,0 +1,36 @@
+// kinds.quod, each function changed in its own way (kept is not)
+fn cut(xs: seq<int>, most: int) -> seq<int>
+  requires most >= 0
+  ensures len(result) == len(xs)
+  ensures forall i in 0..len(xs): result[i] == (if xs[i] >= most { most } else { xs[i] })
+{
+  let mut out: seq<int> = [];
+  let mut k: nat = 0;
+  while k < len(xs)
+    invariant k <= len(xs) && len(out) == k
+    invariant forall i in 0..k: out[i] == (if xs[i] >= most { most } else { xs[i] })
+    decreases len(xs) - k
+  {
+    out = out + [if xs[k] > most { most } else { xs[k] }];
+    k = k + 1;
+  }
+  return out;
+}
+
+fn half(n: int) -> int
+  requires n >= 10
+  ensures result == n / 2
+{ n / 2 }
+
+fn gone(n: int, m: int) -> int
+  ensures result == n
+{ n }
+
+fn any(n: int) -> int
+  ensures result >= n - 1
+  loose (a, b) => true
+{ n }
+
+fn kept(n: int) -> int
+  ensures result == n + 1
+{ n + 1 }

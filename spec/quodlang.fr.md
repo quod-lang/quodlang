@@ -662,6 +662,34 @@ dans le JSON (`"kind": "contract"`) :
 
 Les lemmes ne sont pas classés : leur `ensures` est ce qu'ils prouvent.
 
+## Ce qui change entre deux versions
+
+*Nouveau après la 1.10.* `quod diff ancien.quod nouveau.quod` compare les contrats de deux versions d'un programme, et dit quels résultats changent. Ici le plafond des remises passe de 20 % à 25 %, et une commande devient plus chère : avec deux de remise en plus, elle n'a plus la livraison gratuite.
+
+```
+quod diff old.quod new.quod
+
+price: the result changes
+    o = Order(client: Loyal, code: Coded(Amount(66), 11), goods: 375, day: 2)
+        fate      Capped  ->  Applied
+        code_off  64      ->  66
+        left      300     ->  298
+        shipping  0       ->  15
+        total     300     ->  313
+    ...
+    total is lower for some inputs and higher for others
+    (examples: other inputs may change in other ways)
+```
+
+Chaque fonction qui a un `ensures` est dite, puis chaque définition réécrite. Une fonction a l'une de ces réponses :
+
+- **the result changes** (ou les entrées qu'elle accepte), avec des entrées, et chaque partie des deux résultats qui n'est pas la même. Les entrées sont cherchées près des comparaisons des deux versions. Ce sont des exemples : la liste de ce qui change n'est pas complète.
+- **nothing changes** : le contrat et les définitions qu'il utilise sont les mêmes, ou z3 a prouvé que les deux contrats donnent le même résultat pour toute entrée que les deux acceptent, et acceptent les mêmes entrées.
+- **not decided** : aucune entrée trouvée, et rien n'est prouvé.
+- **not compared** : la signature n'est pas la même, le contrat est `loose`, ou la fonction utilise une capacité.
+
+Ce sont les contrats qui sont comparés : une boucle écrite autrement n'est pas une difficulté. Que le code de chaque fichier respecte ses contrats, c'est à `quod check` de le dire : une réponse vaut pour deux fichiers qu'il vérifie. Les deux fichiers doivent avoir les mêmes types, et aucune interface. Le sceau n'est pas regardé : le nouveau fichier peut avoir un contrat que `quod check` refuse parce qu'il n'est plus celui qui est scellé.
+
 ## Exemples d'un contrat
 
 Un contrat peut être complet, prouvé, et dire quand même la mauvaise règle. `quod examples fichier.quod` (`quod_examples` par MCP) montre ce que dit chaque contrat sur quelques entrées, pour la personne qui l'approuve :
@@ -766,6 +794,7 @@ quod run fichier.quod [--function NOM] [--files DOSSIER] [--allow-program NOM=CH
 quod run fichier.quod --function NOM -- VALEURS   # vérifie, puis appelle NOM avec une valeur par paramètre, et affiche ce qu'elle rend
 quod seal fichier.quod [--fn NOM]... [--remove NOM]... [--lock FICHIER] [--accept]   # une personne enregistre les contrats dans contracts.lock (voir Contrats scellés) ; check, build, run et mcp refusent alors un contrat qui n'est ni le contrat scellé ni un raffinement prouvé ; --accept ne scelle que les propositions prouvées ; --lock FICHIER nomme le fichier de scellé
 quod examples fichier.quod [--function NOM] [--json]   # vérifie, puis montre ce que dit chaque contrat, sur des entrées aux bords de ses comparaisons
+quod diff ancien.quod nouveau.quod [--function NOM] [--json]   # dit quels résultats changent entre deux versions d'un programme (voir Ce qui change entre deux versions) ; code de sortie 0 quand rien ne change, 1 quand quelque chose change ou n'est pas décidé, 2 quand les fichiers ne peuvent pas être comparés
 quod mcp [--require-contracts] [--lock FICHIER]  # vérification, compilation, exécution, exemples et référence, servies à un agent IA (MCP, stdio)
 quod reference [SECTION]   # la référence du langage, ou l'une de ses sections
 quod contract fichier.quod cas.json --function NOM   # évalue un contrat sur des arguments et des résultats donnés

@@ -7,6 +7,8 @@ import clock
 import codegen
 import console
 import csharp
+import diff
+import eval
 import examples
 import files
 import generate
@@ -766,6 +768,122 @@ fn examples_out(w: World, o: cli.Opts, ps: option.Result<seq<examples.Page>, str
   }
 }
 
+// --- diff --------------------------------------------------------------------------------------
+
+// One of the two programs, loaded and type-checked. It is not proved: the contracts are compared, and quod check says
+// whether the code keeps them. The seal is not looked at, for a contract that no longer matches it is what a person
+// wants to see here.
+struct Side {
+  loaded: check.Loaded,
+  settings: check.Settings,
+}
+
+fn side_of(f: files.Files, w: World, o: cli.Opts, path: string) -> (files.Files, option.Result<Side, Out>) {
+  let t = read_program(f, w, path);
+  match t.1 {
+    Err(why) => { return (t.0, option.Err(failed(why, 2))); }
+    Ok(text) => {
+      let x = prepared(t.0, w, asked(o with { lock: option.None }, path, text) with { cached: false });
+      return (x.0, side_loaded(w, o, x.1, x.2 with { lock: option.None }));
+    }
+  }
+}
+
+fn side_loaded(w: World, o: cli.Opts, src: check.Sources, s: check.Settings) -> option.Result<Side, Out> {
+  match check.opened(src, s with { skip_proofs: true }) {
+    Open(_) => option.Err(failed("error: " + src.path + " is not loaded", 2)),
+    Over(r) =>
+      if !r.loaded { option.Err(shown(w, o, r.report.diags, 2)) }
+      else { match check.load(src) { Fails(ds) => option.Err(shown(w, o, ds, 2)), Loads(l) => if s.z3_missing { option.Err(failed("error: z3 not found; put it next to quod, set QUOD_Z3, or pass --z3 PATH", 2)) } else { option.Ok(Side(l, s)) } } },
+  }
+}
+
+// `quod diff OLD NEW`
+fn diff_command(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, old: string, new: string) -> (files.Files, Out) {
+  if bad_limits(o) != "" {
+    return (f, failed(bad_limits(o), 2));
+  }
+  let a = side_of(f, w, o, old);
+  match a.1 {
+    Err(out) => { return (a.0, out); }
+    Ok(x) => {
+      let b = side_of(a.0, w, o, new);
+      match b.1 {
+        Err(out) => { return (b.0, out); }
+        Ok(y) => {
+          if diff.obstacle(x.loaded, y.loaded) != "" {
+            return (b.0, failed("error: " + diff.obstacle(x.loaded, y.loaded), 2));
+          }
+          let r = differences(p, c, b.0, w, o, y, diff.joined(x.loaded, y.loaded, o.function));
+          return (r.0, r.1);
+        }
+      }
+    }
+  }
+}
+
+fn differences(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, y: Side, j: diff.Joined) -> (files.Files, Out) {
+  if len(j.pairs) == 0 && option.is_some(o.function) {
+    return (f, failed("error: neither file has a function '" + option.value_or(o.function, "") + "'", 2));
+  }
+  match program_of(check.typed_program(y.settings with { skip_proofs: true }, y.loaded, j.program, option.None)) {
+    None => { return (f, failed("error: the two versions do not hold in one program: a name of one has another meaning in the other", 2)); }
+    Some(whole) => {
+      let cx = values.context(whole, false);
+      let most: nat = if option.is_some(o.function) { 12 } else { 4 };
+      let r = settled(p, c, f, y, j, cx, most, if option.is_some(o.budget) { y.settings.budget } else { 30 });
+      let code = if diff.is_same(r.1, 0) { 0 } else { 1 };
+      return (r.0, if o.json { Out([json.pretty(json.JArr(diff.results_json(cx, r.1, 0)), line_end(w) + "\n") + line_end(w)], [], code) } else { Out(diff.lines(cx, r.1, 0), [], code) });
+    }
+  }
+}
+
+// The question is of the joined program, which is in no file: the proofs remembered are those of the file, and say
+// nothing of it. Half a minute for each, unless --budget says otherwise.
+fn question_settings(s: check.Settings, name: string, budget: nat) -> check.Settings
+  ensures result.cache == option.None
+  loose (a, b) => a.cache == b.cache
+{
+  s with { only: option.Some(name), cache: option.None, budget: budget }
+}
+
+// Each function: looked at on inputs, then proved to be the same when none tells the versions apart
+fn settled(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.Joined, cx: eval.Cx, most: nat, budget: nat) -> (files.Files, seq<diff.Result>) {
+  let mut q = p;
+  let mut d = c;
+  let mut g = f;
+  let mut out: seq<diff.Result> = [];
+  let mut k: nat = 0;
+  while k < len(j.pairs)
+    decreases len(j.pairs) - k
+  {
+    let x = diff.found(cx, j.pairs[k], most);
+    let mut said = x;
+    let known: seq<string> = if k >= j.definitions { diff.differing(out, 0) } else { [] };
+    if x == diff.Open_question && len(known) > 0 { said = diff.Undecided(diff.unlikely(known)); }
+    else if x == diff.Open_question {
+      let names = diff.to_prove(j.pairs[k]);
+      said = diff.Same("proved for every input");
+      let mut i: nat = 0;
+      while i < len(names)
+        decreases len(names) - i
+      {
+        let r = check.proved_whole(q, d, g, check.typed_program(question_settings(y.settings, names[i], budget), y.loaded, j.program, option.None));
+        q = r.0;
+        d = r.1;
+        g = r.2;
+        if option.is_some(r.3.failure) || !is_verified(r.3) {
+          said = diff.Undecided(diff.not_settled(r.3.report.diags, names[i]));
+        }
+        i = i + 1;
+      }
+    }
+    out = out + [diff.Result(j.pairs[k].name, said)];
+    k = k + 1;
+  }
+  return (g, diff.told_last(out, j.definitions));
+}
+
 // --- the command line --------------------------------------------------------------------------
 
 fn out_of(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, what: cli.Command) -> (files.Files, Out) {
@@ -777,6 +895,7 @@ fn out_of(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.O
     Reference(title) => { return (f, reference_command(w, title)); }
     Seal(path) => { return seal_command(p, c, f, w, o, path); }
     Examples(path) => { return examples_command(p, c, f, w, o, path); }
+    Diff(old, new) => { return diff_command(p, c, f, w, o, old, new); }
     Version => { return (f, Out(["quod " + w.version], [], 0)); }
     Refused(why, exit) => { return (f, failed(why, exit)); }
     _ => { return (f, failed(cli.usage(), 2)); }

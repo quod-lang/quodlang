@@ -1,6 +1,8 @@
 # `quod diff`, ce qui change vraiment entre deux versions d'une règle : maquette
 
-26 décembre 2026. **Maquette écrite à la main** : la commande n'existe pas. Les valeurs sont vraies (dernière section). À juger avant d'écrire du code.
+26 décembre 2026. **Maquette écrite à la main**, jugée claire le jour même. Les valeurs sont vraies (dernière section).
+
+**Première version écrite le 26 décembre 2026** : deux fichiers, mêmes types et mêmes signatures, des exemples avant/après dans les deux sens, « nothing changes » prouvé. Elle montre aussi les définitions réécrites. Pas encore : la condition (« when 250 <= left < 300 »), les « always » et « elsewhere », la comparaison avec la règle scellée. Limite connue : sur le vrai devis (`examples/quote`), un changement de seuil est trouvé dans la définition, pas dans son effet sur le devis entier.
 
 L'exemple est le petit devis de `tests/examples/steps.quod` : une remise selon le client, un code promo, un plafond de 20 % pour les deux ensemble, la livraison offerte à partir de 300.
 

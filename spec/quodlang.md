@@ -684,6 +684,34 @@ as a `note` in the JSON (`"kind": "contract"`):
 
 Lemmas are not classified: their `ensures` is what they prove.
 
+## What changes between two versions
+
+*New after 1.10.* `quod diff old.quod new.quod` compares the contracts of two versions of a program, and says whose result changes. Here the cap on the discounts goes from 20 % to 25 %, and an order is dearer: with two more off, it no longer has free shipping.
+
+```
+quod diff old.quod new.quod
+
+price: the result changes
+    o = Order(client: Loyal, code: Coded(Amount(66), 11), goods: 375, day: 2)
+        fate      Capped  ->  Applied
+        code_off  64      ->  66
+        left      300     ->  298
+        shipping  0       ->  15
+        total     300     ->  313
+    ...
+    total is lower for some inputs and higher for others
+    (examples: other inputs may change in other ways)
+```
+
+Each function with an `ensures` is told, then each definition that was rewritten. A function has one of these answers:
+
+- **the result changes** (or the inputs that it accepts), with inputs, and each part of the two results that is not the same. The inputs are looked for near the comparisons of both versions. They are examples: the list of what changes is not complete.
+- **nothing changes**: the contract and the definitions that it uses are the same, or z3 proved that the two contracts give the same result for every input that both accept, and accept the same inputs.
+- **not decided**: no input was found, and nothing is proved.
+- **not compared**: the signature is not the same, the contract is `loose`, or the function uses a capability.
+
+It is the contracts that are compared, so a loop written in another way is no difficulty. That the code of each file keeps its contracts is for `quod check` to say: an answer holds for two files that it verifies. The two files must have the same types, and no interface. The seal is not looked at: the new file may have a contract that `quod check` refuses because it is no longer the sealed one.
+
 ## Examples of a contract
 
 A contract can be complete, proved, and still say the wrong rule. `quod examples file.quod` (`quod_examples` through MCP) shows what each contract says on a few inputs, for the person who approves it:
@@ -787,6 +815,7 @@ quod run file.quod [--function NAME] [--files DIR] [--allow-host HOST] [--header
 quod run file.quod --function NAME -- VALUES   # check, then call NAME with one value per parameter, and print what it returns
 quod seal file.quod [--fn NAME]... [--remove NAME]... [--lock FILE] [--accept]   # a person records the contracts in contracts.lock (see Sealed contracts); check, build, run and mcp then refuse a contract that is not the sealed one or a proved refinement of it; --accept seals the proved proposals only; --lock FILE names the lock
 quod examples file.quod [--function NAME] [--json]   # check, then show what each contract says, on inputs at the edges of its comparisons
+quod diff old.quod new.quod [--function NAME] [--json]   # say which results change between two versions of a program (see What changes between two versions); exit code 0 when nothing changes, 1 when something does or is not decided, 2 when the files cannot be compared
 quod mcp [--require-contracts] [--lock FILE]  # check, build, run, examples and the reference, served to an AI agent (MCP, stdio)
 quod reference [SECTION]   # the language reference, or one section of it
 quod contract file.quod cases.json --function NAME   # evaluate a contract on given arguments and results

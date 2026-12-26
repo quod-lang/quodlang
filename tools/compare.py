@@ -4,7 +4,8 @@
     python tools/compare.py --fsharp   ... and against the F# compiler, run now
     python tools/compare.py --record   record the answers of the native, once they are judged right
 
-tests/examples holds the programs whose `quod examples` is compared too (the native only: F# has no such command).
+tests/examples holds the programs whose `quod examples` is compared too (the native only: F# has no such command),
+and tests/diff the pairs of programs given to `quod diff`.
 The programs run several at a time; QUOD_Z3 names z3. The answers are in tools/answers.json.
 """
 import concurrent.futures, glob, json, os, random, subprocess, sys, time
@@ -38,12 +39,14 @@ def programs():
 
 
 def shown():
-    return ["examples tests/examples/" + f for f in sorted(os.listdir(os.path.join(ROOT, "tests", "examples"))) if f.endswith(".quod")]
+    pairs = [("old", "ship"), ("old", "cap"), ("old", "slip"), ("old", "rewrite"), ("kinds", "kinds_new")]
+    return (["examples tests/examples/" + f for f in sorted(os.listdir(os.path.join(ROOT, "tests", "examples"))) if f.endswith(".quod")]
+            + ["diff tests/diff/%s.quod tests/diff/%s.quod" % p for p in pairs])
 
 
 def answer(exe, f):
     start = time.time()
-    command = f.split(" ") if f.startswith("examples ") else ["check", f]
+    command = f.split(" ") if f.startswith(("examples ", "diff ")) else ["check", f]
     try:
         r = subprocess.run(exe + command + ["--reverify", "--budget", "120"], cwd=ROOT, capture_output=True, timeout=400)
         text = (r.stdout + r.stderr).decode("utf-8", "replace").replace("\r", "").replace("\\", "/")

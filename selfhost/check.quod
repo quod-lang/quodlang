@@ -1164,7 +1164,16 @@ fn whole(p: process.Process, c: clock.Clock, f: files.Files, src: Sources, s: Se
   ensures process.ran(result.0) == process.ran(p)
   loose (a, b) => true
 {
-  match opened(src, s) {
+  let r = proved_whole(p, c, f, opened(src, s));
+  return (r.0, r.1, r.2, r.3);
+}
+
+// The proofs of a program that is opened
+fn proved_whole(p: process.Process, c: clock.Clock, f: files.Files, o: Opened) -> (process.Process, clock.Clock, files.Files, Checked)
+  ensures process.ran(result.0) == process.ran(p)
+  loose (a, b) => true
+{
+  match o {
     Over(r) => { return (p, c, f, r); }
     Open(b) => {
       let t = begin(c, f, b);

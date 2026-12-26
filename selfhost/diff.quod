@@ -1,0 +1,919 @@
+// What really changes between two versions of a rule (`quod diff OLD NEW`). The two programs are put in one, the functions
+// of the old one under another name. As every contract determines its result, comparing the contracts is comparing the
+// results; that the code keeps them is for quod check to say. A function is first looked at on inputs near the edges of both contracts, and when no input tells the two
+// apart, z3 is asked whether there is one (check.quod). It knows files, and nothing of Git.
+import check
+import concrete
+import eval
+import examples
+import json
+import modules
+import option
+import report
+import seal
+import strings
+import tree
+import typed
+import values
+
+// --- one program out of two --------------------------------------------------------------------
+
+// What is added to the name of a function of the old program: two underscores are reserved to the compiler
+fn ending() -> string {
+  "__before"
+}
+
+fn is_library(mods: map<string, modules.Source>, name: string) -> bool {
+  let m = seal.module_of(name);
+  len(m) > 0 && m in mods && !mods[m].local
+}
+
+// The names of the functions written by the user, not those of the standard library
+fn own_names(l: check.Loaded, k: nat, acc: set<string>) -> set<string>
+  decreases len(l.program.fns) - k
+{
+  if k >= len(l.program.fns) { acc }
+  else { own_names(l, k + 1, if is_library(l.mods, l.program.fns[k].name) { acc } else { add(acc, l.program.fns[k].name) }) }
+}
+
+fn all_names(fs: seq<tree.FnDecl>, k: nat, acc: set<string>) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { all_names(fs, k + 1, add(acc, fs[k].name)) }
+}
+
+// The functions of the old program under their other names, and those of the library that the new one does not have
+fn old_fns(l: check.Loaded, own: set<string>, there: set<string>, k: nat, acc: seq<tree.FnDecl>) -> seq<tree.FnDecl>
+  decreases len(l.program.fns) - k
+{
+  if k >= len(l.program.fns) { acc }
+  else {
+    let f = l.program.fns[k];
+    old_fns(l, own, there, k + 1,
+            if f.name in own { acc + [seal.with_names(seal.Ren("", "", own, ending()), f)] } else if f.name in there { acc } else { acc + [f] })
+  }
+}
+
+fn type_at(ts: seq<tree.TypeDecl>, name: string, k: nat) -> option.Option<tree.TypeDecl>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { option.None } else if ts[k].name == name { option.Some(ts[k]) } else { type_at(ts, name, k + 1) }
+}
+
+fn same_type(a: tree.TypeDecl, b: tree.TypeDecl) -> bool {
+  a.is_struct == b.is_struct && a.generics == b.generics && a.cases == b.cases
+}
+
+// The types that both programs have, and that differ
+fn changed_types(old: seq<tree.TypeDecl>, new: seq<tree.TypeDecl>, k: nat) -> seq<string>
+  decreases len(old) - k
+{
+  if k >= len(old) { [] }
+  else {
+    (match type_at(new, old[k].name, 0) { None => [], Some(t) => if same_type(old[k], t) { [] } else { [old[k].name] } })
+      + changed_types(old, new, k + 1)
+  }
+}
+
+fn gone_types(old: seq<tree.TypeDecl>, new: seq<tree.TypeDecl>, k: nat) -> seq<tree.TypeDecl>
+  decreases len(old) - k
+{
+  if k >= len(old) { [] }
+  else { (if option.is_some(type_at(new, old[k].name, 0)) { [] } else { [old[k]] }) + gone_types(old, new, k + 1) }
+}
+
+fn has_interfaces(fs: seq<tree.FnDecl>, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && (typed.dollars(fs[k].name, 0) > 0 || has_interfaces(fs, k + 1))
+}
+
+// Why the two programs are not compared, or ""
+fn obstacle(old: check.Loaded, new: check.Loaded) -> string {
+  let ts = changed_types(old.program.types, new.program.types, 0);
+  if len(ts) > 0 { "the type " + strings.join(ts, ", ") + " is not the same in the two files: quod diff compares programs with the same types" }
+  else if has_interfaces(old.program.fns, 0) || has_interfaces(new.program.fns, 0) { "quod diff does not compare programs with interfaces" }
+  else { "" }
+}
+
+// --- the questions to z3 -----------------------------------------------------------------------
+
+fn at_of(f: tree.FnDecl, k: tree.ExprKind) -> tree.Expr {
+  tree.Expr(k, f.start, f.stop)
+}
+
+fn all_of(f: tree.FnDecl, es: seq<tree.Expr>, k: nat) -> tree.Expr
+  decreases len(es) - k
+{
+  if k >= len(es) { at_of(f, tree.EBool(true)) }
+  else if k + 1 == len(es) { es[k] }
+  else { at_of(f, tree.EBinary("&&", es[k], all_of(f, es, k + 1))) }
+}
+
+// What is known of the result: the ensures, or the definition of a function that has none
+fn facts(f: tree.FnDecl) -> seq<tree.Expr> {
+  if len(f.post) > 0 { f.post }
+  else { match f.body { ExprBody(x) => [at_of(f, tree.EBinary("==", at_of(f, tree.EResult), x))], StmtBody(_) => [] } }
+}
+
+fn question(f: tree.FnDecl, name: string, more: seq<tree.Param>, pre: seq<tree.Expr>, post: seq<tree.Expr>) -> tree.FnDecl {
+  tree.FnDecl(name, f.params + more, tree.TyBool, pre, post, [], option.None, option.None, tree.StmtBody([]), true, option.None, [], false, false, f.start, f.stop)
+}
+
+fn same_name(f: string) -> string {
+  f + "__same"
+}
+
+fn domain_name(f: string) -> string {
+  f + "__domain"
+}
+
+// Two results, one that each contract accepts for an input that both accept: they are equal
+fn same_results(old: tree.FnDecl, new: tree.FnDecl) -> tree.FnDecl {
+  let a = "old__result";
+  let b = "new__result";
+  question(new, same_name(new.name), [tree.Param(a, new.ret, new.start, new.stop), tree.Param(b, new.ret, new.start, new.stop)],
+           old.pre + new.pre + seal.with_result_all(seal.deep(), a, facts(old), 0) + seal.with_result_all(seal.deep(), b, facts(new), 0),
+           [at_of(new, tree.EBinary("==", at_of(new, tree.EVar(a)), at_of(new, tree.EVar(b))))])
+}
+
+// The two versions accept the same inputs
+fn same_domain(old: tree.FnDecl, new: tree.FnDecl) -> tree.FnDecl {
+  question(new, domain_name(new.name), [], [], [at_of(new, tree.EBinary("<==>", all_of(new, old.pre, 0), all_of(new, new.pre, 0)))])
+}
+
+// --- the functions compared --------------------------------------------------------------------
+
+enum Relation {
+  // the same contract, and the same definitions under it
+  Unchanged(bool),
+  // the two versions of the function in the joined program
+  Compared(tree.FnDecl, tree.FnDecl),
+  // why they are not compared
+  Apart(string),
+}
+
+struct Pair {
+  name: string,
+  relation: Relation,
+}
+
+fn same_params(a: seq<tree.Param>, b: seq<tree.Param>, k: nat) -> bool
+  decreases len(a) - k
+{
+  if k >= len(a) || k >= len(b) { len(a) == len(b) } else { a[k].name == b[k].name && a[k].ty == b[k].ty && same_params(a, b, k + 1) }
+}
+
+fn related(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, f: tree.FnDecl) -> Relation {
+  if !(f.name in old) { Apart("only in the new file") }
+  else {
+    let g = old[f.name];
+    if seal.block(old, old_own, g) == seal.block(new, new_own, f) && (len(f.post) > 0 || g.body == f.body) { Unchanged(option.is_some(f.relax)) }
+    else if g.is_lemma != f.is_lemma || !same_params(g.params, f.params, 0) || g.ret != f.ret || len(g.generics) + len(f.generics) > 0 { Apart("its signature is not the same") }
+    else if option.is_some(f.relax) || option.is_some(g.relax) { Apart("its contract is loose: it accepts several results") }
+    else if len(facts(f)) == 0 || len(facts(g)) == 0 { Apart("it has no contract") }
+    else { Compared(seal.with_names(seal.Ren("", "", old_own, ending()), g), f) }
+  }
+}
+
+// Is f shown when no function is named: written in the file itself, with a contract that a caller reads?
+fn is_shown(f: tree.FnDecl) -> bool {
+  len(f.post) > 0 && !f.is_lemma && !f.is_private && strings.find(f.name, ".") < 0
+}
+
+fn is_asked(name: option.Option<string>, f: tree.FnDecl) -> bool {
+  match name { None => is_shown(f), Some(n) => f.name == n && !f.is_lemma }
+}
+
+fn pairs(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, fs: seq<tree.FnDecl>, name: option.Option<string>, k: nat) -> seq<Pair>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else { (if is_asked(name, fs[k]) { [Pair(fs[k].name, related(old, new, old_own, new_own, fs[k]))] } else { [] }) + pairs(old, new, old_own, new_own, fs, name, k + 1) }
+}
+
+// The definitions that were rewritten, not shown otherwise: this is where a change comes from, and a small function is
+// searched better than the whole rule
+fn rewritten(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, fs: seq<tree.FnDecl>, k: nat) -> seq<Pair>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else {
+    let f = fs[k];
+    (if f.name in new_own && f.name in old && !f.is_lemma && !is_shown(f) && len(facts(f)) > 0 && seal.fn_lines(old[f.name]) != seal.fn_lines(f) {
+       [Pair(f.name, related(old, new, old_own, new_own, f))]
+     }
+     else { [] }) + rewritten(old, new, old_own, new_own, fs, k + 1)
+  }
+}
+
+fn gone(fs: seq<tree.FnDecl>, new: map<string, tree.FnDecl>, name: option.Option<string>, k: nat) -> seq<Pair>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else { (if is_asked(name, fs[k]) && !(fs[k].name in new) { [Pair(fs[k].name, Apart("only in the old file"))] } else { [] }) + gone(fs, new, name, k + 1) }
+}
+
+fn questions(ps: seq<Pair>, k: nat) -> seq<tree.FnDecl>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] }
+  else {
+    (match ps[k].relation {
+       Compared(a, b) => (if len(a.pre) + len(b.pre) == 0 { [] } else { [same_domain(a, b)] }) + [same_results(a, b)],
+       _ => [],
+     }) + questions(ps, k + 1)
+  }
+}
+
+// A function that has no ensures says what its definition says: this is where its numbers are looked for
+fn with_facts(ps: seq<Pair>, f: tree.FnDecl) -> tree.FnDecl {
+  if len(f.post) == 0 && is_compared(ps, f.name, 0) { f with { post: facts(f) } } else { f }
+}
+
+fn is_compared(ps: seq<Pair>, name: string, k: nat) -> bool
+  decreases len(ps) - k
+{
+  k < len(ps) && ((match ps[k].relation { Compared(a, b) => a.name == name || b.name == name, _ => false }) || is_compared(ps, name, k + 1))
+}
+
+fn all_with_facts(ps: seq<Pair>, fs: seq<tree.FnDecl>, k: nat, acc: seq<tree.FnDecl>) -> seq<tree.FnDecl>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { all_with_facts(ps, fs, k + 1, acc + [with_facts(ps, fs[k])]) }
+}
+
+struct Joined {
+  program: tree.Program,
+  pairs: seq<Pair>,
+  // the first of the pairs, this many, are the definitions that were rewritten: they are looked at first and told last
+  definitions: nat,
+}
+
+fn joined(old: check.Loaded, new: check.Loaded, name: option.Option<string>) -> Joined {
+  let old_own = own_names(old, 0, set_of([]));
+  let new_own = own_names(new, 0, set_of([]));
+  let was = seal.by_name(old.program.fns, 0, map_of([]));
+  let now = seal.by_name(new.program.fns, 0, map_of([]));
+  let more: seq<Pair> = if option.is_some(name) { [] } else { rewritten(was, now, old_own, new_own, new.program.fns, 0) };
+  let ps = more + pairs(was, now, old_own, new_own, new.program.fns, name, 0) + gone(old.program.fns, now, name, 0);
+  Joined(new.program with {
+           types: new.program.types + gone_types(old.program.types, new.program.types, 0),
+           fns: all_with_facts(ps, new.program.fns + old_fns(old, old_own, all_names(new.program.fns, 0, set_of([])), 0, []), 0, []) + questions(ps, 0),
+         }, ps, len(more))
+}
+
+// --- the inputs that tell them apart -----------------------------------------------------------
+
+// A part of the result that is not the same: where (`total`), before and after, and by how much for a number
+struct Delta {
+  place: string,
+  was: string,
+  now: string,
+  by: int,
+}
+
+// An input that both versions accept, and the two results
+struct Both {
+  args: seq<eval.Value>,
+  deltas: seq<Delta>,
+  seen: seq<examples.Seen>,
+  dull: nat,
+}
+
+fn joined_place(a: string, b: string) -> string {
+  if len(a) == 0 { b } else { a + "." + b }
+}
+
+fn deltas(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, place: string, a: eval.Value, b: eval.Value) -> seq<Delta>
+  decreases fuel, 1, 0
+{
+  if fuel == 0 || a == b { [] }
+  else {
+    let whole = [Delta(place, examples.shown_value(data, 100, t, a), examples.shown_value(data, 100, t, b), 0)];
+    match a {
+      VInt(x) => match b { VInt(y) => [whole[0] with { by: y - x }], _ => whole },
+      VData(n, xs) =>
+        match b {
+          VData(m, ys) =>
+            match t {
+              TData(d) =>
+                if n == m && d in data && len(xs) == len(ys) && 0 <= examples.case_at(data[d].cases, n, 0) && examples.case_at(data[d].cases, n, 0) < len(data[d].cases) {
+                  field_deltas(data, fuel - 1, data[d].cases[examples.case_at(data[d].cases, n, 0)].fields, data[d].is_struct, place, xs, ys, 0)
+                }
+                else { whole },
+              _ => whole,
+            },
+          _ => whole,
+        },
+      VTuple(xs) =>
+        match b { VTuple(ys) => match t { TTuple(ts) => if len(xs) == len(ys) { part_deltas(data, fuel - 1, ts, place, xs, ys, 0) } else { whole }, _ => whole }, _ => whole },
+      VSeq(xs) =>
+        match b { VSeq(ys) => match t { TSeq(e) => if len(xs) == len(ys) && e != typed.TChar { item_deltas(data, fuel - 1, e, place, xs, ys, 0) } else { whole }, _ => whole }, _ => whole },
+      _ => whole,
+    }
+  }
+}
+
+// The fields of an enum case have no name: with several of them, their places (`.0`)
+fn field_place(named: bool, count: nat, name: string, place: string, k: nat) -> string {
+  if named { joined_place(place, name) } else if count == 1 { place } else { place + "." + strings.int_to_string(k) }
+}
+
+fn field_deltas(data: map<string, typed.Data>, fuel: nat, fs: seq<typed.DField>, is_named: bool, place: string, xs: seq<eval.Value>, ys: seq<eval.Value>, k: nat) -> seq<Delta>
+  decreases fuel, 2, len(xs) - k
+{
+  if k >= len(xs) || k >= len(ys) || k >= len(fs) { [] }
+  else { deltas(data, fuel, fs[k].ty, field_place(is_named, len(fs), fs[k].name, place, k), xs[k], ys[k]) + field_deltas(data, fuel, fs, is_named, place, xs, ys, k + 1) }
+}
+
+fn part_deltas(data: map<string, typed.Data>, fuel: nat, ts: seq<typed.Ty>, place: string, xs: seq<eval.Value>, ys: seq<eval.Value>, k: nat) -> seq<Delta>
+  decreases fuel, 2, len(xs) - k
+{
+  if k >= len(xs) || k >= len(ys) || k >= len(ts) { [] }
+  else { deltas(data, fuel, ts[k], place + "." + strings.int_to_string(k), xs[k], ys[k]) + part_deltas(data, fuel, ts, place, xs, ys, k + 1) }
+}
+
+fn item_deltas(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, place: string, xs: seq<eval.Value>, ys: seq<eval.Value>, k: nat) -> seq<Delta>
+  decreases fuel, 2, len(xs) - k
+{
+  if k >= len(xs) || k >= len(ys) { [] }
+  else { deltas(data, fuel, t, place + "[" + strings.int_to_string(k) + "]", xs[k], ys[k]) + item_deltas(data, fuel, t, place, xs, ys, k + 1) }
+}
+
+// `lines[2].price` as `lines[].price`: a change of any item is the same change
+fn without_index(s: string, k: nat, inside: bool) -> string
+  decreases len(s) - k
+{
+  if k >= len(s) { "" }
+  else if s[k] == '[' { "[" + without_index(s, k + 1, true) }
+  else if s[k] == ']' { "]" + without_index(s, k + 1, false) }
+  else { (if inside { "" } else { [s[k]] }) + without_index(s, k + 1, inside) }
+}
+
+// The change that a delta is an instance of: the total is higher, the total is lower, the fate is another one
+fn change_of(d: Delta) -> string {
+  without_index(d.place, 0, false) + (if d.by > 0 { " +" } else if d.by < 0 { " -" } else { " *" })
+}
+
+// Two functions of one program, and what a search may cost
+struct Duel {
+  cx: eval.Cx,
+  old: typed.TFn,
+  new: typed.TFn,
+  // the parameters that the requires define (`subtotal == subtotal_of(o)`): computed from the others
+  given: concrete.Defined,
+}
+
+// The least dull input for each change, the changes in the order in which they were met; the nearest one to each edge
+// of the two contracts; an input that one version accepts and the other does not
+struct Told {
+  best: map<string, Both>,
+  changes: seq<string>,
+  near: map<string, Both>,
+  edges: seq<string>,
+  // of these, those that each version compares
+  was: set<string>,
+  now: set<string>,
+  refused_now: option.Option<seq<eval.Value>>,
+  accepted_now: option.Option<seq<eval.Value>>,
+  kept: nat,
+  work: int,
+}
+
+fn gap_of(xs: seq<examples.Seen>, key: string, k: nat) -> int
+  decreases len(xs) - k
+{
+  if k >= len(xs) { -1 } else if xs[k].key == key { xs[k].gap } else { gap_of(xs, key, k + 1) }
+}
+
+// The comparisons of numbers, by their text alone: what they show is not the same at each input, how far they are is
+fn measures(xs: seq<examples.Seen>, k: nat) -> seq<examples.Seen>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else {
+    let bar = strings.find(xs[k].key, "|");
+    (if xs[k].gap >= 0 && bar > 0 && bar <= len(xs[k].key) { [xs[k] with { key: xs[k].key[..bar] }] } else { [] }) + measures(xs, k + 1)
+  }
+}
+
+fn noted_changes(t: Told, b: Both, k: nat) -> Told
+  decreases len(b.deltas) - k
+{
+  if k >= len(b.deltas) { t }
+  else {
+    let c = change_of(b.deltas[k]);
+    noted_changes(if c in t.best { if b.dull < t.best[c].dull { t with { best: put(t.best, c, b) } } else { t } }
+                  else if len(t.changes) >= 30 { t }
+                  else { t with { best: put(t.best, c, b), changes: t.changes + [c] } }, b, k + 1)
+  }
+}
+
+// Is a nearer to the edge than b? An input that tells the versions apart comes before one that does not.
+fn is_nearer(a: Both, b: Both, key: string) -> bool {
+  let ga = gap_of(a.seen, key, 0);
+  let gb = gap_of(b.seen, key, 0);
+  if (len(a.deltas) > 0) != (len(b.deltas) > 0) { len(a.deltas) > 0 } else { ga < gb || (ga == gb && a.dull < b.dull) }
+}
+
+fn noted_edges(t: Told, b: Both, k: nat) -> Told
+  decreases len(b.seen) - k
+{
+  if k >= len(b.seen) { t }
+  else {
+    let key = b.seen[k].key;
+    noted_edges(if key in t.near { if is_nearer(b, t.near[key], key) { t with { near: put(t.near, key, b) } } else { t } }
+                else if len(t.edges) >= 40 { t }
+                else { t with { near: put(t.near, key, b), edges: t.edges + [key] } }, b, k + 1)
+  }
+}
+
+fn with_keys(xs: seq<examples.Seen>, k: nat, acc: set<string>) -> set<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { with_keys(xs, k + 1, add(acc, xs[k].key)) }
+}
+
+// The comparisons that one version alone makes (`goods > 300` where it was `goods >= 300`): a change is likely there
+fn only_one(t: Told, keys: seq<string>, k: nat) -> seq<string>
+  decreases len(keys) - k
+{
+  if k >= len(keys) { [] } else { (if keys[k] in t.was && keys[k] in t.now { [] } else { [keys[k]] }) + only_one(t, keys, k + 1) }
+}
+
+fn in_both(t: Told, keys: seq<string>, k: nat) -> seq<string>
+  decreases len(keys) - k
+{
+  if k >= len(keys) { [] } else { (if keys[k] in t.was && keys[k] in t.now { [keys[k]] } else { [] }) + in_both(t, keys, k + 1) }
+}
+
+fn result_of(r: eval.R) -> option.Option<eval.Value> {
+  match r { Ok(v, _) => option.Some(v), _ => option.None }
+}
+
+// A result that its contract accepts: the code is not proved here
+fn kept_by(cx: eval.Cx, f: typed.TFn, env: map<string, eval.Value>, v: option.Option<eval.Value>) -> option.Option<eval.Value> {
+  match v { None => v, Some(x) => if concrete.requires_true(cx, f.post, 0, put(env, "result", x), eval.fresh()).holds { v } else { option.None } }
+}
+
+// The two versions on one input: what it shows is noted, and given back when both accept it
+fn tried(d: Duel, args: seq<eval.Value>, look: bool, t: Told) -> (Told, option.Option<Both>) {
+  let en = concrete.define(d.cx, d.given, eval.param_env(d.new.params, args, 0, map_of([])), eval.fresh());
+  tried_in(d, concrete.values_in(en.env, d.new.params, 0), en.env, look, t with { work: t.work - en.ev.steps })
+}
+
+fn tried_in(d: Duel, args: seq<eval.Value>, env: map<string, eval.Value>, look: bool, t: Told) -> (Told, option.Option<Both>) {
+  let a = concrete.requires_true(d.cx, d.old.pre, 0, env, eval.fresh());
+  let b = concrete.requires_true(d.cx, d.new.pre, 0, env, eval.fresh());
+  let spent = t with { work: t.work - a.ev.steps - b.ev.steps - 1 };
+  if !a.holds && !b.holds { (spent, option.None) }
+  else if !b.holds { (if option.is_some(t.refused_now) { spent } else { spent with { refused_now: option.Some(args) } }, option.None) }
+  else if !a.holds { (if option.is_some(t.accepted_now) { spent } else { spent with { accepted_now: option.Some(args) } }, option.None) }
+  else {
+    let cx = d.cx with { checking: true, limit: 100000 };
+    let x = eval.run(cx, 1000000000, d.old, args, eval.fresh());
+    let y = eval.run(cx, 1000000000, d.new, args, eval.fresh());
+    compared(d, args, look, env, kept_by(d.cx, d.old, env, result_of(x)), kept_by(d.cx, d.new, env, result_of(y)), spent with { work: spent.work - 3 * (eval.ev_of(x).steps + eval.ev_of(y).steps), kept: spent.kept + 1 })
+  }
+}
+
+fn noted(d: Duel, args: seq<eval.Value>, look: bool, env: map<string, eval.Value>, a: eval.Value, b: eval.Value, t: Told) -> (Told, option.Option<Both>) {
+  let ds = deltas(d.cx.data, 100, d.new.ret, "", a, b);
+  let looks = look && (t.kept <= 400 || len(ds) > 0);
+  let was: seq<examples.Seen> = if looks { measures(examples.seen_all(d.cx, d.old.post, 0, env), 0) } else { [] };
+  let now: seq<examples.Seen> = if looks { measures(examples.seen_all(d.cx, d.new.post, 0, env), 0) } else { [] };
+  let both = Both(args, ds, was + now, examples.dullness_all(d.cx.data, 100, args, 0) + examples.repeats(args, 0));
+  let cost = if looks { 10 * (examples.contract_steps(d.cx, d.old.post, 0, env, eval.fresh()) + examples.contract_steps(d.cx, d.new.post, 0, env, eval.fresh())) } else { 0 };
+  (noted_edges(noted_changes(t with { work: t.work - cost, was: with_keys(was, 0, t.was), now: with_keys(now, 0, t.now) }, both, 0), both, 0), option.Some(both))
+}
+
+fn compared(d: Duel, args: seq<eval.Value>, look: bool, env: map<string, eval.Value>, x: option.Option<eval.Value>, y: option.Option<eval.Value>, t: Told) -> (Told, option.Option<Both>) {
+  match x {
+    None => (t, option.None),
+    Some(a) =>
+      match y {
+        None => (t, option.None),
+        Some(b) => noted(d, args, look, env, a, b, t),
+      },
+  }
+}
+
+// Inputs drawn from the numbers of the two versions
+fn drawn(d: Duel, pool: seq<int>, r: concrete.Rnd, tries: nat, t: Told) -> Told
+  decreases tries
+{
+  if tries == 0 || t.work <= 0 || t.kept >= 2000 { t }
+  else {
+    let few = examples.narrowed(r, pool);
+    let near = tries % 2 == 1;
+    let x = examples.drawn_all(d.cx.data, if near { few.1 } else { r }, if near { few.0 } else { pool }, concrete.param_tys(d.new.params, 0), 0, 100, 0, []);
+    drawn(d, pool, x.rnd, tries - 1, tried(d, x.values, true, t).0)
+  }
+}
+
+// --- from one input to another, one number at a time -------------------------------------------
+
+// The numbers of a value that may be moved (not those of a set or of the keys of a map, which are kept in order).
+// Statements, as examples.dullness: the proof needs that it is a nat, not how it is computed.
+fn count(fuel: nat, v: eval.Value) -> nat
+  decreases fuel, 0
+{
+  if fuel == 0 {
+    return 0;
+  }
+  match v {
+    VInt(_) => { return 1; }
+    VData(_, xs) => { return count_all(fuel - 1, xs, 0); }
+    VSeq(xs) => { return count_all(fuel - 1, xs, 0); }
+    VTuple(xs) => { return count_all(fuel - 1, xs, 0); }
+    _ => { return 0; }
+  }
+}
+
+fn count_all(fuel: nat, xs: seq<eval.Value>, k: nat) -> nat
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { 0 } else { count(fuel, xs[k]) + count_all(fuel, xs, k + 1) }
+}
+
+// A number moved; one that is not negative stays so, as its type may ask for it
+fn moved_int(n: int, by: int) -> int {
+  if n >= 0 && n + by < 0 { 0 } else if n + by > 1000000000 || n + by < -1000000000 { n } else { n + by }
+}
+
+// v with its number `at` moved
+fn moved(fuel: nat, v: eval.Value, at: int, by: int) -> eval.Value
+  decreases fuel, 0
+{
+  if fuel == 0 { v }
+  else {
+    match v {
+      VInt(n) => if at == 0 { eval.VInt(moved_int(n, by)) } else { v },
+      VData(c, xs) => eval.VData(c, moved_all(fuel - 1, xs, 0, at, by)),
+      VSeq(xs) => eval.VSeq(moved_all(fuel - 1, xs, 0, at, by)),
+      VTuple(xs) => eval.VTuple(moved_all(fuel - 1, xs, 0, at, by)),
+      _ => v,
+    }
+  }
+}
+
+fn moved_all(fuel: nat, xs: seq<eval.Value>, k: nat, at: int, by: int) -> seq<eval.Value>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else {
+    let n = count(fuel, xs[k]);
+    [if 0 <= at && at < n { moved(fuel, xs[k], at, by) } else { xs[k] }] + moved_all(fuel, xs, k + 1, at - n, by)
+  }
+}
+
+enum Aim {
+  // the two sides of this comparison as near as they can be
+  Edge(string),
+  // this part of the result as much higher in the new version as it can be, or as much lower
+  Higher(string),
+  Lower(string),
+}
+
+fn by_at(ds: seq<Delta>, place: string, k: nat) -> int
+  decreases len(ds) - k
+{
+  if k >= len(ds) { 0 } else if ds[k].place == place { ds[k].by } else { by_at(ds, place, k + 1) }
+}
+
+// What the comparisons show is only computed when it is looked for
+fn is_edge(aim: Aim) -> bool {
+  match aim { Edge(_) => true, _ => false }
+}
+
+fn score(aim: Aim, b: Both) -> int {
+  match aim {
+    Edge(key) => if gap_of(b.seen, key, 0) < 0 { -1000000000000 } else { -gap_of(b.seen, key, 0) },
+    Higher(p) => by_at(b.deltas, p, 0),
+    Lower(p) => -by_at(b.deltas, p, 0),
+  }
+}
+
+// Better for the aim, and still telling the versions apart when it did
+fn is_better(aim: Aim, a: Both, b: Both) -> bool {
+  score(aim, a) > score(aim, b) && (len(a.deltas) > 0 || len(b.deltas) == 0)
+}
+
+// Each number of the input moved by `by`, then by -by: the first move that is better
+fn neighbour(d: Duel, aim: Aim, b: Both, by: int, k: nat, t: Told) -> (Told, option.Option<Both>)
+  decreases 24 - k
+{
+  if k >= 24 || k >= 2 * count_all(100, b.args, 0) || t.work <= 0 { (t, option.None) }
+  else {
+    let args = moved_all(100, b.args, 0, k / 2, if k % 2 == 0 { by } else { -by });
+    let r: (Told, option.Option<Both>) = if args == b.args { (t, option.None) } else { tried(d, args, is_edge(aim), t) };
+    match r.1 {
+      None => neighbour(d, aim, b, by, k + 1, r.0),
+      Some(x) => if is_better(aim, x, b) { r } else { neighbour(d, aim, b, by, k + 1, r.0) },
+    }
+  }
+}
+
+// By steps that grow while they help, and shrink when they do not
+fn walked(d: Duel, aim: Aim, b: Both, by: int, moves: nat, t: Told) -> (Told, Both)
+  decreases moves
+{
+  if moves == 0 || by <= 0 || t.work <= 0 { (t, b) }
+  else {
+    let r = neighbour(d, aim, b, by, 0, t);
+    match r.1 {
+      None => walked(d, aim, b, by / 2, moves - 1, r.0),
+      Some(x) => walked(d, aim, x, by * 2, moves - 1, r.0),
+    }
+  }
+}
+
+fn both_ways(d: Duel, b: Both, ds: seq<Delta>, k: nat, t: Told) -> Told
+  decreases len(ds) - k
+{
+  if k >= len(ds) || k >= 12 { t }
+  else if ds[k].by == 0 { both_ways(d, b, ds, k + 1, t) }
+  else {
+    let up = walked(d, Higher(ds[k].place), b, 64, 24, t);
+    both_ways(d, b, ds, k + 1, walked(d, Lower(ds[k].place), b, 64, 24, up.0).0)
+  }
+}
+
+// To each edge of the two contracts, then from there to where a number of the result goes the other way: two rules
+// often meet there, a discount and a threshold
+fn along_edges(d: Duel, keys: seq<string>, k: nat, t: Told) -> Told
+  decreases len(keys) - k
+{
+  if k >= len(keys) || t.work <= 0 { t }
+  else if !(keys[k] in t.near) { along_edges(d, keys, k + 1, t) }
+  else {
+    let at = walked(d, Edge(keys[k]), t.near[keys[k]], 64, 40, t);
+    along_edges(d, keys, k + 1, both_ways(d, at.1, at.1.deltas, 0, at.0))
+  }
+}
+
+fn all_ints(xs: seq<int>, k: nat, acc: set<int>) -> set<int>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { all_ints(xs, k + 1, add(acc, xs[k])) }
+}
+
+fn searched(d: Duel) -> Told {
+  let pool = sorted(all_ints(examples.pool_of(d.cx.fns, d.new), 0, all_ints(examples.pool_of(d.cx.fns, d.old), 0, set_of([]))));
+  let t = drawn(d, pool, concrete.new_rnd(7), 6000, Told(map_of([]), [], map_of([]), [], set_of([]), set_of([]), option.None, option.None, 0, 4000000));
+  along_edges(d, only_one(t, t.edges, 0) + in_both(t, t.edges, 0), 0, t with { work: 24000000 })
+}
+
+// --- what is found -----------------------------------------------------------------------------
+
+fn shows(xs: seq<Both>, change: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (has_change(xs[k].deltas, change, 0) || shows(xs, change, k + 1))
+}
+
+fn has_change(ds: seq<Delta>, change: string, k: nat) -> bool
+  decreases len(ds) - k
+{
+  k < len(ds) && (change_of(ds[k]) == change || has_change(ds, change, k + 1))
+}
+
+// The parts of the result that are higher for some inputs and lower for others
+fn two_sided(changes: seq<string>, k: nat) -> seq<string>
+  decreases len(changes) - k
+{
+  if k >= len(changes) { [] }
+  else {
+    let c = changes[k];
+    (if len(c) >= 2 && strings.ends_with(c, " +") && named(changes, c[..len(c) - 1] + "-", 0) { [c[..len(c) - 2]] } else { [] }) + two_sided(changes, k + 1)
+  }
+}
+
+fn named(xs: seq<string>, x: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == x || named(xs, x, k + 1))
+}
+
+fn both_signs(places: seq<string>, k: nat) -> seq<string>
+  decreases len(places) - k
+{
+  if k >= len(places) { [] } else { [places[k] + " -", places[k] + " +"] + both_signs(places, k + 1) }
+}
+
+// The changes in the order in which they are shown: first a part that goes both ways, which nobody expects
+fn ordered(t: Told) -> Told {
+  t with { changes: both_signs(two_sided(t.changes, 0), 0) + t.changes }
+}
+
+// An input for each change, one that shows several being enough for them
+fn chosen(t: Told, k: nat, most: nat, acc: seq<Both>) -> seq<Both>
+  decreases len(t.changes) - k
+{
+  if k >= len(t.changes) || len(acc) >= most { acc }
+  else if shows(acc, t.changes[k], 0) || !(t.changes[k] in t.best) { chosen(t, k + 1, most, acc) }
+  else { chosen(t, k + 1, most, acc + [t.best[t.changes[k]]]) }
+}
+
+// What is known of one function
+enum Finding {
+  Same(string),
+  // the inputs, one that is no longer accepted, one that now is
+  // and the parts of the result that are higher for some inputs and lower for others
+  Differs(seq<Both>, seq<string>, option.Option<seq<eval.Value>>, option.Option<seq<eval.Value>>),
+  // no input was found that tells the versions apart: to be proved
+  Open_question,
+  // nothing found and nothing proved
+  Undecided(string),
+  Not_compared(string),
+}
+
+fn uses_capability(ps: seq<typed.TParam>) -> bool {
+  examples.uses_capability(ps, 0)
+}
+
+fn found(cx: eval.Cx, p: Pair, most: nat) -> Finding {
+  match p.relation {
+    Unchanged(is_loose) => Same(if is_loose { "the contract is the same, a loose one: the code may give another of the results it accepts" } else { "the contract is the same" }),
+    Apart(why) => Not_compared(why),
+    Compared(a, b) =>
+      match values.find_fn(values_of(cx), a.name, 0) {
+        None => Not_compared("it is not in the joined program"),
+        Some(f) =>
+          match values.find_fn(values_of(cx), b.name, 0) {
+            None => Not_compared("it is not in the joined program"),
+            Some(g) => if uses_capability(g.params) { Not_compared("it uses a capability") } else { of_search(searched(Duel(cx, f, g, concrete.defined(cx.data, g))), most) },
+          },
+      },
+  }
+}
+
+fn values_of(cx: eval.Cx) -> seq<typed.TFn> {
+  functions_at(cx.fns, sorted_keys(cx.fns), 0, [])
+}
+
+fn functions_at(fns: map<string, typed.TFn>, names: seq<string>, k: nat, acc: seq<typed.TFn>) -> seq<typed.TFn>
+  decreases len(names) - k
+{
+  if k >= len(names) { acc } else { functions_at(fns, names, k + 1, if names[k] in fns { acc + [fns[names[k]]] } else { acc }) }
+}
+
+fn of_search(t: Told, most: nat) -> Finding {
+  if len(t.changes) == 0 && !option.is_some(t.refused_now) && !option.is_some(t.accepted_now) { Open_question }
+  else { Differs(chosen(ordered(t), 0, most, []), two_sided(t.changes, 0), t.refused_now, t.accepted_now) }
+}
+
+// Why a question stays open, with the input that z3 proposes, if any: it is not sure, or it would have been found
+fn not_settled(ds: seq<report.Diagnostic>, name: string) -> string {
+  "no input was found that changes the result, and it is not proved that there is none" + proposed(ds, name, 0)
+}
+
+fn proposed(ds: seq<report.Diagnostic>, name: string, k: nat) -> string
+  decreases len(ds) - k
+{
+  if k >= len(ds) { "" }
+  else if ds[k].fn_name == name && len(ds[k].pairs) > 0 { "; z3 proposes " + strings.join(pairs_text(ds[k].pairs, 0), ", ") }
+  else { proposed(ds, name, k + 1) }
+}
+
+fn pairs_text(xs: seq<(string, string)>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else { (if strings.ends_with(xs[k].0, "__result") { [] } else { [xs[k].0 + " = " + xs[k].1] }) + pairs_text(xs, k + 1) }
+}
+
+fn differing(rs: seq<Result>, k: nat) -> seq<string>
+  decreases len(rs) - k
+{
+  if k >= len(rs) { [] } else { (match rs[k].finding { Differs(_, _, _, _) => [rs[k].name], _ => [] }) + differing(rs, k + 1) }
+}
+
+// A question left open because a definition is known to change: that nothing changes is not to be hoped for
+fn unlikely(names: seq<string>) -> string {
+  "no input was found that changes the result, but the result of " + strings.join(names, ", ") + " changes (--function NAME looks further)"
+}
+
+fn told_last(rs: seq<Result>, n: nat) -> seq<Result> {
+  if n > len(rs) { rs } else { rs[n..] + rs[..n] }
+}
+
+// The lemmas that settle an open question
+fn to_prove(p: Pair) -> seq<string> {
+  match p.relation {
+    Compared(a, b) => (if len(a.pre) + len(b.pre) == 0 { [] } else { [domain_name(b.name)] }) + [same_name(b.name)],
+    _ => [],
+  }
+}
+
+// --- as text -----------------------------------------------------------------------------------
+
+struct Result {
+  name: string,
+  finding: Finding,
+}
+
+fn widest(ds: seq<Delta>, k: nat, a: nat, b: nat) -> (nat, nat)
+  decreases len(ds) - k
+{
+  if k >= len(ds) { (a, b) }
+  else { widest(ds, k + 1, if len(ds[k].place) > a { len(ds[k].place) } else { a }, if len(ds[k].was) > b { len(ds[k].was) } else { b }) }
+}
+
+fn delta_lines(ds: seq<Delta>, w: (nat, nat), k: nat) -> seq<string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { [] }
+  else {
+    ["        " + examples.padded(if len(ds[k].place) == 0 { "result" } else { ds[k].place }, if w.0 < 6 { 6 } else { w.0 }) + "  "
+       + examples.padded(ds[k].was, if w.1 > 40 { 40 } else { w.1 }) + "  ->  " + ds[k].now] + delta_lines(ds, w, k + 1)
+  }
+}
+
+fn both_lines(data: map<string, typed.Data>, ps: seq<typed.TParam>, xs: seq<Both>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else { examples.input_lines(data, ps, xs[k].args, 0) + delta_lines(xs[k].deltas, widest(xs[k].deltas, 0, 0, 0), 0) + both_lines(data, ps, xs, k + 1) }
+}
+
+fn accepted_lines(data: map<string, typed.Data>, ps: seq<typed.TParam>, x: option.Option<seq<eval.Value>>, what: string) -> seq<string> {
+  match x { None => [], Some(vs) => examples.input_lines(data, ps, vs, 0) + ["        " + what] }
+}
+
+fn side_lines(places: seq<string>, k: nat) -> seq<string>
+  decreases len(places) - k
+{
+  if k >= len(places) { [] } else { ["    " + (if len(places[k]) == 0 { "the result" } else { places[k] }) + " is lower for some inputs and higher for others"] + side_lines(places, k + 1) }
+}
+
+fn params_of(cx: eval.Cx, name: string) -> seq<typed.TParam> {
+  if name in cx.fns { cx.fns[name].params } else { [] }
+}
+
+fn result_lines(cx: eval.Cx, r: Result) -> seq<string> {
+  let ps = params_of(cx, r.name);
+  match r.finding {
+    Same(why) => [r.name + ": nothing changes (" + why + ")"],
+    Differs(xs, sides, refused, accepted) =>
+      [r.name + (if len(xs) > 0 { ": the result changes" } else { ": the inputs it accepts change" })] + both_lines(cx.data, ps, xs, 0)
+        + accepted_lines(cx.data, ps, refused, "accepted  ->  refused by its requires") + accepted_lines(cx.data, ps, accepted, "refused by its requires  ->  accepted")
+        + side_lines(sides, 0) + ["    (examples: other inputs may change in other ways)"],
+    Open_question => [r.name + ": not decided"],
+    Undecided(why) => [r.name + ": not decided: " + why],
+    Not_compared(why) => [r.name + ": not compared: " + why],
+  }
+}
+
+fn lines(cx: eval.Cx, rs: seq<Result>, k: nat) -> seq<string>
+  decreases len(rs) - k
+{
+  if k >= len(rs) { if len(rs) == 0 { ["no function with an ensures in these files"] } else { ["", "(the contracts are compared: quod check, on each file, says whether the code keeps them)"] } }
+  else { (if k > 0 { [""] } else { [] }) + result_lines(cx, rs[k]) + lines(cx, rs, k + 1) }
+}
+
+// Does every function say the same as before, for sure?
+fn is_same(rs: seq<Result>, k: nat) -> bool
+  decreases len(rs) - k
+{
+  k >= len(rs) || ((match rs[k].finding { Same(_) => true, _ => false }) && is_same(rs, k + 1))
+}
+
+// --- as JSON -----------------------------------------------------------------------------------
+
+fn deltas_json(ds: seq<Delta>, k: nat) -> seq<json.Json>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { [] }
+  else { [json.JObj([("part", json.JStr(ds[k].place)), ("old", json.JStr(ds[k].was)), ("new", json.JStr(ds[k].now))])] + deltas_json(ds, k + 1) }
+}
+
+fn boths_json(ps: seq<typed.TParam>, xs: seq<Both>, k: nat) -> seq<json.Json>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else { [json.JObj([("args", json.JObj(examples.argument_json(ps, xs[k].args, 0))), ("changes", json.JArr(deltas_json(xs[k].deltas, 0)))])] + boths_json(ps, xs, k + 1) }
+}
+
+fn args_json(ps: seq<typed.TParam>, name: string, x: option.Option<seq<eval.Value>>) -> seq<(string, json.Json)> {
+  match x { None => [], Some(vs) => [(name, json.JObj(examples.argument_json(ps, vs, 0)))] }
+}
+
+fn results_json(cx: eval.Cx, rs: seq<Result>, k: nat) -> seq<json.Json>
+  decreases len(rs) - k
+{
+  if k >= len(rs) { [] }
+  else {
+    let ps = params_of(cx, rs[k].name);
+    let head = [("function", json.JStr(rs[k].name))];
+    [json.JObj(match rs[k].finding {
+       Same(why) => head + [("status", json.JStr("same")), ("why", json.JStr(why))],
+       Differs(xs, sides, refused, accepted) =>
+         head + [("status", json.JStr("changes")), ("examples", json.JArr(boths_json(ps, xs, 0))), ("both_ways", json.JArr(examples.strs(sides, 0)))] + args_json(ps, "no_longer_accepted", refused) + args_json(ps, "now_accepted", accepted),
+       Open_question => head + [("status", json.JStr("undecided"))],
+       Undecided(why) => head + [("status", json.JStr("undecided")), ("why", json.JStr(why))],
+       Not_compared(why) => head + [("status", json.JStr("not_compared")), ("why", json.JStr(why))],
+     })] + results_json(cx, rs, k + 1)
+  }
+}
