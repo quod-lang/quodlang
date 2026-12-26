@@ -547,7 +547,7 @@ fn taken_key(start: nat, stop: nat, v: bool) -> string {
 }
 
 fn took(ev: Ev, start: nat, stop: nat, v: bool) -> Ev {
-  if running(ev) { ev } else { ev with { taken: add(ev.taken, taken_key(start, stop, v)) } }
+  if running(ev) || taken_key(start, stop, v) in ev.taken { ev } else { ev with { taken: add(ev.taken, taken_key(start, stop, v)) } }
 }
 
 fn too_deep(name: string) -> string {
@@ -1437,7 +1437,8 @@ fn kept_env(env: map<string, Value>, r: R) -> SR {
 // After a block, the variables it declared end with it; the assignments it made stay.
 fn restricted(env: map<string, Value>, sr: SR) -> SR {
   match sr {
-    Done(after, ev) => Done(restrict(env, after, sorted(keys(env)), 0), ev),
+    // variables are only added: as many as before means that the block declared none
+    Done(after, ev) => Done(if len(after) == len(env) { after } else { restrict(env, after, sorted(keys(env)), 0) }, ev),
     Stop(r_) => Stop(r_),
   }
 }
@@ -1492,17 +1493,33 @@ fn block(cx: Cx, fuel: nat, s: typed.TStmt, which: nat, k: nat, env: map<string,
 }
 
 fn invs_hold(cx: Cx, fuel: nat, invs: seq<typed.TExpr>, what: string, k: nat, env: map<string, Value>, ev: Ev) -> R
-  decreases fuel, 0, len(invs) - k
+  decreases fuel, 0, len(invs) - k, 1
 {
   if k >= len(invs) || running(ev) { Ok(VBool(true), ev) }
-  else {
-    match require(cx, fuel, invs[k], env, "invariant #" + strings.int_to_string(k + 1) + " `" + typecheck.etext(cx.data, invs[k]) + "` " + what,
-                  invs[k].start, invs[k].stop, ev) {
-      Ok(_, ev1) => invs_hold(cx, fuel, invs, what, k + 1, env, ev1),
-      Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
-      Cannot(w_, e_) => Cannot(w_, e_),
-      Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
-    }
+  else if fuel == 0 { Cannot("could not check that " + invariant_label(cx, invs[k], what, k) + " (not decided either way): too deep", ev) }
+  else { inv_held(cx, fuel, invs, what, k, env, expr(cx, fuel - 1, invs[k], env, ev)) }
+}
+
+// After the k-th invariant, whose value is r. Its label is written when it does not hold only: a loop
+// checks it at each turn, and printing the formula costs more than computing it.
+fn inv_held(cx: Cx, fuel: nat, invs: seq<typed.TExpr>, what: string, k: nat, env: map<string, Value>, r: R) -> R
+  requires k < len(invs)
+  decreases fuel, 0, len(invs) - k, 0
+{
+  if is_true(r) { invs_hold(cx, fuel, invs, what, k + 1, env, ev_of(r)) }
+  else { required(r, invariant_label(cx, invs[k], what, k), invs[k].start, invs[k].stop) }
+}
+
+fn invariant_label(cx: Cx, e: typed.TExpr, what: string, k: nat) -> string {
+  "invariant #" + strings.int_to_string(k + 1) + " `" + typecheck.etext(cx.data, e) + "` " + what
+}
+
+fn is_true(r: R) -> bool {
+  match r {
+    Ok(v, _) => v == VBool(true),
+    Broken(_, _, _, _) => false,
+    Cannot(_, _) => false,
+    Returned(_, _, _, _) => false,
   }
 }
 
