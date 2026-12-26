@@ -622,6 +622,10 @@ What a proof needs beyond the contracts is written in the code, and checked like
 - `unsat`: ✅ determined. `sat`: ❌ underspecified, and **Z3's model is the witness** (the input
   and the two results), with no need to run the function. `unknown`: ⚠️ inconclusive (a warning,
   not an error).
+- **A result that holds several values** (*new in 1.9*): when a struct, a tuple or an enum holds sequences, maps or sets,
+  the question is asked part by part, the collections first, and each part proved is a fact for the next ones (a total
+  is often said from a list). When a part stays inconclusive, the warning names it: `completeness not decided for
+  result.running (the rest of the result is determined)`. Under a `loose`, the relation is the only question.
 - An underspecified function does not compile, unless its freedom is declared with `loose`.
 - **No result at all** (*new in 1.6*): when the code breaks an `ensures` on an input, the compiler asks Z3 whether any
   result could satisfy the contract for that input. When it is proved that none can, the contract

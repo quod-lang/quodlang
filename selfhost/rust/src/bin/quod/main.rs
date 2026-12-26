@@ -30,8 +30,9 @@ impl process::Session for Logged {
     fn stop(&mut self) -> i64 { process::stop(&self.on, &self.at).1.to_i64() }
 }
 
-fn logged(plain: process::Process, log: std::fs::File) -> process::Process {
-    let (on, log) = (plain.clone(), Rc::new(RefCell::new(log)));
+fn logged(plain: process::Process, z3: &str, log: std::fs::File) -> process::Process {
+    // the sessions of z3 are held apart: a session that writes to another of the same table would borrow it twice
+    let (on, log) = (process::Process::new(&[("z3", z3)]), Rc::new(RefCell::new(log)));
     plain.with_start(Rc::new(move |_: &str, args: &[String]| {
         let (on, at) = process::start(&on, &chars("z3"), &args.iter().map(|a| chars(a)).collect());
         if at == Int::from(-1) { None } else { Some(Box::new(Logged { on, at, log: log.clone() }) as Box<dyn process::Session>) }
@@ -87,7 +88,7 @@ fn run(args: Vec<String>) -> i32 {
     // the server of `quod mcp` runs no z3: its worker does
     let serves = matches!(cli::command(&o, &positional), cli::Command::Mcp);
     if let Some(f) = given(&o.smt_log).filter(|_| !serves) {
-        match std::fs::File::create(&f) { Ok(l) => tools = logged(tools, l), Err(e) => { eprintln!("error: {}: {}", f, e); return 2; } }
+        match std::fs::File::create(&f) { Ok(l) => tools = logged(tools, z3.as_deref().unwrap_or(""), l), Err(e) => { eprintln!("error: {}: {}", f, e); return 2; } }
     }
     // of two programs given the same name, the first
     let allowed: Vec<(String, String)> = o.allow_programs.iter().rev().map(|(n, p)| (text(n), text(p))).collect();

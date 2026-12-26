@@ -598,6 +598,11 @@ Ce dont une preuve a besoin au-delà des contrats s'écrit dans le code, et se v
 - `unsat` : ✅ déterminée. `sat` : ❌ sous-spécifiée, et **le modèle de Z3 est le témoin** (l'entrée et
   les deux résultats), sans avoir à exécuter la fonction. `unknown` : ⚠️ non conclu (un
   avertissement, pas une erreur).
+- **Un résultat qui contient plusieurs valeurs** (*nouveau en 1.9*) : quand une struct, un tuple ou un enum contient des
+  séquences, des dictionnaires ou des ensembles, la question est posée partie par partie, les collections d'abord, et
+  chaque partie prouvée est un fait pour les suivantes (un total se dit souvent à partir d'une liste). Quand une partie
+  reste non conclue, l'avertissement la nomme : `completeness not decided for result.running (the rest of the result is
+  determined)`. Sous un `loose`, la relation est la seule question.
 - Une fonction sous-spécifiée ne compile pas, sauf liberté déclarée avec `loose`.
 - **Aucun résultat possible** (*nouveau en 1.6*) : quand le code rompt un `ensures` sur une entrée, le compilateur demande à
   Z3 si un résultat pourrait satisfaire le contrat pour cette entrée. Quand il est prouvé qu'aucun ne

@@ -267,6 +267,18 @@
   1,
   "tests/contracts/ordinary_mistake.quod(6,3): error: in fee: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below\n    counterexample: total = 5000\nrejected: 1 proof obligation(s) proved, 1 failed; 1 of 1 contract(s) determine their result; contracts: 1 by properties\n"
  ],
+ "tests/contracts/several_lists.quod": [
+  0,
+  "verified: 82 proof obligation(s) proved; 1 of 1 contract(s) determine their result; contracts: 1 by properties; 2 lemma(s); to review with the contracts: sum (quote)\n"
+ ],
+ "tests/contracts/several_lists_enum.quod": [
+  1,
+  "tests/contracts/several_lists_enum.quod(25,1): error: in any_case: the contract accepts two different results for the same input: add ensures clauses until only the intended result is allowed, or declare the freedom with 'loose'\n    witness: xs = [0], result_a = Refused([0]), result_b = Accepted([0], 0)\ntests/contracts/several_lists_enum.quod(32,1): error: in any_number: the contract accepts two different results for the same input: add ensures clauses until only the intended result is allowed, or declare the freedom with 'loose'\n    witness: xs = [0], ok = true, result_a = Accepted([0], 2), result_b = Accepted([0], 3)\ntests/contracts/several_lists_enum.quod(39,1): error: in any_list: the contract accepts two different results for the same input: add ensures clauses until only the intended result is allowed, or declare the freedom with 'loose'\n    witness: xs = [-6], ok = false, result_a = Refused([0]), result_b = Refused([1])\nrejected: 21 proof obligation(s) proved; 1 of 4 contract(s) determine their result, 3 underspecified; contracts: 4 by properties\n"
+ ],
+ "tests/contracts/several_lists_open.quod": [
+  0,
+  "verified: 81 proof obligation(s) proved; 0 of 1 contract(s) determine their result; contracts: 1 by properties; 2 lemma(s); to review with the contracts: sum (quote)\ntests/contracts/several_lists_open.quod(29,1): warning: in quote: completeness not decided for result.running (the rest of the result is determined): the solver found neither two results the contract accepts nor a proof that they are equal (the contract may well be complete). Try to find two different results it accepts on a small input; if there are none, state the result more directly: say what each part of the result is, in terms of the inputs\n"
+ ],
  "tests/contracts/spec_fn.quod": [
   0,
   "verified: 74 proof obligation(s) proved; 4 of 4 contract(s) determine their result; contracts: 3 by properties, 1 restating the body; 1 lemma(s); to review with the contracts: row_ok (rows), below_all (where_smallest), first_smallest (where_smallest), all_equal__bool (twice)\ntests/contracts/spec_fn.quod(13,1): warning: in may_hold: the ensures restates what the body returns: the proof shows little more than the absence of errors. State properties of the result, or define it by a simpler model (a small formula that is its own specification can stay as it is)\n"

@@ -588,6 +588,111 @@ fn two_results(p: process.Process, c: clock.Clock, r: Run, f: typed.TFn, ps: seq
   return (m.0, m.1, m.2, concrete.comp_search(r.data, r.fns, f, false));
 }
 
+// What is proved of a part is a fact for the next ones.
+fn part_told(r: Run, is_same: bool, same: string) -> Run
+  ensures result.li == r.li && result.qi == r.qi && result.proved == r.proved
+  loose (a, b) => true
+{
+  if !is_same {
+    return r;
+  }
+  let fact = "(assert " + same + ")\n";
+  let told = solver.send(r.z3, fact);
+  return r with { z3: told };
+}
+
+fn asked_part(p: process.Process, c: clock.Clock, r: Run, same: string) -> (process.Process, clock.Clock, Run, bool)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li == r.li && result.2.qi == r.qi && result.2.proved == r.proved
+  loose (a, b) => true
+{
+  let differ = "(not " + same + ")";
+  let x = never(p, c, r, differ);
+  let r1 = part_told(x.2, x.3, same);
+  return (x.0, x.1, r1, x.3);
+}
+
+// The parts asked once each, those proved kept as facts for the next ones; what is left.
+fn one_round(p: process.Process, c: clock.Clock, r: Run, parts: seq<smt.Part>) -> (process.Process, clock.Clock, Run, seq<smt.Part>)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li == r.li && result.2.qi == r.qi && result.2.proved == r.proved
+  loose (a, b) => true
+{
+  let mut q = p;
+  let mut k = c;
+  let mut s = r;
+  let mut left: seq<smt.Part> = [];
+  let mut i: nat = 0;
+  while i < len(parts)
+    invariant process.ran(q) == process.ran(p)
+    invariant s.li == r.li && s.qi == r.qi && s.proved == r.proved
+    decreases len(parts) - i
+  {
+    let x = asked_part(q, k, s, parts[i].same);
+    q = x.0;
+    k = x.1;
+    s = x.2;
+    left = if x.3 { left } else { left + [parts[i]] };
+    i = i + 1;
+  }
+  return (q, k, s, left);
+}
+
+// After the commands of smt.completeness: are two results the same part by part? What could not be proved so, [] when
+// all is; a part may need one that comes later, so what is left is asked again as long as something new is proved.
+// The frame of the whole question is put back as it was.
+fn by_parts(p: process.Process, c: clock.Clock, r: Run, parts: seq<smt.Part>, same: string) -> (process.Process, clock.Clock, Run, seq<smt.Part>)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li == r.li && result.2.qi == r.qi && result.2.proved == r.proved
+  loose (a, b) => true
+{
+  if len(parts) == 0 {
+    return (p, c, r, parts);
+  }
+  let out = solver.pop(r.z3);
+  let inner = solver.push(out);
+  let r1 = r with { z3: inner };
+  let brief = within(r1, if r.timeout < 1000 { r.timeout } else { 1000 });
+  let mut q = p;
+  let mut k = c;
+  let mut s = brief;
+  let mut left = parts;
+  let mut rounds: nat = 3;
+  while rounds > 0
+    invariant process.ran(q) == process.ran(p)
+    invariant s.li == r.li && s.qi == r.qi && s.proved == r.proved
+    decreases rounds
+  {
+    let x = one_round(q, k, s, left);
+    q = x.0;
+    k = x.1;
+    s = x.2;
+    rounds = if len(x.3) == 0 || len(x.3) >= len(left) { 0 } else { rounds - 1 };
+    left = x.3;
+  }
+  let usual = within(s, r.timeout);
+  let closed = solver.pop(usual.z3);
+  let again = solver.push(closed);
+  let question = "(assert (not " + same + "))\n";
+  let whole = solver.send(again, question);
+  return (q, k, usual with { z3: whole }, left);
+}
+
+// The answer to the whole question, asked when the parts did not settle it ("unsat": one result only), and the parts
+// that are left.
+fn determined(p: process.Process, c: clock.Clock, r: Run, parts: seq<smt.Part>, same: string) -> (process.Process, clock.Clock, Run, string, seq<smt.Part>)
+  ensures process.ran(result.0) == process.ran(p)
+  ensures result.2.li == r.li && result.2.qi == r.qi && result.2.proved == r.proved
+  loose (a, b) => true
+{
+  let b = by_parts(p, c, r, parts, same);
+  if len(parts) > 0 && len(b.3) == 0 {
+    return (b.0, b.1, b.2, "unsat", b.3);
+  }
+  let a = solver.check(b.0, b.1, b.2.z3);
+  return (a.0, a.1, b.2 with { z3: a.2 }, a.3, b.3);
+}
+
 // Does the contract determine the result? The commands so far, and whether it does: only when z3 proved it.
 fn completeness(p: process.Process, c: clock.Clock, r: Run, cx: smt.Ctx, v: smt.V, f: typed.TFn) -> (process.Process, clock.Clock, Run, smt.V, bool)
   ensures process.ran(result.0) == process.ran(p)
@@ -597,9 +702,9 @@ fn completeness(p: process.Process, c: clock.Clock, r: Run, cx: smt.Ctx, v: smt.
   let t = smt.completeness(cx, v, f, r.timeout);
   let r0 = r with { f: option.Some(f) };
   let d = drain(p, c, r0, t.v);
-  let a = solver.check(d.0, d.1, d.2.z3);
-  let r1 = d.2 with { z3: a.2 };
-  let w = witnessed(a.0, a.1, r1, f, t.ps, a.3);
+  let parts = smt.asked_parts(r.data, f, t.ps);
+  let a = determined(d.0, d.1, d.2, parts, t.same);
+  let w = witnessed(a.0, a.1, a.2, f, t.ps, a.3, smt.left_open(a.4, len(parts)));
   let free = loosened(w.0, w.1, w.2, f, t);
   let closed = solver.pop(free.2.z3);
   return (free.0, free.1, free.2 with { z3: closed, li: len(t.v.lines), qi: len(t.v.queries) }, t.v, a.3 == "unsat");
@@ -756,21 +861,21 @@ fn contradicted(p: process.Process, c: clock.Clock, r: Run, cx: smt.Ctx, v: smt.
 }
 
 // What is said of the answer `word` to the completeness check, with two results when there are some.
-fn witnessed(p: process.Process, c: clock.Clock, r: Run, f: typed.TFn, ps: seq<smt.Sym>, word: string) -> (process.Process, clock.Clock, Run)
+fn witnessed(p: process.Process, c: clock.Clock, r: Run, f: typed.TFn, ps: seq<smt.Sym>, word: string, left: string) -> (process.Process, clock.Clock, Run)
   ensures process.ran(result.0) == process.ran(p)
   ensures result.2.proved == r.proved
   loose (a, b) => true
 {
   if word == "unsat" {
     let none: seq<string> = [];
-    let said_of = smt.comp_verdict(f, word, witness(f, none), r.timeout);
+    let said_of = smt.comp_verdict(f, word, witness(f, none), left, r.timeout);
     let r1 = said(r, said_of);
     let closed = solver.pop(r1.z3);
     return (p, c, r1 with { z3: closed });
   }
   let x = two_results(p, c, r, f, ps);
   let pairs = witness(f, x.3);
-  let said_of = smt.comp_verdict(f, word, pairs, r.timeout);
+  let said_of = smt.comp_verdict(f, word, pairs, left, r.timeout);
   let r1 = said(x.2, said_of);
   let closed = solver.pop(r1.z3);
   return (x.0, x.1, r1 with { z3: closed });

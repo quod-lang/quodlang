@@ -1,0 +1,66 @@
+struct Line { quantity: int, price: int }
+struct Order { lines: seq<Line>, off: int }
+struct Quote { amounts: seq<int>, running: seq<int>, big: seq<bool>, goods: int, shipping: int, vat: int, total: int }
+
+fn sum(xs: seq<int>, k: nat) -> int
+  requires k <= len(xs)
+  decreases k
+{
+  if k == 0 { 0 } else { sum(xs, k - 1) + xs[k - 1] }
+}
+
+lemma sum_end(xs: seq<int>, x: int, k: nat)
+  requires k <= len(xs)
+  ensures sum(xs + [x], k) == sum(xs, k)
+  decreases k
+{
+  if k > 0 { sum_end(xs, x, k - 1); }
+}
+
+lemma sums_end(xs: seq<int>, x: int, k: nat)
+  requires k <= len(xs)
+  ensures forall j in 0..k + 1: sum(xs + [x], j) == sum(xs, j)
+  decreases k
+{
+  sum_end(xs, x, k);
+  if k > 0 { sums_end(xs, x, k - 1); }
+}
+
+fn quote(o: Order) -> Quote
+  ensures len(result.amounts) == len(o.lines)
+  ensures forall i in 0..len(o.lines): result.amounts[i] == o.lines[i].quantity * o.lines[i].price
+
+  ensures forall i in 0..len(o.lines): result.running[i] == sum(result.amounts, i + 1)
+  ensures len(result.big) == len(o.lines)
+  ensures forall i in 0..len(o.lines): result.big[i] == (result.amounts[i] >= 1000)
+  ensures result.goods == sum(result.amounts, len(result.amounts)) - o.off
+  ensures result.shipping == (if result.goods >= 30000 { 0 } else { 1500 })
+  ensures result.vat == (result.goods + result.shipping) / 5
+  ensures result.total == result.goods + result.shipping + result.vat
+{
+  let mut a: seq<int> = [];
+  let mut r: seq<int> = [];
+  let mut b: seq<bool> = [];
+  let mut s = 0;
+  let mut i: nat = 0;
+  while i < len(o.lines)
+    invariant i <= len(o.lines) && len(a) == i && len(r) == i && len(b) == i && s == sum(a, i)
+    invariant forall j in 0..i: a[j] == o.lines[j].quantity * o.lines[j].price
+    invariant forall j in 0..i: r[j] == sum(a, j + 1)
+    invariant forall j in 0..i: b[j] == (a[j] >= 1000)
+    decreases len(o.lines) - i
+  {
+    let x = o.lines[i].quantity * o.lines[i].price;
+    let next = a + [x];
+    sums_end(a, x, i);
+    s = s + x;
+    a = next;
+    r = r + [s];
+    b = b + [x >= 1000];
+    i = i + 1;
+  }
+  let goods = s - o.off;
+  let ship = if goods >= 30000 { 0 } else { 1500 };
+  let vat = (goods + ship) / 5;
+  return Quote(a, r, b, goods, ship, vat, goods + ship + vat);
+}

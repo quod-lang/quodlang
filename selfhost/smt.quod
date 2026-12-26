@@ -3792,6 +3792,94 @@ fn equal_results(t: typed.Ty, r1: string, r2: string) -> string {
   }
 }
 
+// A part of the result, and that it is the same in both results. A sequence, a map or a set inside a struct is compared
+// by what it holds only when its own equality is written: that of the whole struct says nothing of it.
+struct Part {
+  name: string,
+  same: string,
+  is_col: bool,
+}
+
+// The parts of two results `a` and `b` of type t: when they are all the same, so are the results. `fuel`: how deep to
+// look into structs and enums (a type may hold itself).
+fn parts_of(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, name: string, guard: seq<string>, a: string, b: string) -> seq<Part>
+  decreases fuel, 2
+{
+  match t {
+    TTuple(ts) => if fuel == 0 { [Part(name, implies(guard, equal_results(t, a, b)), false)] } else { parts_of_tuple(data, fuel - 1, t, ts, name, guard, a, b, 0) },
+    TData(n) =>
+      if fuel == 0 || !(n in data) { [Part(name, implies(guard, equal_results(t, a, b)), false)] }
+      else { case_parts(data, fuel - 1, data[n], name, guard, a, b, 0) },
+    TSeq(_) => [Part(name, implies(guard, equal_results(t, a, b)), true)],
+    TMap(_, _) => [Part(name, implies(guard, equal_results(t, a, b)), true)],
+    TSet(_) => [Part(name, implies(guard, equal_results(t, a, b)), true)],
+    _ => [Part(name, implies(guard, equal_results(t, a, b)), false)],
+  }
+}
+
+fn parts_of_tuple(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, ts: seq<typed.Ty>, name: string, guard: seq<string>, a: string, b: string, k: nat) -> seq<Part>
+  decreases fuel, 3, len(ts) - k
+{
+  if k >= len(ts) { [] }
+  else {
+    let sel = "(" + sort_of(t) + "_" + strings.int_to_string(k) + " ";
+    parts_of(data, fuel, ts[k], name + "." + strings.int_to_string(k), guard, sel + a + ")", sel + b + ")") + parts_of_tuple(data, fuel, t, ts, name, guard, a, b, k + 1)
+  }
+}
+
+// Both results are of the same case, and hold the same in each.
+fn case_parts(data: map<string, typed.Data>, fuel: nat, d: typed.Data, name: string, guard: seq<string>, a: string, b: string, k: nat) -> seq<Part>
+  decreases fuel, 4, len(d.cases) - k
+{
+  if k >= len(d.cases) { [] }
+  else if len(d.cases) == 1 { field_parts(data, fuel, d, k, name, guard, a, b, 0) }
+  else {
+    [Part(name, implies(guard, "(= " + is_case(d, k, a) + " " + is_case(d, k, b) + ")"), false)]
+      + field_parts(data, fuel, d, k, name, [is_case(d, k, a), is_case(d, k, b)] + guard, a, b, 0)
+      + case_parts(data, fuel, d, name, guard, a, b, k + 1)
+  }
+}
+
+fn field_parts(data: map<string, typed.Data>, fuel: nat, d: typed.Data, k: nat, name: string, guard: seq<string>, a: string, b: string, i: nat) -> seq<Part>
+  requires k < len(d.cases)
+  decreases fuel, 3, len(d.cases[k].fields) - i
+{
+  if i >= len(d.cases[k].fields) { [] }
+  else {
+    let sel = "(" + sel_name(d, k, i) + " ";
+    let f = d.cases[k].fields[i];
+    parts_of(data, fuel, f.ty, if d.is_struct { name + "." + f.name } else { name }, guard, sel + a + ")", sel + b + ")") + field_parts(data, fuel, d, k, name, guard, a, b, i + 1)
+  }
+}
+
+fn of_kind(ps: seq<Part>, is_col: bool, k: nat) -> seq<Part>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { (if ps[k].is_col == is_col { [ps[k]] } else { [] }) + of_kind(ps, is_col, k + 1) }
+}
+
+// The parts to ask one after the other, the collections first (a total is often said from a list); [] when the results
+// are compared as a whole: no collection inside, or a 'loose', whose relation is the question.
+fn asked_parts(data: map<string, typed.Data>, f: typed.TFn, ps: seq<Sym>) -> seq<Part> {
+  let is_whole = match f.ret { TTuple(_) => false, TData(_) => false, _ => true };
+  if is_whole || len(ps) < 2 || option.is_some(f.relax) { [] }
+  else {
+    let all = parts_of(data, 4, f.ret, "result", [], ps[len(ps) - 2].name, ps[len(ps) - 1].name);
+    if len(of_kind(all, true, 0)) == 0 { [] } else { of_kind(all, true, 0) + of_kind(all, false, 0) }
+  }
+}
+
+fn part_names(ps: seq<Part>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { acc } else { part_names(ps, k + 1, if contains(acc, ps[k].name, 0) { acc } else { acc + [ps[k].name] }) }
+}
+
+// Which parts were not decided, when others were (`all`: how many were asked)
+fn left_open(left: seq<Part>, all: nat) -> string {
+  if len(left) == 0 || len(left) >= all { "" } else { " for " + strings.join(part_names(left, 0, []), ", ") + " (the rest of the result is determined)" }
+}
+
 fn comp_lines(v: V, f: typed.TFn, r1: string, r2: string, assume: seq<string>, silent: seq<string>, goal: string) -> Comp {
   Comp(v with { lines: v.lines + asserted(reversed(silent, 0), 0) + asserted(reversed(assume, 0), 0) + ["(push 1)", "(assert (not " + goal + "))"] },
        v.params + [Sym(r1, f.ret), Sym(r2, f.ret)],
@@ -3839,7 +3927,7 @@ fn from_host(ps: seq<typed.TParam>, k: nat) -> bool
 
 // What to report of the completeness check: the solver's answer, and a confirmed witness of two
 // results (none: []). None: the contract determines the result.
-fn comp_verdict(f: typed.TFn, answer: string, witness: seq<Pair>, timeout: nat) -> option.Option<Diag> {
+fn comp_verdict(f: typed.TFn, answer: string, witness: seq<Pair>, left: string, timeout: nat) -> option.Option<Diag> {
   if answer == "unsat" { option.None }
   else if len(witness) > 0 {
     option.Some(Diag(f.start, f.stop, f.name, "the contract determines a unique result", "underspecified",
@@ -3854,11 +3942,11 @@ fn comp_verdict(f: typed.TFn, answer: string, witness: seq<Pair>, timeout: nat) 
   }
   else if answer == "unknown timeout" {
     option.Some(Diag(f.start, f.stop, f.name, "the contract determines a unique result", "inconclusive",
-                     "completeness not decided" + time_limit(timeout) + " (the contract may well be complete)", [], "", ""))
+                     "completeness not decided" + left + time_limit(timeout) + " (the contract may well be complete)", [], "", ""))
   }
   else {
     option.Some(Diag(f.start, f.stop, f.name, "the contract determines a unique result", "inconclusive",
-      "completeness not decided: the solver found neither two results the contract accepts nor a proof that they are equal (the contract may well be complete). "
+      "completeness not decided" + left + ": the solver found neither two results the contract accepts nor a proof that they are equal (the contract may well be complete). "
       + "Try to find two different results it accepts on a small input; if there are none, state the result more directly: "
       + (if f.ret == typed.TInt || f.ret == typed.TNat || f.ret == typed.TI32 || f.ret == typed.TI64 { "for an index, what holds before it and at it" }
          else { match f.ret { TSeq(_) => "for a sequence or a string, its length and what each element is (a loop invariant that says so, or a function that builds it with a contract)", _ => "say what each part of the result is, in terms of the inputs" } }),

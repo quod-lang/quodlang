@@ -1,0 +1,43 @@
+// Results that hold lists in the cases of an enum: `told` says all of them, the others leave something free, which
+// must never be accepted.
+enum Answer { Refused(seq<int>), Accepted(seq<int>, int) }
+
+fn told(xs: seq<int>, ok: bool) -> Answer
+  ensures match result {
+    Accepted(s, n) => ok && len(s) == len(xs) && n == len(xs) && (forall k in 0..len(xs): s[k] == xs[k] + 1),
+    Refused(s) => !ok && s == xs,
+  }
+{
+  let mut o: seq<int> = [];
+  let mut i: nat = 0;
+  while i < len(xs)
+    invariant i <= len(xs) && len(o) == i
+    invariant forall k in 0..i: o[k] == xs[k] + 1
+    decreases len(xs) - i
+  {
+    o = o + [xs[i] + 1];
+    i = i + 1;
+  }
+  return if ok { Accepted(o, len(xs)) } else { Refused(xs) };
+}
+
+// which case: free
+fn any_case(xs: seq<int>) -> Answer
+  ensures match result { Accepted(s, n) => s == xs && n == 0, Refused(s) => s == xs }
+{
+  return Refused(xs);
+}
+
+// the number of one case: free
+fn any_number(xs: seq<int>, ok: bool) -> Answer
+  ensures match result { Accepted(s, _) => ok && s == xs, Refused(s) => !ok && s == xs }
+{
+  return if ok { Accepted(xs, 0) } else { Refused(xs) };
+}
+
+// the list of one case: free
+fn any_list(xs: seq<int>, ok: bool) -> Answer
+  ensures match result { Accepted(s, n) => ok && s == xs && n == 1, Refused(s) => !ok && len(s) == len(xs) }
+{
+  return if ok { Accepted(xs, 1) } else { Refused(xs) };
+}
