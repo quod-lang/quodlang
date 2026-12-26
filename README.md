@@ -12,7 +12,7 @@ Quodlang is its full name, **Quod** for short; the command is `quod`. Site: [quo
 *A real session, 2 min 18: the agent writes the code and its proof, a person seals the contract, and a later request that
 contradicts it stops there.*
 
-> **Status: Quod 1.8.0, a young language that is moving.**
+> **Status: Quod 1.9.0, a young language that is moving.**
 > [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS; z3 is included), or
 > [try it in the browser](https://quod-lang.github.io/quodlang/playground/).
 > New here? [Your first rule](docs/first-rule.md) takes ten minutes, and starts in the browser.
@@ -67,9 +67,9 @@ and the contract**, and a person must be able to trust the result without readin
   that had never seen Quod wrote verified programs of up to 300 lines from it alone.
 - **One source, three targets.** The same proved functions compile to Python, C# (with an
   MSBuild package for .NET projects) and Rust.
-- **The compiler is written in Quod, and verified by Quod.** About 39,000 lines in 40 modules,
-  from the command line to the verifier and the three generators. In release 1.8.0, all of its
-  3,727 functions are proved like any Quod program: every index is in bounds, no division is by zero,
+- **The compiler is written in Quod, and verified by Quod.** About 40,000 lines in 41 modules,
+  from the command line to the verifier and the three generators. In release 1.9.0, all of its
+  3,835 functions are proved like any Quod program: every index is in bounds, no division is by zero,
   every call meets the preconditions of what it calls, and every loop and recursion ends. About 270 of them,
   most in the lexer and the parser, also state a fact about their result (`ensures` or `property`), proved too. The `quod` you download is that compiler, compiled to native code,
   and the playground runs it in the browser. It rebuilds itself to the same code; the translation to Python, C# and Rust is validated
@@ -143,7 +143,7 @@ fn binary_search(xs: seq<int>, target: int) -> int
 
 ```
 $ quod check binary_search.quod
-verified: 34 proof obligation(s) proved; 2 of 2 contract(s) determine their result; contracts: 2 by properties; loose: binary_search (xs = [5, 5], target = 5: 0 or 1)
+verified: 34 proof obligation(s) proved; 2 of 2 contract(s) determine their result (1 of them up to a declared 'loose'); how the contracts are stated: 2 by properties; loose: binary_search (xs = [5, 5], target = 5: 0 or 1)
 ```
 
 (The file also holds two small helpers, `sum` and `max_of`, hence "2 of 2". The witness after `loose` shows what the freedom is: two results the contract accepts, here 0 or 1.)
@@ -165,7 +165,7 @@ fn clamp(x: int, lo: int, hi: int) -> int
 $ quod check clamp_weak.quod
 clamp_weak.quod(4,1): error: in clamp: the contract accepts two different results for the same input: add ensures clauses until only the intended result is allowed, or declare the freedom with 'loose'
     witness: x = 0, lo = -1, hi = 0, result_a = 0, result_b = -1
-rejected: 1 proof obligation(s) proved; 0 of 1 contract(s) determine their result, 1 underspecified; contracts: 1 by properties
+rejected: 1 proof obligation(s) proved; 0 of 1 contract(s) determine their result, 1 underspecified; how the contracts are stated: 1 by properties
 ```
 
 For `x = 0` in `[-1, 0]`, both `0` (the right answer) and `-1` satisfy the contract: it lacks
@@ -179,7 +179,7 @@ result (`i32` and `i64` have their bounds proved); `--int big` makes it a `BigIn
 `--target rust` generates Rust: one file per module (`app.rs`, with `option.rs`, `strings.rs`... for what it
 imports), to declare side by side in a crate (`mod app; mod option;` in `main.rs` or `lib.rs`); the small runtime
 is in the file of the root module. Quod's `int` is an `i64` computed with checked operations (an overflow
-panics), or with `--int big` an exact `Int` of the runtime; a string is a `Vec<char>`; a parameter is
+panics), or with `--int big` an exact `Int` of the runtime; a string is a sequence of `char`; a parameter is
 borrowed. Only Rust's standard library is needed, except for the network: a program that imports `net`
 needs `ureq = "2"` (HTTPS through rustls) in its `Cargo.toml`, and `quod build` says so.
 
@@ -326,7 +326,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
    **Quod 1.6** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.6.0)): a contract that contradicts itself is said to, with the clauses that conflict, instead of a proof that fails; `quod run FILE --function NAME -- VALUES` calls one function with values typed on the command line.
    **Quod 1.7** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.7.0)): the results that a person expects are sealed with the contracts; `quod examples` names the fields of structs and looks inside what a quantifier compares; [a Tetris with its rules proved](examples/tetris/).
    **Quod 1.8** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.8.0)): a `spec fn` names a rule that says "for all", for the contracts only; a function that only lemmas describe is run to find a wrong result that they accept; [a business quote with its price proved](examples/quote/).
-11. **Next**: interfaces that contain others, and examples that show the person who approves a contract where each result comes from.
+   **Quod 1.9** ([released](https://github.com/quod-lang/quodlang/releases/tag/v1.9.0)): `quod examples` says where each result comes from (the clause that decides, the calculation, the nearest input that changes it); a contract whose result holds several lists is decided field by field; an error of syntax or type shows its line.
+11. **Next**: interfaces that contain others.
 
 Development happens in the open. If you write Dafny, or let agents write code you need to trust,
 issues and discussions are very welcome.

@@ -12,7 +12,7 @@ et **vérifié par la machine**. Le programme arrive avec sa démonstration.
 *Une vraie session, 2 min 18, en anglais : l'agent écrit le code et sa preuve, une personne scelle le contrat, et une
 demande qui le contredit plus tard s'arrête là.*
 
-> **État : Quod 1.8.0, un langage jeune, qui avance.**
+> **État : Quod 1.9.0, un langage jeune, qui avance.**
 > [Le télécharger](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS ; z3 est inclus), ou
 > [l'essayer dans le navigateur](https://quod-lang.github.io/quodlang/playground/).
 > Première visite ? [Votre première règle](docs/first-rule.fr.md) prend dix minutes, et commence dans le navigateur.
@@ -70,9 +70,9 @@ le code et le contrat**, et qu'une personne doit pouvoir se fier au résultat sa
   écrit des programmes vérifiés de 300 lignes à partir de ce seul document.
 - **Une source, trois cibles.** Les mêmes fonctions prouvées se compilent en Python, en C# (avec un
   paquet MSBuild pour les projets .NET) et en Rust.
-- **Le compilateur est écrit en Quod, et vérifié par Quod.** Environ 39 000 lignes en 40 modules,
-  de la ligne de commande à la vérification et aux trois générateurs. Dans la version 1.8.0, ses
-  3 727 fonctions sont toutes prouvées comme tout programme Quod : chaque indice est dans les bornes, aucune
+- **Le compilateur est écrit en Quod, et vérifié par Quod.** Environ 40 000 lignes en 41 modules,
+  de la ligne de commande à la vérification et aux trois générateurs. Dans la version 1.9.0, ses
+  3 835 fonctions sont toutes prouvées comme tout programme Quod : chaque indice est dans les bornes, aucune
   division n'est par zéro, chaque appel respecte les préconditions de ce qu'il appelle, et chaque boucle et
   chaque récursion se termine. Environ 270 d'entre elles, surtout dans le lexer et le parser, énoncent
   aussi un fait sur leur résultat (`ensures` ou `property`), prouvé lui aussi. Le `quod` que vous téléchargez est ce compilateur,
@@ -149,7 +149,7 @@ fn binary_search(xs: seq<int>, target: int) -> int
 
 ```
 $ quod check binary_search.quod
-verified: 34 proof obligation(s) proved; 2 of 2 contract(s) determine their result; contracts: 2 by properties; loose: binary_search (xs = [5, 5], target = 5: 0 or 1)
+verified: 34 proof obligation(s) proved; 2 of 2 contract(s) determine their result (1 of them up to a declared 'loose'); how the contracts are stated: 2 by properties; loose: binary_search (xs = [5, 5], target = 5: 0 or 1)
 ```
 
 (Le fichier contient aussi deux petites fonctions, `sum` et `max_of`, d'où « 2 of 2 ». Le témoin après `loose` montre ce qu'est la liberté : deux résultats que le contrat accepte, ici 0 ou 1.)
@@ -172,7 +172,7 @@ fn clamp(x: int, lo: int, hi: int) -> int
 $ quod check clamp_weak.quod
 clamp_weak.quod(4,1): error: in clamp: the contract accepts two different results for the same input: add ensures clauses until only the intended result is allowed, or declare the freedom with 'loose'
     witness: x = 0, lo = -1, hi = 0, result_a = 0, result_b = -1
-rejected: 1 proof obligation(s) proved; 0 of 1 contract(s) determine their result, 1 underspecified; contracts: 1 by properties
+rejected: 1 proof obligation(s) proved; 0 of 1 contract(s) determine their result, 1 underspecified; how the contracts are stated: 1 by properties
 ```
 
 Pour `x = 0` dans `[-1, 0]`, `0` (la bonne réponse) et `-1` satisfont tous deux le contrat : il lui
@@ -187,8 +187,8 @@ calculé en `checked`, et un dépassement lève une exception au lieu de rendre 
 `--target rust` produit du Rust : un fichier par module (`app.rs`, avec `option.rs`, `strings.rs`... pour ce
 qu'il importe), à déclarer côte à côte dans une crate (`mod app; mod option;` dans `main.rs` ou `lib.rs`) ; le
 petit runtime est dans le fichier du module racine. Le `int` de Quod est un `i64` calculé avec des opérations
-vérifiées (un dépassement provoque une panique), ou avec `--int big` un `Int` exact du runtime ; une chaîne est un
-`Vec<char>` ; un paramètre est emprunté. Seule la bibliothèque standard de Rust est nécessaire, sauf pour le
+vérifiées (un dépassement provoque une panique), ou avec `--int big` un `Int` exact du runtime ; une chaîne est une
+suite de `char` ; un paramètre est emprunté. Seule la bibliothèque standard de Rust est nécessaire, sauf pour le
 réseau : un programme qui importe `net` demande `ureq = "2"` (HTTPS par rustls) dans son `Cargo.toml`, et
 `quod build` le rappelle.
 
@@ -341,7 +341,8 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
    **Quod 1.6** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.6.0)) : un contrat qui se contredit est signalé comme tel, avec les clauses en conflit, au lieu d'une preuve qui échoue ; `quod run FICHIER --function NOM -- VALEURS` appelle une fonction avec des valeurs tapées en ligne de commande.
    **Quod 1.7** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.7.0)) : les résultats qu'une personne attend sont scellés avec les contrats ; `quod examples` nomme les champs des structs et regarde dans ce qu'un quantificateur compare ; [un Tétris aux règles prouvées](examples/tetris/).
    **Quod 1.8** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.8.0)) : une `spec fn` nomme une règle qui dit « pour tout », pour les contrats seulement ; une fonction que seuls des lemmes décrivent est exécutée pour trouver un résultat faux qu'ils acceptent ; [un devis au prix prouvé](examples/quote/).
-11. **Ensuite** : les interfaces qui en contiennent d'autres, et des exemples qui montrent à la personne qui approuve un contrat d'où vient chaque résultat.
+   **Quod 1.9** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.9.0)) : `quod examples` dit d'où vient chaque résultat (la clause qui décide, le calcul, l'entrée la plus proche qui le change) ; un contrat dont le résultat contient plusieurs listes est tranché champ par champ ; une erreur de syntaxe ou de type montre sa ligne.
+11. **Ensuite** : les interfaces qui en contiennent d'autres.
 
 Le développement se fait en public. Si vous écrivez du Dafny, ou laissez des agents écrire du code
 auquel vous devez faire confiance, issues et discussions sont les bienvenues.
