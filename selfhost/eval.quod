@@ -446,11 +446,11 @@ fn part(e: typed.TExpr, k: nat) -> typed.TExpr
 // --- running -------------------------------------------------------------------------------------
 
 // What a run keeps from one step to the next: the work done (statements, and work on collections),
-// the branches taken ("start:stop:t" for an `if` whose condition was true), and, while a program
+// the branches taken (the place of an `if`, and whether its condition was true), and, while a program
 // runs (quod run), what it has to do with the host.
 struct Ev {
   steps: nat,
-  taken: set<string>,
+  taken: set<(nat, nat, bool)>,
   io: option.Option<Io>,
 }
 
@@ -542,12 +542,8 @@ fn fail(cx: Cx, label: string, start: nat, stop: nat, reason: string, ev: Ev) ->
   if cx.checking { Broken(label, start, stop, ev) } else { Cannot(reason, ev) }
 }
 
-fn taken_key(start: nat, stop: nat, v: bool) -> string {
-  strings.int_to_string(start) + ":" + strings.int_to_string(stop) + ":" + (if v { "t" } else { "f" })
-}
-
 fn took(ev: Ev, start: nat, stop: nat, v: bool) -> Ev {
-  if running(ev) || taken_key(start, stop, v) in ev.taken { ev } else { ev with { taken: add(ev.taken, taken_key(start, stop, v)) } }
+  if running(ev) || (start, stop, v) in ev.taken { ev } else { ev with { taken: add(ev.taken, (start, stop, v)) } }
 }
 
 fn too_deep(name: string) -> string {
@@ -583,19 +579,19 @@ fn expr(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
     KCons(_, _) => ev_list(cx, fuel, e, env, ev),
     KCall(_, _) => ev_list(cx, fuel, e, env, ev),
     KCol(_, _) => ev_col(cx, fuel, e, env, ev),
-    KIndex(_, _) => ev_access(cx, fuel, e, env, ev),
-    KSlice(_, _, _) => ev_access(cx, fuel, e, env, ev),
-    KProj(_, _) => ev_access(cx, fuel, e, env, ev),
-    KLen(_) => ev_access(cx, fuel, e, env, ev),
-    KField(_, _, _) => ev_access(cx, fuel, e, env, ev),
-    KNeg(_) => ev_num(cx, fuel, e, env, ev),
-    KNot(_) => ev_num(cx, fuel, e, env, ev),
-    KArith(_, _, _) => ev_num(cx, fuel, e, env, ev),
-    KToNat(_) => ev_num(cx, fuel, e, env, ev),
-    KConvert(_) => ev_num(cx, fuel, e, env, ev),
-    KConcat(_, _) => ev_binary(cx, fuel, e, env, ev),
-    KCmp(_, _, _) => ev_binary(cx, fuel, e, env, ev),
-    KEq(_, _) => ev_binary(cx, fuel, e, env, ev),
+    KIndex(_, _) => ev_sides(cx, fuel, e, env, ev),
+    KSlice(_, _, _) => ev_slice(cx, fuel, e, env, ev),
+    KProj(_, _) => ev_sides(cx, fuel, e, env, ev),
+    KLen(_) => ev_sides(cx, fuel, e, env, ev),
+    KField(_, _, _) => ev_sides(cx, fuel, e, env, ev),
+    KNeg(_) => ev_sides(cx, fuel, e, env, ev),
+    KNot(_) => ev_sides(cx, fuel, e, env, ev),
+    KArith(_, _, _) => ev_sides(cx, fuel, e, env, ev),
+    KToNat(_) => ev_sides(cx, fuel, e, env, ev),
+    KConvert(_) => ev_sides(cx, fuel, e, env, ev),
+    KConcat(_, _) => ev_sides(cx, fuel, e, env, ev),
+    KCmp(_, _, _) => ev_sides(cx, fuel, e, env, ev),
+    KEq(_, _) => ev_sides(cx, fuel, e, env, ev),
     KLogic(op, _, _) => ev_logic(cx, fuel, e, op, env, ev),
     KIf(_, _, _) => ev_branch(cx, fuel, e, env, ev),
     KMatch(_, _) => ev_branch(cx, fuel, e, env, ev),
@@ -905,49 +901,93 @@ fn at(xs: seq<Value>, k: nat) -> Value {
   if k < len(xs) { xs[k] } else { VBool(false) }
 }
 
-// Indexes, slices, projections, lengths, fields.
-fn ev_access(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
-  decreases fuel, e, 0, parts(e) + 3
+// An operation on one or two values (three for a slice, see ev_slice): they are given to it as they are. A list of them,
+// built and read again for each operation, was half the time of a run.
+fn ev_sides(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
+  requires parts(e) == 1 || parts(e) == 2
+  decreases fuel, e, 0, 0
 {
-  match ev_parts(cx, fuel, e, 0, env, ev, []) {
-    Ok(vs, ev1) => access(cx, e, items_of(vs), ev1),
+  match expr(cx, fuel, part(e, 0), env, ev) {
+    Ok(a, ev1) =>
+      if parts(e) < 2 { of_sides(cx, e, a, VBool(false), ev1) }
+      else {
+        match expr(cx, fuel, part(e, 1), env, ev1) {
+          Ok(b, ev2) => of_sides(cx, e, a, b, ev2),
+          Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+          Cannot(w_, e_) => Cannot(w_, e_),
+          Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+        }
+      },
     Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
     Cannot(w_, e_) => Cannot(w_, e_),
     Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
   }
 }
 
-fn access(cx: Cx, e: typed.TExpr, vs: seq<Value>, ev: Ev) -> R {
+// The operation e on its values v and w (when it has two)
+fn of_sides(cx: Cx, e: typed.TExpr, v: Value, w: Value, ev: Ev) -> R {
   match e.kind {
-    KIndex(_, _) =>
-      match at(vs, 0) {
-        VSeq(xs) =>
-          match at(vs, 1) {
-            VInt(k) => if k < 0 || k >= len(xs) { fail(cx, "index in bounds", e.start, e.stop, "index out of bounds", ev) } else { Ok(xs[k], ev) },
-            _ => Cannot("not an int", ev),
-          },
-        _ => Cannot("not a sequence", ev),
-      },
+    KArith(_, _, _) => num(cx, e, v, w, ev),
+    KNeg(_) => num(cx, e, v, w, ev),
+    KNot(_) => num(cx, e, v, w, ev),
+    KToNat(_) => num(cx, e, v, w, ev),
+    KConvert(_) => num(cx, e, v, w, ev),
+    KConcat(_, _) => binary_of(e, v, w, ev),
+    KCmp(_, _, _) => binary_of(e, v, w, ev),
+    KEq(_, _) => binary_of(e, v, w, ev),
+    _ => access(cx, e, v, w, ev),
+  }
+}
+
+fn ev_slice(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
+  decreases fuel, e, 0, parts(e) + 3
+{
+  match ev_parts(cx, fuel, e, 0, env, ev, []) {
+    Ok(vs, ev1) => slice_of(cx, e, items_of(vs), ev1),
+    Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
+    Cannot(w_, e_) => Cannot(w_, e_),
+    Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
+  }
+}
+
+fn slice_of(cx: Cx, e: typed.TExpr, vs: seq<Value>, ev: Ev) -> R {
+  match e.kind {
     KSlice(_, lo, hi) =>
       match at(vs, 0) {
         VSeq(xs) => sliced(cx, e, xs, if option.is_some(lo) { as_int(at(vs, 1)) } else { option.Some(0) },
                            if option.is_some(hi) { as_int(at(vs, len(vs) - 1)) } else { option.Some(len(xs)) }, ev),
         _ => Cannot("not a sequence", ev),
       },
+    _ => Cannot("not a slice", ev),
+  }
+}
+
+// Indexes, projections, lengths, fields.
+fn access(cx: Cx, e: typed.TExpr, v: Value, w: Value, ev: Ev) -> R {
+  match e.kind {
+    KIndex(_, _) =>
+      match v {
+        VSeq(xs) =>
+          match w {
+            VInt(k) => if k < 0 || k >= len(xs) { fail(cx, "index in bounds", e.start, e.stop, "index out of bounds", ev) } else { Ok(xs[k], ev) },
+            _ => Cannot("not an int", ev),
+          },
+        _ => Cannot("not a sequence", ev),
+      },
     KProj(_, k) =>
-      match at(vs, 0) {
+      match v {
         VTuple(xs) => if k < len(xs) { Ok(xs[k], ev) } else { Cannot("not a tuple", ev) },
         _ => Cannot("not a tuple", ev),
       },
     KLen(_) =>
-      match at(vs, 0) {
+      match v {
         VSeq(xs) => Ok(VInt(len(xs)), ev),
         VSet(xs) => Ok(VInt(len(xs)), ev),
         VMap(ks, _) => Ok(VInt(len(ks)), ev),
         _ => Cannot("not a sequence, a map or a set", ev),
       },
     KField(_, _, i) =>
-      match at(vs, 0) {
+      match v {
         VData(_, xs) => if i < len(xs) { Ok(xs[i], ev) } else { Cannot("not a struct", ev) },
         _ => Cannot("not a struct", ev),
       },
@@ -978,25 +1018,14 @@ fn fitting(cx: Cx, e: typed.TExpr, n: int, ev: Ev) -> R {
 }
 
 // Arithmetic, negation, conversions.
-fn ev_num(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
-  decreases fuel, e, 0, parts(e) + 3
-{
-  match ev_parts(cx, fuel, e, 0, env, ev, []) {
-    Ok(vs, ev1) => num(cx, e, items_of(vs), ev1),
-    Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
-    Cannot(w_, e_) => Cannot(w_, e_),
-    Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
-  }
-}
-
-fn num(cx: Cx, e: typed.TExpr, vs: seq<Value>, ev: Ev) -> R {
+fn num(cx: Cx, e: typed.TExpr, v: Value, w: Value, ev: Ev) -> R {
   match e.kind {
-    KNeg(_) => match at(vs, 0) { VInt(n) => fitting(cx, e, -n, ev), _ => Cannot("not an int", ev) },
-    KNot(_) => match at(vs, 0) { VBool(b) => Ok(VBool(!b), ev), _ => Cannot("not a bool", ev) },
+    KNeg(_) => match v { VInt(n) => fitting(cx, e, -n, ev), _ => Cannot("not an int", ev) },
+    KNot(_) => match v { VBool(b) => Ok(VBool(!b), ev), _ => Cannot("not a bool", ev) },
     KArith(op, _, b) =>
-      match at(vs, 0) {
+      match v {
         VInt(x) =>
-          match at(vs, 1) {
+          match w {
             VInt(y) =>
               if op == "+" { fitting(cx, e, x + y, ev) }
               else if op == "-" { fitting(cx, e, x - y, ev) }
@@ -1009,14 +1038,14 @@ fn num(cx: Cx, e: typed.TExpr, vs: seq<Value>, ev: Ev) -> R {
         _ => Cannot("not an int", ev),
       },
     KToNat(_) =>
-      match at(vs, 0) {
-        VInt(n) => if cx.checking && n < 0 { Broken("value is a nat (>= 0)", e.start, e.stop, ev) } else { Ok(at(vs, 0), ev) },
-        _ => Ok(at(vs, 0), ev),
+      match v {
+        VInt(n) => if cx.checking && n < 0 { Broken("value is a nat (>= 0)", e.start, e.stop, ev) } else { Ok(v, ev) },
+        _ => Ok(v, ev),
       },
     KConvert(_) =>
-      if is_bounded(e.ty) { match at(vs, 0) { VInt(n) => fitting(cx, e, n, ev), _ => Cannot("not an int", ev) } }
+      if is_bounded(e.ty) { match v { VInt(n) => fitting(cx, e, n, ev), _ => Cannot("not an int", ev) } }
       else {
-        match at(vs, 0) {
+        match v {
           VChar(c) => Ok(VInt(c), ev),
           VInt(n) =>
             if is_scalar(n) { Ok(VChar(n), ev) }
@@ -1057,24 +1086,12 @@ fn bool_of(r: R) -> R {
   }
 }
 
-// Concatenation, comparisons, equality, and the logic operators, which short-circuit as guards do
-// in proofs.
-fn ev_binary(cx: Cx, fuel: nat, e: typed.TExpr, env: map<string, Value>, ev: Ev) -> R
-  decreases fuel, e, 0, parts(e) + 3
-{
-  match ev_parts(cx, fuel, e, 0, env, ev, []) {
-    Ok(vs, ev1) => binary_of(e, items_of(vs), ev1),
-    Broken(l_, a_, b_, e_) => Broken(l_, a_, b_, e_),
-    Cannot(w_, e_) => Cannot(w_, e_),
-    Returned(v_, a_, b_, e_) => Returned(v_, a_, b_, e_),
-  }
-}
-
-fn binary_of(e: typed.TExpr, vs: seq<Value>, ev: Ev) -> R {
+// Concatenation, comparisons, equality.
+fn binary_of(e: typed.TExpr, v: Value, w: Value, ev: Ev) -> R {
   match e.kind {
-    KConcat(_, _) => Ok(VSeq(items_of(at(vs, 0)) + items_of(at(vs, 1))), ev),
-    KCmp(op, _, _) => compared(op, number(at(vs, 0)), number(at(vs, 1)), ev),
-    KEq(_, _) => Ok(VBool(at(vs, 0) == at(vs, 1)), ev),
+    KConcat(_, _) => Ok(VSeq(items_of(v) + items_of(w)), ev),
+    KCmp(op, _, _) => compared(op, number(v), number(w), ev),
+    KEq(_, _) => Ok(VBool(v == w), ev),
     _ => Cannot("not a binary operation", ev),
   }
 }
@@ -1470,7 +1487,7 @@ fn stmt(cx: Cx, fuel: nat, s: typed.TStmt, env: map<string, Value>, ev: Ev) -> S
           Returned(v_, a_, b_, e_) => Stop(Returned(v_, a_, b_, e_)),
         },
       TWhile(_, invs, _, _) =>
-        match invs_hold(cx, fuel - 1, invs, "holds on entry to the loop", 0, env, stepped(ev)) {
+        match invs_hold(cx, fuel - 1, invs, true, 0, env, stepped(ev)) {
           Ok(_, ev1) => if running(ev1) { run_loop(cx, fuel, s, env, ev1) } else { loop(cx, fuel, s, env, ev1) },
           Broken(l_, a_, b_, e_) => Stop(Broken(l_, a_, b_, e_)),
           Cannot(w_, e_) => Stop(Cannot(w_, e_)),
@@ -1492,26 +1509,26 @@ fn block(cx: Cx, fuel: nat, s: typed.TStmt, which: nat, k: nat, env: map<string,
   }
 }
 
-fn invs_hold(cx: Cx, fuel: nat, invs: seq<typed.TExpr>, what: string, k: nat, env: map<string, Value>, ev: Ev) -> R
+fn invs_hold(cx: Cx, fuel: nat, invs: seq<typed.TExpr>, on_entry: bool, k: nat, env: map<string, Value>, ev: Ev) -> R
   decreases fuel, 0, len(invs) - k, 1
 {
   if k >= len(invs) || running(ev) { Ok(VBool(true), ev) }
-  else if fuel == 0 { Cannot("could not check that " + invariant_label(cx, invs[k], what, k) + " (not decided either way): too deep", ev) }
-  else { inv_held(cx, fuel, invs, what, k, env, expr(cx, fuel - 1, invs[k], env, ev)) }
+  else if fuel == 0 { Cannot("could not check that " + invariant_label(cx, invs[k], on_entry, k) + " (not decided either way): too deep", ev) }
+  else { inv_held(cx, fuel, invs, on_entry, k, env, expr(cx, fuel - 1, invs[k], env, ev)) }
 }
 
 // After the k-th invariant, whose value is r. Its label is written when it does not hold only: a loop
 // checks it at each turn, and printing the formula costs more than computing it.
-fn inv_held(cx: Cx, fuel: nat, invs: seq<typed.TExpr>, what: string, k: nat, env: map<string, Value>, r: R) -> R
+fn inv_held(cx: Cx, fuel: nat, invs: seq<typed.TExpr>, on_entry: bool, k: nat, env: map<string, Value>, r: R) -> R
   requires k < len(invs)
   decreases fuel, 0, len(invs) - k, 0
 {
-  if is_true(r) { invs_hold(cx, fuel, invs, what, k + 1, env, ev_of(r)) }
-  else { required(r, invariant_label(cx, invs[k], what, k), invs[k].start, invs[k].stop) }
+  if is_true(r) { invs_hold(cx, fuel, invs, on_entry, k + 1, env, ev_of(r)) }
+  else { required(r, invariant_label(cx, invs[k], on_entry, k), invs[k].start, invs[k].stop) }
 }
 
-fn invariant_label(cx: Cx, e: typed.TExpr, what: string, k: nat) -> string {
-  "invariant #" + strings.int_to_string(k + 1) + " `" + typecheck.etext(cx.data, e) + "` " + what
+fn invariant_label(cx: Cx, e: typed.TExpr, on_entry: bool, k: nat) -> string {
+  "invariant #" + strings.int_to_string(k + 1) + " `" + typecheck.etext(cx.data, e) + "` " + (if on_entry { "holds on entry to the loop" } else { "is preserved by the loop body" })
 }
 
 fn is_true(r: R) -> bool {
@@ -1608,7 +1625,7 @@ fn loop_after(cx: Cx, fuel: nat, s: typed.TStmt, m0: int, env: map<string, Value
   else {
     match sr {
       Done(env1, ev) =>
-        match invs_hold(cx, fuel - 1, loop_invs(s), "is preserved by the loop body", 0, env1, ev) {
+        match invs_hold(cx, fuel - 1, loop_invs(s), false, 0, env1, ev) {
           Ok(_, ev1) =>
             match expr(cx, fuel - 1, loop_measure(s), env1, ev1) {
               Ok(m, ev2) =>

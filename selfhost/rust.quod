@@ -238,6 +238,11 @@ fn text(scalars: seq<int>) -> string {
   "quod_rt::text(\"" + escaped('"', scalars) + "\")"
 }
 
+// A text compared with a literal: its characters one by one, so that no text is built for the literal.
+fn text_eq(a: string, scalars: seq<int>) -> string {
+  (if len(a) > 0 && a[0] == '&' { "(" + a + ")" } else { a }) + ".iter().copied().eq(\"" + escaped('"', scalars) + "\".chars())"
+}
+
 // --- the data types ----------------------------------------------------------------------------
 
 // Two names by the codes of their characters, as the compiler orders the cases of an enum.
@@ -585,6 +590,10 @@ fn is_text_literal(e: typed.TExpr) -> bool {
   }
 }
 
+fn parts_of_text(e: typed.TExpr) -> seq<typed.TExpr> {
+  match e.kind { KSeq(xs) => xs, _ => [] }
+}
+
 fn all_ints(xs: seq<typed.TExpr>, k: nat) -> bool
   decreases len(xs) - k
 {
@@ -774,7 +783,9 @@ fn value(cx: Cx, sc: Sc, n: nat, e: typed.TExpr) -> string
       if ownable(sc, a) { "quod_rt::concat_in(" + sub_or(cx, sc, n, e, 0, 2, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")" }
       else { "quod_rt::concat(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ", " + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")" },
     KCmp(op, _, _) => "(" + operand(cx, sc, n, e, 0) + " " + op + " " + operand(cx, sc, n, e, 1) + ")",
-    KEq(_, _) => "(" + operand(cx, sc, n, e, 0) + " == " + operand(cx, sc, n, e, 1) + ")",
+    KEq(_, b) =>
+      if is_text_literal(b) { text_eq(operand(cx, sc, n, e, 0), scalars(parts_of_text(b), 0)) }
+      else { "(" + operand(cx, sc, n, e, 0) + " == " + operand(cx, sc, n, e, 1) + ")" },
     KLogic(op, _, _) => logic_text(op, sub_or(cx, sc, n, e, 0, 0, typed.TError), sub_or(cx, sc, n, e, 1, 0, typed.TError)),
     KIf(_, _, _) => "(if " + sub_or(cx, sc, n, e, 0, 0, typed.TError) + " { " + sub_or(cx, sc, n, e, 1, 5, e.ty) + " } else { " + sub_or(cx, sc, n, e, 2, 5, e.ty) + " })",
     KToNat(x) =>

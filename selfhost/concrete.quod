@@ -691,7 +691,7 @@ struct Runs {
   // the plain evaluator (requires, defined parameters), its work counted across runs
   plain: eval.Ev,
   // the branches taken by the runs (the steps are those of one run)
-  taken: set<string>,
+  taken: set<(nat, nat, bool)>,
   // the work left for the inputs made of constants, and for the others
   const_work: int,
   other_work: int,
@@ -891,13 +891,13 @@ fn untaken(f: typed.TFn, st: Runs, text: string) -> seq<string> {
   if st.runs == 0 { [] } else { first_strings(untaken_from(if_spans(f), st.taken, text, 0), 3, 0) }
 }
 
-fn untaken_from(spans: seq<typed.TExpr>, taken: set<string>, text: string, k: nat) -> seq<string>
+fn untaken_from(spans: seq<typed.TExpr>, taken: set<(nat, nat, bool)>, text: string, k: nat) -> seq<string>
   decreases len(spans) - k
 {
   if k >= len(spans) { [] }
   else {
-    (if eval.taken_key(spans[k].start, spans[k].stop, true) in taken { [] } else { ["the 'if' at line " + strings.int_to_string(line_of(text, spans[k].start)) + " (condition true)"] })
-    + (if eval.taken_key(spans[k].start, spans[k].stop, false) in taken { [] } else { ["the 'if' at line " + strings.int_to_string(line_of(text, spans[k].start)) + " (condition false)"] })
+    (if (spans[k].start, spans[k].stop, true) in taken { [] } else { ["the 'if' at line " + strings.int_to_string(line_of(text, spans[k].start)) + " (condition true)"] })
+    + (if (spans[k].start, spans[k].stop, false) in taken { [] } else { ["the 'if' at line " + strings.int_to_string(line_of(text, spans[k].start)) + " (condition false)"] })
     + untaken_from(spans, taken, text, k + 1)
   }
 }
