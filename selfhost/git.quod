@@ -1,0 +1,159 @@
+// What `quod diff --git` asks Git: which programs changed, and the text of a file at a commit. Texts only: the
+// comparison does not know where they come from, and nothing is written on the disk. All paths are from the folder
+// `root`, with `/`.
+import option
+import process
+import strings
+
+// The two versions: the commit `base`, and the commit `new`, or the files on the disk when it is ""
+struct Point {
+  base: string,
+  new: string,
+  // how the old version is named to the one who asked
+  words: string,
+}
+
+// A file that is not the same in the two versions, with its path in each; None in the version that does not have it
+struct Entry {
+  old: option.Option<string>,
+  new: option.Option<string>,
+}
+
+fn why_not(code: int, said: string) -> string {
+  let t = strings.trim(said);
+  if code == -1 { "error: git was not found: quod diff --git needs it" }
+  else if len(t) == 0 { "error: git ended with the exit code " + strings.int_to_string(code) }
+  else if strings.starts_with(t, "fatal: ") && len(t) > 7 { "error: git: " + t[7..] }
+  else { "error: git: " + t }
+}
+
+fn ask(p: process.Process, root: string, args: seq<string>) -> (process.Process, option.Result<string, string>) {
+  let r = process.run(p, "git", (if root == "" { [] } else { ["-C", root] }) + args, "");
+  (r.0, if r.1 == 0 { option.Ok(r.2) } else { option.Err(why_not(r.1, r.3)) })
+}
+
+// --- the two versions --------------------------------------------------------------------------
+
+// "A..B" or "A...B" in two, or none; an end that is not written is HEAD, as for git
+fn ends(asked: string) -> option.Option<(string, string)> {
+  let i = strings.find(asked, "..");
+  if i < 0 || i + 2 > len(asked) { option.None }
+  else {
+    let j = if i + 2 < len(asked) && asked[i + 2] == '.' { i + 3 } else { i + 2 };
+    option.Some((or_head(asked[..i]), or_head(asked[j..])))
+  }
+}
+
+fn or_head(name: string) -> string {
+  if name == "" { "HEAD" } else { name }
+}
+
+fn short(hash: string) -> string {
+  if len(hash) > 7 { hash[..7] } else { hash }
+}
+
+fn commit(p: process.Process, root: string, name: string) -> (process.Process, option.Result<string, string>) {
+  let r = ask(p, root, ["rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}"]);
+  match r.1 {
+    Ok(t) => (r.0, option.Ok(strings.trim(t))),
+    // --quiet: git says nothing of a name that it does not know, and speaks when something else is wrong
+    Err(why) => (r.0, option.Err(if strings.starts_with(why, "error: git ended") { "error: git knows no commit '" + name + "' here" } else { why })),
+  }
+}
+
+// The commit where `new` left `old`: what others did since in `old` is not a change of `new`
+fn point(p: process.Process, root: string, asked: string) -> (process.Process, option.Result<Point, string>) {
+  let two = ends(asked);
+  let old = match two { Some(e) => e.0, None => or_head(asked) };
+  let new = match two { Some(e) => e.1, None => "HEAD" };
+  let a = commit(p, root, old);
+  match a.1 {
+    Err(why) => { return (a.0, option.Err(why)); }
+    Ok(x) => {
+      let b = commit(a.0, root, new);
+      match b.1 {
+        Err(why) => { return (b.0, option.Err(why)); }
+        Ok(y) => {
+          let m = ask(b.0, root, ["merge-base", x, y]);
+          match m.1 {
+            Err(_) => { return (m.0, option.Err("error: git finds no commit that " + old + " and " + new + " share (a copy without its history?)")); }
+            Ok(t) => {
+              let base = strings.trim(t);
+              let words = if base == x { old + " (" + short(base) + ")" } else { short(base) + ", where " + (if option.is_some(two) { new } else { "this branch" }) + " left " + old };
+              return (m.0, option.Ok(Point(base, if option.is_some(two) { y } else { "" }, words)));
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// --- the files ---------------------------------------------------------------------------------
+
+// The names in an answer to -z, those of programs only
+fn names(xs: seq<string>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { names(xs, k + 1, if strings.ends_with(xs[k], ".quod") { acc + [xs[k]] } else { acc }) }
+}
+
+// An answer to diff --name-status -z: a letter then a path, or two for a file renamed or copied
+fn entries(xs: seq<string>, k: nat, acc: seq<Entry>) -> seq<Entry>
+  decreases len(xs) - k
+{
+  if k + 1 >= len(xs) { acc }
+  else if strings.starts_with(xs[k], "R") || strings.starts_with(xs[k], "C") {
+    if k + 2 >= len(xs) { acc }
+    else { entries(xs, k + 3, acc + [Entry(if strings.starts_with(xs[k], "R") { option.Some(xs[k + 1]) } else { option.None }, option.Some(xs[k + 2]))]) }
+  }
+  else if xs[k] == "A" { entries(xs, k + 2, acc + [Entry(option.None, option.Some(xs[k + 1]))]) }
+  else if xs[k] == "D" { entries(xs, k + 2, acc + [Entry(option.Some(xs[k + 1]), option.None)]) }
+  else { entries(xs, k + 2, acc + [Entry(option.Some(xs[k + 1]), option.Some(xs[k + 1]))]) }
+}
+
+fn added(xs: seq<string>, k: nat, acc: seq<Entry>) -> seq<Entry>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { added(xs, k + 1, acc + [Entry(option.None, option.Some(xs[k]))]) }
+}
+
+fn fields(t: string) -> seq<string> {
+  strings.split(t, '\0')
+}
+
+struct Listed {
+  // the programs of the new version
+  programs: seq<string>,
+  changed: seq<Entry>,
+}
+
+fn listed(p: process.Process, root: string, at: Point) -> (process.Process, option.Result<Listed, string>) {
+  let d = ask(p, root, ["diff", "--no-ext-diff", "--name-status", "-M", "-z", "--relative", at.base] + (if at.new == "" { [] } else { [at.new] }) + ["--", "*.quod"]);
+  match d.1 {
+    Err(why) => { return (d.0, option.Err(why)); }
+    Ok(t) => {
+      let changed = entries(fields(t), 0, []);
+      let l = ask(d.0, root, if at.new == "" { ["ls-files", "-z", "--", "*.quod"] } else { ["ls-tree", "-r", "--name-only", "-z", at.new] });
+      match l.1 {
+        Err(why) => { return (l.0, option.Err(why)); }
+        Ok(all) => {
+          let programs = names(fields(all), 0, []);
+          if at.new != "" { return (l.0, option.Ok(Listed(programs, changed))); }
+          let u = ask(l.0, root, ["ls-files", "--others", "--exclude-standard", "-z", "--", "*.quod"]);
+          match u.1 {
+            Err(why) => { return (u.0, option.Err(why)); }
+            Ok(more) => {
+              let new = names(fields(more), 0, []);
+              return (u.0, option.Ok(Listed(programs + new, added(new, 0, changed))));
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn text_at(p: process.Process, root: string, commit: string, path: string) -> (process.Process, option.Result<string, string>) {
+  ask(p, root, ["show", "--no-ext-diff", "--no-textconv", commit + ":./" + path])
+}

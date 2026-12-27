@@ -84,7 +84,9 @@ fn run(args: Vec<String>) -> i32 {
     let z3 = command::z3_places(&w, &o.z3).iter().map(|p| text(p)).find(|p| std::path::Path::new(p).is_file());
     w.z3_missing = z3.is_none();
     let quod = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
-    let mut tools = process::Process::new(&[("z3", z3.as_deref().unwrap_or("")), ("curl", "curl"), ("quod", &quod)]);
+    // git is for `quod diff --git` only, here or asked by an agent
+    let git = if matches!(cli::command(&o, &positional), cli::Command::DiffGit { .. } | cli::Command::McpWorker) { "git" } else { "" };
+    let mut tools = process::Process::new(&[("z3", z3.as_deref().unwrap_or("")), ("curl", "curl"), ("quod", &quod), ("git", git)]);
     // the server of `quod mcp` runs no z3: its worker does
     let serves = matches!(cli::command(&o, &positional), cli::Command::Mcp);
     if let Some(f) = given(&o.smt_log).filter(|_| !serves) {

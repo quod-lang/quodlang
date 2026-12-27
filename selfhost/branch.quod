@@ -1,0 +1,443 @@
+// `quod diff --git`: what a branch, or the work in progress, changes in the programs of a folder. Each program whose
+// text changed, or that imports a module whose text changed, is compared with what it was, with the modules of its time.
+import check
+import cli
+import clock
+import command
+import console
+import diff
+import files
+import git
+import json
+import option
+import parser
+import paths
+import process
+import strings
+import tree
+
+struct Plan {
+  at: git.Point,
+  // the texts of the programs in the folders where something changed, by path
+  old: map<string, string>,
+  new: map<string, string>,
+  // the old path of a renamed program, by its new path
+  was: map<string, string>,
+  imports: map<string, seq<string>>,
+  // the programs to tell of, in order, by their new path (or the old one, for those that are gone)
+  told: seq<string>,
+  untouched: nat,
+}
+
+// What is said of one program
+struct Piece {
+  lines: seq<string>,
+  json: json.Json,
+  // 0 when nothing changes, 1 when something does, 2 when it could not be compared
+  exit: nat,
+}
+
+fn at_or(m: map<string, string>, k: string, d: string) -> string {
+  if k in m { m[k] } else { d }
+}
+
+// The folder of a path as git writes it, with its `/`
+fn folder(path: string) -> string {
+  folder_upto(path, len(path))
+}
+
+fn folder_upto(path: string, k: nat) -> string
+  requires k <= len(path)
+  decreases k
+{
+  if k == 0 || path[k - 1] == '/' { path[..k] } else { folder_upto(path, k - 1) }
+}
+
+fn beside(path: string, module: string) -> string {
+  folder(path) + module + ".quod"
+}
+
+// --- what is touched ---------------------------------------------------------------------------
+
+fn import_names(xs: seq<tree.Import>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { import_names(xs, k + 1, acc + [xs[k].name]) }
+}
+
+fn imports_of(text: string) -> seq<string> {
+  match parser.parse(text) { Rejected(_, _) => [], Done(root) => import_names(root.imports, 0, []) }
+}
+
+fn all_imports(new: map<string, string>, ps: seq<string>, k: nat, acc: map<string, seq<string>>) -> map<string, seq<string>>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { acc } else { all_imports(new, ps, k + 1, if ps[k] in new { put(acc, ps[k], imports_of(new[ps[k]])) } else { acc }) }
+}
+
+// Is the text at `path` another one than before? A module that the standard library gives is in no version.
+fn is_changed(old: map<string, string>, new: map<string, string>, path: string) -> bool {
+  if path in old && path in new { old[path] != new[path] } else { path in old || path in new }
+}
+
+// The modules that `path` imports, directly or not, whose text changed. `next`: those still to look at.
+fn changed_modules(l: Plan, path: string, next: seq<string>, seen: set<string>, fuel: nat, acc: seq<string>) -> seq<string>
+  decreases fuel
+{
+  if fuel == 0 || len(next) == 0 { acc }
+  else {
+    let m = next[0];
+    let q = beside(path, m);
+    if m in seen { changed_modules(l, path, next[1..], seen, fuel - 1, acc) }
+    else {
+      changed_modules(l, path, next[1..] + (if q in l.imports { l.imports[q] } else { [] }), add(seen, m), fuel - 1,
+                      if is_changed(l.old, l.new, q) { acc + [m] } else { acc })
+    }
+  }
+}
+
+fn count_imports(l: Plan, ps: seq<string>, k: nat, acc: nat) -> nat
+  decreases len(ps) - k
+{
+  if k >= len(ps) { acc } else { count_imports(l, ps, k + 1, acc + (if ps[k] in l.imports { len(l.imports[ps[k]]) } else { 0 })) }
+}
+
+fn through(l: Plan, path: string) -> seq<string> {
+  if path in l.imports { changed_modules(l, path, l.imports[path], set_of([]), 1 + 2 * count_imports(l, sorted_keys(l.imports), 0, 0), []) } else { [] }
+}
+
+fn before(l: Plan, path: string) -> string {
+  at_or(l.was, path, path)
+}
+
+// The text of the program itself changed, or it is in one version only
+fn is_rewritten(l: Plan, path: string) -> bool {
+  let o = before(l, path);
+  o != path || is_changed(l.old, l.new, path)
+}
+
+fn touched(l: Plan, ps: seq<string>, only: string, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { acc }
+  else {
+    let is_told = (only == "" || ps[k] == only) && (is_rewritten(l, ps[k]) || len(through(l, ps[k])) > 0);
+    touched(l, ps, only, k + 1, if is_told { acc + [ps[k]] } else { acc })
+  }
+}
+
+// --- reading the two versions ------------------------------------------------------------------
+
+fn folders(es: seq<git.Entry>, k: nat, acc: set<string>) -> set<string>
+  decreases len(es) - k
+{
+  if k >= len(es) { acc }
+  else {
+    let a = match es[k].old { Some(x) => add(acc, folder(x)), None => acc };
+    folders(es, k + 1, match es[k].new { Some(x) => add(a, folder(x)), None => a })
+  }
+}
+
+fn renamed(es: seq<git.Entry>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(es) - k
+{
+  if k >= len(es) { acc }
+  else { renamed(es, k + 1, match es[k].old { Some(a) => match es[k].new { Some(b) => if a != b { put(acc, b, a) } else { acc }, None => acc }, None => acc }) }
+}
+
+// The new version without the files that changed: the same in the old one
+fn unchanged(es: seq<git.Entry>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(es) - k
+{
+  if k >= len(es) { acc } else { unchanged(es, k + 1, match es[k].new { Some(x) => remove(acc, x), None => acc }) }
+}
+
+fn on_disk(w: command.World, root: string, path: string) -> string {
+  paths.join(w.run.place, root, paths.native(w.run.place, path))
+}
+
+// The texts of the new version in the folders `wide`. A file that git lists but that is not on the disk is left out.
+fn new_texts(p: process.Process, f: files.Files, w: command.World, root: string, at: git.Point, ps: seq<string>, wide: set<string>, k: nat, acc: map<string, string>) -> (process.Process, files.Files, option.Result<map<string, string>, string>)
+  decreases len(ps) - k
+{
+  if k >= len(ps) { return (p, f, option.Ok(acc)); }
+  if !(folder(ps[k]) in wide) { return new_texts(p, f, w, root, at, ps, wide, k + 1, acc); }
+  if at.new == "" {
+    let r = files.try_read(f, on_disk(w, root, ps[k]));
+    return new_texts(p, r.0, w, root, at, ps, wide, k + 1, match r.1 { Some(t) => put(acc, ps[k], command.read_text(t)), None => acc });
+  }
+  let r = git.text_at(p, root, at.new, ps[k]);
+  match r.1 {
+    Err(why) => { return (r.0, f, option.Err(why)); }
+    Ok(t) => { return new_texts(r.0, f, w, root, at, ps, wide, k + 1, put(acc, ps[k], command.read_text(t))); }
+  }
+}
+
+fn old_texts(p: process.Process, root: string, at: git.Point, es: seq<git.Entry>, wide: set<string>, k: nat, acc: map<string, string>) -> (process.Process, option.Result<map<string, string>, string>)
+  decreases len(es) - k
+{
+  if k >= len(es) { return (p, option.Ok(acc)); }
+  match es[k].old {
+    None => { return old_texts(p, root, at, es, wide, k + 1, acc); }
+    Some(x) => {
+      if !(folder(x) in wide) { return old_texts(p, root, at, es, wide, k + 1, acc); }
+      let r = git.text_at(p, root, at.base, x);
+      match r.1 {
+        Err(why) => { return (r.0, option.Err(why)); }
+        Ok(t) => { return old_texts(r.0, root, at, es, wide, k + 1, put(acc, x, command.read_text(t))); }
+      }
+    }
+  }
+}
+
+fn values(m: map<string, string>, ks: seq<string>, k: nat, acc: set<string>) -> set<string>
+  decreases len(ks) - k
+{
+  if k >= len(ks) { acc } else { values(m, ks, k + 1, if ks[k] in m { add(acc, m[ks[k]]) } else { acc }) }
+}
+
+// The program named on the command line, as git lists it: Windows does not tell capitals apart
+fn as_listed(w: command.World, name: string, ps: seq<string>, k: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { name } else if paths.same(w.run.place, ps[k], name) { ps[k] } else { as_listed(w, name, ps, k + 1) }
+}
+
+fn in_new(new: map<string, string>, ps: seq<string>, k: nat, acc: nat) -> nat
+  decreases len(ps) - k
+{
+  if k >= len(ps) { acc } else { in_new(new, ps, k + 1, if ps[k] in new { acc + 1 } else { acc }) }
+}
+
+// `target`: a program, a folder, or "" for the current one
+fn plan(p: process.Process, f: files.Files, w: command.World, asked: string, target: string) -> (process.Process, files.Files, option.Result<Plan, string>) {
+  let is_file = strings.ends_with(target, ".quod");
+  let written = if is_file { paths.folder_as_written(w.run.place, target) } else { target };
+  let root = if is_file && written == "" && paths.name_start(w.run.place, target, len(target)) > 0 { paths.separator(w.run.place) } else { written };
+  let a = git.point(p, root, asked);
+  match a.1 {
+    Err(why) => { return (a.0, f, option.Err(why)); }
+    Ok(at) => {
+      let l = git.listed(a.0, root, at);
+      match l.1 {
+        Err(why) => { return (l.0, f, option.Err(why)); }
+        Ok(x) => {
+          let wide = if is_file { set_of([""]) } else { folders(x.changed, 0, set_of([])) };
+          let n = new_texts(l.0, f, w, root, at, x.programs, wide, 0, map_of([]));
+          match n.2 {
+            Err(why) => { return (n.0, n.1, option.Err(why)); }
+            Ok(new) => {
+              let o = old_texts(n.0, root, at, x.changed, wide, 0, unchanged(x.changed, 0, new));
+              match o.1 {
+                Err(why) => { return (o.0, n.1, option.Err(why)); }
+                Ok(old) => {
+                  let was = renamed(x.changed, 0, map_of([]));
+                  let l0 = Plan(at, old, new, was, all_imports(new, sorted_keys(new), 0, map_of([])), [], 0);
+                  // a renamed program is told under its new name
+                  let gone = diff(diff(keys(old), keys(new)), values(was, sorted_keys(was), 0, set_of([])));
+                  let all = sorted(union(keys(new), gone));
+                  let only = if is_file { as_listed(w, paths.file_name(w.run.place, target), all, 0) } else { "" };
+                  if only != "" && !(only in new) && !(only in old) {
+                    return (o.0, n.1, option.Err("error: " + target + " is in neither version"));
+                  }
+                  let told = touched(l0, all, only, 0, []);
+                  let here = in_new(new, told, 0, 0);
+                  let count = if is_file { 1 } else { len(x.programs) };
+                  return (o.0, n.1, option.Ok(l0 with { told: told, untouched: if is_file && len(told) > 0 { 0 } else if count > here { count - here } else { 0 } }));
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// --- one program -------------------------------------------------------------------------------
+
+fn modules_in(texts: map<string, string>, at: string, ps: seq<string>, dir: string, k: nat, acc: map<string, (string, string)>) -> map<string, (string, string)>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { acc }
+  else { modules_in(texts, at, ps, dir, k + 1, if ps[k] in texts && folder(ps[k]) == dir { put(acc, check.stem(ps[k]), (at + ps[k], texts[ps[k]])) } else { acc }) }
+}
+
+fn side(w: command.World, o: cli.Opts, texts: map<string, string>, at: string, path: string) -> option.Result<command.Side, command.Out> {
+  command.side_of_texts(w, o, check.Sources(at + path, at_or(texts, path, ""), modules_in(texts, at, sorted_keys(texts), folder(path), 0, map_of([])), w.library))
+}
+
+// Results of the program itself: those of a module are told with the module
+fn own(rs: seq<diff.Result>, k: nat, acc: seq<diff.Result>) -> seq<diff.Result>
+  decreases len(rs) - k
+{
+  if k >= len(rs) { acc } else { own(rs, k + 1, if strings.find(rs[k].name, ".") < 0 { acc + [rs[k]] } else { acc }) }
+}
+
+fn changing(rs: seq<diff.Result>, k: nat, acc: seq<diff.Result>) -> seq<diff.Result>
+  decreases len(rs) - k
+{
+  if k >= len(rs) { acc } else { changing(rs, k + 1, if diff.is_same([rs[k]], 0) { acc } else { acc + [rs[k]] }) }
+}
+
+fn many(n: nat, what: string) -> string {
+  strings.int_to_string(n) + " " + what + (if n == 1 { "" } else { "s" })
+}
+
+fn because(l: Plan, path: string) -> string {
+  let ms = through(l, path);
+  if before(l, path) != path { " (was " + before(l, path) + ")" }
+  else if is_rewritten(l, path) || len(ms) == 0 { "" }
+  else if len(ms) == 1 { " (the module " + ms[0] + " changed)" }
+  else { " (the modules " + strings.join(ms, ", ") + " changed)" }
+}
+
+fn indented(ls: seq<string>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(ls) - k
+{
+  if k >= len(ls) { acc } else { indented(ls, k + 1, acc + ["    " + ls[k]]) }
+}
+
+fn piece_json(l: Plan, path: string, status: string, more: seq<(string, json.Json)>) -> json.Json {
+  let was: seq<(string, json.Json)> = if before(l, path) != path { [("old_program", json.JStr(before(l, path)))] } else { [] };
+  json.JObj([("program", json.JStr(path)), ("status", json.JStr(status))] + was + [("changed_modules", json.JArr(strs(through(l, path), 0, [])))] + more)
+}
+
+fn strs(xs: seq<string>, k: nat, acc: seq<json.Json>) -> seq<json.Json>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { acc } else { strs(xs, k + 1, acc + [json.JStr(xs[k])]) }
+}
+
+fn not_compared(l: Plan, path: string, out: command.Out) -> Piece {
+  let why = out.errors + out.lines;
+  Piece([path + because(l, path) + ": not compared"] + indented(why, 0, []), piece_json(l, path, "not_compared", [("why", json.JStr(strings.join(why, "\n")))]), 2)
+}
+
+fn told_of(l: Plan, path: string, x: command.Compared) -> Piece {
+  let rs = own(x.results, 0, []);
+  let cs = changing(rs, 0, []);
+  let head = path + because(l, path);
+  let detail = [("types", json.JArr(strs(x.own_types, 0, []))), ("functions", json.JArr(diff.results_json(x.cx, rs, 0)))];
+  if len(cs) == 0 && len(x.own_types) == 0 {
+    Piece([head + (if len(rs) == 0 { ": no function with an ensures" } else { ": nothing changes (" + many(len(rs), "function") + ")" })], piece_json(l, path, "same", detail), 0)
+  }
+  else {
+    let types: seq<string> = if len(x.own_types) > 0 { [""] + x.own_types } else { [] };
+    let changes: seq<string> = if len(cs) > 0 { [""] + diff.each_lines(x.cx, cs, 0) } else { [] };
+    let quiet: seq<string> = if len(rs) > len(cs) { ["", many(len(rs) - len(cs), if len(cs) == 0 { "function" } else { "other function" }) + ": nothing changes"] } else { [] };
+    Piece([head] + types + changes + quiet,
+          piece_json(l, path, if len(cs) == 0 { "same" } else { "changes" }, detail), if len(cs) == 0 { 0 } else { 1 })
+  }
+}
+
+fn shows(fs: seq<tree.FnDecl>, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && (diff.is_shown(fs[k]) || shows(fs, k + 1))
+}
+
+// Only a module changed, and no function here has a contract to compare: this is seen without loading anything
+fn is_silent(l: Plan, path: string) -> bool {
+  !is_rewritten(l, path) && (match parser.parse(at_or(l.new, path, "")) { Rejected(_, _) => false, Done(root) => len(root.interfaces) + len(root.impls) == 0 && !shows(root.fns, 0) })
+}
+
+fn piece(p: process.Process, c: clock.Clock, f: files.Files, w: command.World, o: cli.Opts, l: Plan, path: string) -> (process.Process, clock.Clock, files.Files, Piece) {
+  let was = before(l, path);
+  if !(path in l.new) { return (p, c, f, Piece([path + ": only in the old version"], piece_json(l, path, "gone", []), 1)); }
+  if !(was in l.old) { return (p, c, f, Piece([path + ": new"], piece_json(l, path, "new", []), 1)); }
+  if is_silent(l, path) {
+    return (p, c, f, Piece([path + because(l, path) + ": no function with an ensures"], piece_json(l, path, "same", [("types", json.JArr([])), ("functions", json.JArr([]))]), 0));
+  }
+  match side(w, o, l.old, git.short(l.at.base) + ":", was) {
+    Err(out) => { return (p, c, f, not_compared(l, path, out)); }
+    Ok(a) => {
+      match side(w, o, l.new, if l.at.new == "" { "" } else { git.short(l.at.new) + ":" }, path) {
+        Err(out) => { return (p, c, f, not_compared(l, path, out)); }
+        Ok(b) => {
+          let r = command.between(p, c, f, o, a, b, diff.Said("the old version", "the new version"));
+          match r.3 {
+            Err(out) => { return (r.0, r.1, r.2, not_compared(l, path, out)); }
+            Ok(x) => { return (r.0, r.1, r.2, told_of(l, path, x)); }
+          }
+        }
+      }
+    }
+  }
+}
+
+// --- the command -------------------------------------------------------------------------------
+
+fn ending(l: Plan) -> string {
+  if len(l.told) == 0 { "nothing changed: no program differs from " + l.at.words }
+  else { many(len(l.told), "program") + " touched, " + strings.int_to_string(l.untouched) + " not; compared with " + l.at.words }
+}
+
+fn note() -> string {
+  "(the contracts are compared: quod check, on each file, says whether the code keeps them)"
+}
+
+fn worse(a: nat, b: nat) -> nat {
+  if a > b { a } else { b }
+}
+
+// Why the command cannot start, or ""
+fn obstacle(w: command.World, o: cli.Opts) -> string {
+  if command.bad_limits(o) != "" { command.bad_limits(o) }
+  else if w.z3_missing { "error: z3 not found; put it next to quod, set QUOD_Z3, or pass --z3 PATH" }
+  else { "" }
+}
+
+struct All {
+  lines: seq<string>,
+  programs: seq<json.Json>,
+  exit: nat,
+}
+
+fn all_pieces(p: process.Process, c: clock.Clock, f: files.Files, w: command.World, o: cli.Opts, l: Plan, k: nat, acc: All) -> (process.Process, clock.Clock, files.Files, All)
+  decreases len(l.told) - k
+{
+  if k >= len(l.told) { return (p, c, f, acc with { lines: acc.lines + [ending(l)] + (if len(l.told) > 0 { [note()] } else { [] }) }); }
+  let r = piece(p, c, f, w, o, l, l.told[k]);
+  return all_pieces(r.0, r.1, r.2, w, o, l, k + 1, All(acc.lines + r.3.lines + [""], acc.programs + [r.3.json], worse(acc.exit, r.3.exit)));
+}
+
+// The whole answer at once, for --json and for an agent
+fn answer(p: process.Process, c: clock.Clock, f: files.Files, w: command.World, o: cli.Opts, asked: string, target: string) -> (process.Process, clock.Clock, files.Files, option.Result<All, string>) {
+  if obstacle(w, o) != "" { return (p, c, f, option.Err(obstacle(w, o))); }
+  let l = plan(p, f, w, asked, target);
+  match l.2 {
+    Err(why) => { return (l.0, c, l.1, option.Err(why)); }
+    Ok(x) => {
+      let r = all_pieces(l.0, c, l.1, w, o, x, 0, All([], [], 0));
+      return (r.0, r.1, r.2, option.Ok(r.3));
+    }
+  }
+}
+
+// Each program is told as soon as it is compared
+fn written(n: console.Console, p: process.Process, c: clock.Clock, f: files.Files, w: command.World, o: cli.Opts, l: Plan, k: nat, exit: nat) -> (console.Console, files.Files, int)
+  decreases len(l.told) - k
+{
+  if k >= len(l.told) {
+    return (command.all_said(n, [ending(l)] + (if len(l.told) > 0 { [note()] } else { [] })), f, exit);
+  }
+  let r = piece(p, c, f, w, o, l, l.told[k]);
+  return written(command.all_said(n, r.3.lines + [""]), r.0, r.1, r.2, w, o, l, k + 1, worse(exit, r.3.exit));
+}
+
+fn git_command(n: console.Console, p: process.Process, c: clock.Clock, f: files.Files, w: command.World, o: cli.Opts, asked: string, target: string) -> (console.Console, files.Files, int) {
+  if o.json {
+    let r = answer(p, c, f, w, o, asked, target);
+    match r.3 {
+      Err(why) => { return (command.all_errors(n, [why], 0), r.2, 2); }
+      Ok(x) => { return (command.all_said(n, [json.pretty(json.JArr(x.programs), command.line_end(w) + "\n") + command.line_end(w)]), r.2, x.exit); }
+    }
+  }
+  if obstacle(w, o) != "" { return (command.all_errors(n, [obstacle(w, o)], 0), f, 2); }
+  let l = plan(p, f, w, asked, target);
+  match l.2 {
+    Err(why) => { return (command.all_errors(n, [why], 0), l.1, 2); }
+    Ok(x) => { return written(n, l.0, c, l.1, w, o, x, 0, 0); }
+  }
+}

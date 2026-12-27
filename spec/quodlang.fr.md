@@ -725,6 +725,42 @@ price: the result changes only when o.client is Partner (proved)
 - **Des champs dans un autre ordre** sont comparés par leur nom.
 - **Un cas ou un champ supprimé, renommé ou d'un autre type** : les fonctions qui utilisent le type sont `not compared`, avec la raison ; les autres sont comparées. De même pour une fonction dont la réponse pourrait changer de sens avec le nouveau type : celle qui compare des valeurs entières (`a == b`) d'un type qui a un nouveau champ, ou les garde dans un ensemble ou une map ; celle qui prend un type qui a un nouveau cas dans une map, un ensemble ou un type récursif ; celle dont le résultat contient un type qui a un nouveau champ dans une séquence, une map ou un cas.
 
+**Avec Git, `quod diff --git` trouve l'ancienne version tout seul.** Rien à configurer, et rien n'est écrit sur le disque :
+
+```
+quod diff --git                      # ce qui n'est pas encore commité
+quod diff --git main                 # ce que cette branche change
+quod diff --git main rules.quod      # la même chose, pour un programme (ou pour un dossier)
+quod diff --git main..feature        # ce qu'une autre branche change, sans la récupérer
+quod diff --git v1.9.0..v1.10.0      # ce qui a changé entre deux versions
+```
+
+Chaque programme modifié est comparé, et aussi chaque programme qui importe un module modifié, même si son propre texte n'a pas bougé : ici seul `shop.quod` a été édité, et `git diff` ne dit rien de `bill.quod`.
+
+```
+rules/bill.quod (the module shop changed)
+
+f: the result changes
+    c = shop.B
+        result  2  ->  3
+    (examples: other inputs may change in other ways)
+
+rules/shop.quod
+
+rate: the result changes when c is B, and only then (proved)
+    c = B
+        result  2  ->  3
+    the result is 1 higher there, always (proved)
+
+2 programs touched, 2 not; compared with b21f376, where this branch left main
+```
+
+- **L'ancienne version d'une branche est le commit où elle a quitté `main`**, pas `main` tel qu'il est maintenant : ce que d'autres ont fait depuis n'est pas dit comme un changement de cette branche. `A...B` est lu comme `A..B`. La dernière ligne nomme le commit.
+- **La nouvelle version est celle des fichiers du disque**, avec ce qui n'est pas commité. Avec `A..B`, c'est le commit B, et le disque n'est pas lu.
+- Une fonction est dite dans son propre fichier, et celles dont le résultat ne bouge pas sont seulement comptées. Un fichier nouveau et un fichier supprimé sont nommés ; un fichier renommé est comparé avec ce qu'il était.
+- Sans fichier ni dossier, les programmes du dossier courant et de ses sous-dossiers sont regardés.
+- Un programme qui ne se charge pas est `not compared`, et les autres sont comparés. Le code de sortie est 0 quand rien ne change, 1 quand quelque chose change ou est nouveau, 2 quand un programme n'est pas comparé ou que git ne répond pas.
+
 **`quod diff rules.quod`, sans ancien fichier, compare le programme avec la règle qu'une personne a scellée** : les contrats et les définitions sont relus dans `contracts.lock` (ou `--lock FICHIER`). Chaque fonction scellée est dite, avec ce qui a changé dans le texte :
 
 ```
@@ -864,6 +900,7 @@ quod run fichier.quod --function NOM -- VALEURS   # vérifie, puis appelle NOM a
 quod seal fichier.quod [--fn NOM]... [--remove NOM]... [--lock FICHIER] [--accept] [--yes] [--no-diff]   # une personne enregistre les contrats dans contracts.lock (voir Contrats scellés) ; check, build, run et mcp refusent alors un contrat qui n'est ni le contrat scellé ni un raffinement prouvé ; --accept ne scelle que les propositions prouvées ; --yes répond d'avance à la question posée avant de remplacer une règle scellée ; --no-diff ne les compare pas avant ; --lock FICHIER nomme le fichier de scellé
 quod examples fichier.quod [--function NOM] [--json]   # vérifie, puis montre ce que dit chaque contrat, sur des entrées aux bords de ses comparaisons
 quod diff ancien.quod nouveau.quod [--function NOM] [--json]   # dit quels résultats changent entre deux versions d'un programme (voir Ce qui change entre deux versions) ; code de sortie 0 quand rien ne change, 1 quand quelque chose change, est nouveau ou n'est pas décidé, 2 quand les fichiers ne peuvent pas être comparés
+quod diff --git [VERSION] [FICHIER] [--json]   # la même chose, pour chaque programme modifié depuis cette version dans Git (HEAD par défaut), ou qui importe un module modifié ; A..B compare deux versions
 quod mcp [--require-contracts] [--lock FICHIER]  # vérification, compilation, exécution, exemples et référence, servies à un agent IA (MCP, stdio)
 quod reference [SECTION]   # la référence du langage, ou l'une de ses sections
 quod contract fichier.quod cas.json --function NOM   # évalue un contrat sur des arguments et des résultats donnés

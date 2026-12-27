@@ -1090,6 +1090,13 @@ fn several(what: string, xs: seq<string>) -> string {
   (if len(xs) == 1 { "a new " + what } else { "new " + what + "s" }) + ": " + strings.join(bases(xs, 0), ", ")
 }
 
+// The types that the program declares itself, without those of its modules
+fn own(cs: seq<Change>, k: nat, acc: seq<Change>) -> seq<Change>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { acc } else { own(cs, k + 1, if strings.find(cs[k].name, ".") < 0 { acc + [cs[k]] } else { acc }) }
+}
+
 fn lines(cs: seq<Change>, k: nat) -> seq<string>
   decreases len(cs) - k
 {

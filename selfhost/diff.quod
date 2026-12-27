@@ -128,6 +128,22 @@ fn facts(f: tree.FnDecl) -> seq<tree.Expr> {
   else { match f.body { ExprBody(x) => [at_of(f, tree.EBinary("==", at_of(f, tree.EResult), x))], StmtBody(_) => [] } }
 }
 
+fn is_with_statements(fns: map<string, tree.FnDecl>, name: string) -> bool {
+  name in fns && (match fns[name].body { ExprBody(_) => false, StmtBody(_) => true })
+}
+
+fn any_with_statements(fns: map<string, tree.FnDecl>, calls: seq<string>, k: nat) -> bool
+  decreases len(calls) - k
+{
+  k < len(calls) && (is_with_statements(fns, calls[k]) || any_with_statements(fns, calls, k + 1))
+}
+
+// Is there something to compare f by? A contract cannot call a function written with statements, so a definition that
+// does cannot stand for one.
+fn has_facts(fns: map<string, tree.FnDecl>, f: tree.FnDecl) -> bool {
+  len(f.post) > 0 || (len(facts(f)) > 0 && !any_with_statements(fns, seal.calls_of_fn(f), 0))
+}
+
 fn question(f: tree.FnDecl, name: string, more: seq<tree.Param>, pre: seq<tree.Expr>, post: seq<tree.Expr>) -> tree.FnDecl {
   tree.FnDecl(name, f.params + more, tree.TyBool, pre, post, [], option.None, option.None, tree.StmtBody([]), true, option.None, [], false, false, f.start, f.stop)
 }
@@ -219,7 +235,7 @@ fn related(w: grown.World, why: map<string, string>, old: map<string, tree.FnDec
     if seal.block(old, old_own, g) == seal.block(new, new_own, f) && (len(f.post) > 0 || g.body == f.body) { Unchanged(option.is_some(f.relax)) }
     else if g.is_lemma != f.is_lemma || !same_params(g.params, f.params, 0) || g.ret != f.ret || len(g.generics) + len(f.generics) > 0 { Apart("its signature is not the same") }
     else if option.is_some(f.relax) || option.is_some(g.relax) { Apart("its contract is loose: it accepts several results") }
-    else if len(facts(f)) == 0 || len(facts(g)) == 0 { Apart("it has no contract") }
+    else if !has_facts(new, f) || !has_facts(old, g) { Apart("it has no contract") }
     else { on_old_values(w, seal.with_names(seal.Ren("", "", renamed, ending()), g), f) }
   }
 }
@@ -255,7 +271,7 @@ fn rewritten(w: grown.World, why: map<string, string>, old: map<string, tree.FnD
   if k >= len(fs) { [] }
   else {
     let f = fs[k];
-    (if f.name in new_own && f.name in old && !f.is_lemma && !is_shown(f) && len(facts(f)) > 0 && seal.fn_lines(old[f.name]) != seal.fn_lines(f) {
+    (if f.name in new_own && f.name in old && !f.is_lemma && !is_shown(f) && has_facts(new, f) && has_facts(old, old[f.name]) && seal.fn_lines(old[f.name]) != seal.fn_lines(f) {
        [Pair(f.name, related(w, why, old, new, old_own, new_own, renamed, f))]
      }
      else { [] }) + rewritten(w, why, old, new, old_own, new_own, renamed, fs, k + 1)
@@ -1936,11 +1952,15 @@ fn result_lines(cx: eval.Cx, r: Result) -> seq<string> {
   }
 }
 
-fn lines(cx: eval.Cx, rs: seq<Result>, k: nat) -> seq<string>
+fn each_lines(cx: eval.Cx, rs: seq<Result>, k: nat) -> seq<string>
   decreases len(rs) - k
 {
-  if k >= len(rs) { if len(rs) == 0 { ["no function with an ensures in these files"] } else { ["", "(the contracts are compared: quod check, on each file, says whether the code keeps them)"] } }
-  else { (if k > 0 { [""] } else { [] }) + result_lines(cx, rs[k]) + lines(cx, rs, k + 1) }
+  if k >= len(rs) { [] } else { (if k > 0 { [""] } else { [] }) + result_lines(cx, rs[k]) + each_lines(cx, rs, k + 1) }
+}
+
+fn lines(cx: eval.Cx, rs: seq<Result>) -> seq<string> {
+  if len(rs) == 0 { ["no function with an ensures in these files"] }
+  else { each_lines(cx, rs, 0) + ["", "(the contracts are compared: quod check, on each file, says whether the code keeps them)"] }
 }
 
 // Does every function say the same as before, for sure, with nothing new that nobody has read?

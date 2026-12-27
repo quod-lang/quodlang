@@ -947,6 +947,13 @@ fn side_of(f: files.Files, w: World, o: cli.Opts, path: string) -> (files.Files,
   }
 }
 
+// The same, of texts that are not on the disk
+fn side_of_texts(w: World, o: cli.Opts, src: check.Sources) -> option.Result<Side, Out> {
+  let a = asked(o with { lock: option.None }, src.path, src.text);
+  side_loaded(w, o, src, check.Settings(a.timeout, a.budget, a.require_contracts, a.only, option.None, w.version, w.run.place.windows, a.skip_proofs, false,
+                                        !a.skip_proofs && w.z3_missing, option.None))
+}
+
 fn side_loaded(w: World, o: cli.Opts, src: check.Sources, s: check.Settings) -> option.Result<Side, Out> {
   match check.opened(src, s with { skip_proofs: true }) {
     Open(_) => option.Err(failed("error: " + src.path + " is not loaded", 2)),
@@ -963,8 +970,9 @@ struct Compared {
   // the sealed rules, and the lines that say how they were compared; none between two files
   rules: seq<sealed.Rule>,
   ending: seq<string>,
-  // what changes in the types
+  // what changes in the types, and in those that the program declares itself
   types: seq<string>,
+  own_types: seq<string>,
 }
 
 fn is_same(x: Compared) -> bool {
@@ -976,7 +984,7 @@ fn type_lines(x: Compared) -> seq<string> {
 }
 
 fn compared_lines(x: Compared) -> seq<string> {
-  type_lines(x) + (if len(x.rules) == 0 { diff.lines(x.cx, x.results, 0) } else { sealed_lines(x.cx, x.rules, x.results, 0) + x.ending })
+  type_lines(x) + (if len(x.rules) == 0 { diff.lines(x.cx, x.results) } else { sealed_lines(x.cx, x.rules, x.results, 0) + x.ending })
 }
 
 fn compared_json(x: Compared) -> json.Json {
@@ -988,6 +996,13 @@ fn compared_out(w: World, o: cli.Opts, x: option.Result<Compared, Out>) -> Out {
     Err(out) => out,
     Ok(y) => Out(if o.json { [json.pretty(compared_json(y), line_end(w) + "\n") + line_end(w)] } else { compared_lines(y) }, [], if is_same(y) { 0 } else { 1 }),
   }
+}
+
+fn between(p: process.Process, c: clock.Clock, f: files.Files, o: cli.Opts, x: Side, y: Side, said: diff.Said) -> (process.Process, clock.Clock, files.Files, option.Result<Compared, Out>) {
+  if diff.obstacle(x.loaded, y.loaded) != "" {
+    return (p, c, f, option.Err(failed("error: " + diff.obstacle(x.loaded, y.loaded), 2)));
+  }
+  return differences(p, c, f, o, y, diff.joined(x.loaded, y.loaded, match o.function { None => diff.Every, Some(n) => diff.One(n) }, said));
 }
 
 // `quod diff OLD NEW`
@@ -1002,12 +1017,7 @@ fn with_file(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cl
       let b = side_of(a.0, w, o, new);
       match b.1 {
         Err(out) => { return (p, c, b.0, option.Err(out)); }
-        Ok(y) => {
-          if diff.obstacle(x.loaded, y.loaded) != "" {
-            return (p, c, b.0, option.Err(failed("error: " + diff.obstacle(x.loaded, y.loaded), 2)));
-          }
-          return differences(p, c, b.0, o, y, diff.joined(x.loaded, y.loaded, match o.function { None => diff.Every, Some(n) => diff.One(n) }, diff.Said("the old file", "the new file")));
-        }
+        Ok(y) => { return between(p, c, b.0, o, x, y, diff.Said("the old file", "the new file")); }
       }
     }
   }
@@ -1042,7 +1052,7 @@ fn differences(p: process.Process, c: clock.Clock, f: files.Files, o: cli.Opts, 
     Some(whole) => {
       let cx = values.context(whole, false);
       let r = settled(p, c, f, y, j, cx, most_shown(o), question_budget(o, y));
-      return (r.0, r.1, r.2, option.Ok(Compared(cx, r.3, [], [], grown.lines(j.world.all, 0))));
+      return (r.0, r.1, r.2, option.Ok(Compared(cx, r.3, [], [], grown.lines(j.world.all, 0), grown.lines(grown.own(j.world.all, 0, []), 0))));
     }
   }
 }
@@ -1097,7 +1107,7 @@ fn against_lock(p: process.Process, c: clock.Clock, f: files.Files, o: cli.Opts,
     Some(both) => {
       let cx = values.context(both, false);
       let r = settled(p, c, f, y, j, cx, most_shown(o), question_budget(o, y));
-      return (r.0, r.1, r.2, option.Ok(Compared(cx, sealed.told(b.rules, r.3, 0), b.rules, sealed.ending_lines(b.rules, lock.path, len(y.loaded.program.types) > 0), grown.lines(j.world.all, 0))));
+      return (r.0, r.1, r.2, option.Ok(Compared(cx, sealed.told(b.rules, r.3, 0), b.rules, sealed.ending_lines(b.rules, lock.path, len(y.loaded.program.types) > 0), grown.lines(j.world.all, 0), grown.lines(grown.own(j.world.all, 0, []), 0))));
     }
   }
 }

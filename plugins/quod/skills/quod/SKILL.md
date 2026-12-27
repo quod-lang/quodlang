@@ -58,6 +58,8 @@ run `quod seal`.
   it). Tell the user in their language whose result changes, in which cases, and what is proved, with one input and
   its two results. Say so too when it could not compare, or found inputs but no condition. Do not say more than the
   answer does. The user decides; the command shows them the same answer before it asks.
+- Before you ask for a review of a branch that touches `.quod` files, call `quod_diff` with `git: "main"` (the branch it
+  left) and the folder as `path`, when the tool has a `git` parameter, and tell the person which results change.
 - When new contracts are ready, say which of your choices the user has not settled, then give them the command:
   `quod seal FILE`.
 

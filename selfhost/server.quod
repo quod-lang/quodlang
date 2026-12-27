@@ -1,6 +1,7 @@
 // `quod mcp`: the server of the Model Context Protocol (mcp.quod says what to answer), on the console. It answers at
 // once what costs nothing, and gives the calls of the tools, one at a time, to a second quod, the worker: while that one
 // proves, the server still reads its input, and a call that is cancelled is stopped with its worker.
+import branch
 import check
 import clock
 import codegen
@@ -437,6 +438,15 @@ fn differed(p: process.Process, k: clock.Clock, f: files.Files, w: command.World
   }
   let budget = mcp.int_arg(args, "budget", 0);
   let q = o with { json: false, function: mcp.str_arg(args, "function"), budget: if budget > 0 { option.Some(strings.int_to_string(budget)) } else { option.None } };
+  match mcp.str_arg(args, "git") {
+    None => {}
+    Some(asked) => {
+      if option.is_some(mcp.str_arg(args, "old_path")) { return (p, k, f, mcp.failed("give 'git' or 'old_path', not both")); }
+      if option.is_some(q.function) && !strings.ends_with(path, ".quod") { return (p, k, f, mcp.failed("'function' needs the 'path' of a program, not of a folder")); }
+      let r = branch.answer(p, k, f, w, q, asked, path);
+      return (r.0, r.1, r.2, match r.3 { Err(why) => mcp.failed(command.without_error(why)), Ok(x) => mcp.branch_answer(me, x.lines, x.exit, x.programs) });
+    }
+  }
   match mcp.str_arg(args, "old_path") {
     None => {
       let r = command.with_sealed(p, k, f, w, q, path, option.None);

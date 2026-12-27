@@ -752,13 +752,16 @@ fn examples_tool() -> json.Json {
 fn diff_tool() -> json.Json {
   tool("quod_diff",
     "Say whose result changes between the contracts that a person sealed (contracts.lock) and the program as it is now, "
-    + "or between two versions of a program (old_path): where the result changes, what z3 proved of it, and inputs "
+    + "between two versions of a program (old_path), or since a version of a git repository (git): where the result changes, what z3 proved of it, and inputs "
     + "with the two results. It proves nothing about the code, and seals nothing. Call it before you ask a person to "
-    + "seal a rule again: tell them what changes and what is proved, then let them decide.",
+    + "seal a rule again, or to review a branch (git): tell them what changes and what is proved, then let them decide.",
     "{\"type\": \"object\", \"properties\": {"
     + "\"path\": {\"type\": \"string\", \"description\": \"The .quod file as it is now: an absolute path, or one "
     + "relative to the server's working directory\"},\"old_path\": {\"type\": \"string\", \"description\": \"The old "
     + "version; without it, the contracts sealed in the contracts.lock beside the program\"},"
+    + "\"git\": {\"type\": \"string\", \"description\": \"In place of old_path, the old version as git names it: HEAD for "
+    + "the work not committed, main for what this branch changes since it left main, A..B for two versions. path may then "
+    + "be a folder: each program that changed, or that imports a module that changed, is compared\"},"
     + "\"function\": {\"type\": \"string\", \"description\": \"This function only, with more inputs\"},"
     + "\"budget\": {\"type\": \"integer\", \"description\": \"Seconds for each question put to z3 (default 30)\"}}"
     + ",\"required\": [\"path\"]}")
@@ -767,6 +770,10 @@ fn diff_tool() -> json.Json {
 // The answer of quod_diff
 fn diff_answer(s: Server, lines: seq<string>, is_same: bool, functions: json.Json) -> Outcome {
   Outcome(stamped(s, strings.join(lines, "\n")), json.JObj([("nothing_changes", json.JBool(is_same)), ("functions", functions)]), false)
+}
+
+fn branch_answer(s: Server, lines: seq<string>, exit: int, programs: seq<json.Json>) -> Outcome {
+  Outcome(stamped(s, strings.join(lines, "\n")), json.JObj([("nothing_changes", json.JBool(exit == 0)), ("programs", json.JArr(programs))]), false)
 }
 
 fn reference_tool() -> json.Json {

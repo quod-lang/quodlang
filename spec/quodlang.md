@@ -747,6 +747,42 @@ price: the result changes only when o.client is Partner (proved)
 - **Fields in another order** are compared by their names.
 - **A case or a field that is gone, renamed or of another type**: the functions that use the type are `not compared`, with the reason; the others are. The same is said of a function whose answer could have another meaning with the new type: one that compares whole values (`a == b`) of a type that has a new field, or keeps them in a set or a map; one that takes a type with a new case inside a map, a set or a recursive type; one whose result holds a type with a new field inside a sequence, a map or a case.
 
+**With Git, `quod diff --git` finds the old version by itself.** Nothing is set up, and nothing is written on the disk:
+
+```
+quod diff --git                      # what is not committed yet
+quod diff --git main                 # what this branch changes
+quod diff --git main rules.quod      # the same, for one program (or for a folder)
+quod diff --git main..feature        # what another branch changes, without checking it out
+quod diff --git v1.9.0..v1.10.0      # what changed between two versions
+```
+
+Each program that changed is compared, and so is each program that imports a module that changed, even when its own text did not move: here only `shop.quod` was edited, and `git diff` says nothing of `bill.quod`.
+
+```
+rules/bill.quod (the module shop changed)
+
+f: the result changes
+    c = shop.B
+        result  2  ->  3
+    (examples: other inputs may change in other ways)
+
+rules/shop.quod
+
+rate: the result changes when c is B, and only then (proved)
+    c = B
+        result  2  ->  3
+    the result is 1 higher there, always (proved)
+
+2 programs touched, 2 not; compared with b21f376, where this branch left main
+```
+
+- **The old version of a branch is the commit where it left `main`**, not `main` as it is now: what others did since is not told as a change of this branch. `A...B` is read as `A..B`. The last line names the commit.
+- **The new version is the files on the disk**, with what is not committed. With `A..B` it is the commit B, and the disk is not read.
+- A function is told in its own file, and those whose result does not move are only counted. A new file and a deleted one are named; a renamed one is compared with what it was.
+- Without a file or a folder, the programs of the current folder and of those under it are looked at.
+- A program that does not load is `not compared`, and the others are. The exit code is 0 when nothing changes, 1 when something does or is new, 2 when a program is not compared or when git does not answer.
+
 **`quod diff rules.quod`, without an old file, compares the program with the rule that a person sealed**: the contracts and the definitions are read back from `contracts.lock` (or `--lock FILE`). It tells each sealed function, with what changed in the text:
 
 ```
@@ -885,6 +921,7 @@ quod run file.quod --function NAME -- VALUES   # check, then call NAME with one 
 quod seal file.quod [--fn NAME]... [--remove NAME]... [--lock FILE] [--accept] [--yes] [--no-diff]   # a person records the contracts in contracts.lock (see Sealed contracts); check, build, run and mcp then refuse a contract that is not the sealed one or a proved refinement of it; --accept seals the proved proposals only; --yes answers in advance the question asked before a sealed rule is replaced; --no-diff does not compare them first; --lock FILE names the lock
 quod examples file.quod [--function NAME] [--json]   # check, then show what each contract says, on inputs at the edges of its comparisons
 quod diff old.quod new.quod [--function NAME] [--json]   # say which results change between two versions of a program (see What changes between two versions); exit code 0 when nothing changes, 1 when something does, is new or is not decided, 2 when the files cannot be compared
+quod diff --git [VERSION] [FILE] [--json]   # the same, for each program that changed since that version in Git (HEAD by default), or that imports a module that changed; A..B compares two versions
 quod mcp [--require-contracts] [--lock FILE]  # check, build, run, examples and the reference, served to an AI agent (MCP, stdio)
 quod reference [SECTION]   # the language reference, or one section of it
 quod contract file.quod cases.json --function NAME   # evaluate a contract on given arguments and results
