@@ -3,6 +3,7 @@
 // old version of the program. Nothing is sealed or accepted here.
 import check
 import diff
+import grown
 import json
 import option
 import parser
@@ -17,6 +18,8 @@ struct Rule {
   lines: seq<string>,
   notes: seq<string>,
   why: string,
+  // the types that it uses and that are not the same in the program
+  types: seq<string>,
 }
 
 // --- the text of the lock, read back -----------------------------------------------------------
@@ -55,6 +58,140 @@ fn read_contract(names: set<string>, m: string, name: string, lines: seq<string>
   if len(xs) == 0 { option.None } else { read_fn(names, m, xs[0], seal.base_of(name), joined_lines(xs[1..] + ["{", "}"])) }
 }
 
+// A type from its text. The names of another module are written with it (`lib.Client`), which a file does not declare:
+// they are read as one word.
+fn read_type(names: set<string>, m: string, d: seal.Def) -> option.Option<tree.TypeDecl> {
+  let l = seal.head_or_empty(seal.lines_of(d.text));
+  if len(l) < 7 || !strings.starts_with(l, "  uses ") { option.None }
+  else {
+    match parser.parse(strings.join(strings.split(l[7..], '.'), dot()) + "\n") {
+      Rejected(_, _) => option.None,
+      Done(p) => if len(p.types) == 1 { option.Some(with_dots(m, p.types[0])) } else { option.None },
+    }
+  }
+}
+
+fn dot() -> string {
+  "_0dot0_"
+}
+
+fn dotted(s: string, k: nat) -> string
+  decreases len(s) - k
+{
+  if k >= len(s) { "" }
+  else if strings.starts_with(s[k..], dot()) { "." + dotted(s, k + 7) }
+  else { [s[k]] + dotted(s, k + 1) }
+}
+
+fn full_name(m: string, n: string) -> string {
+  let x = dotted(n, 0);
+  if len(m) == 0 || strings.find(x, ".") >= 0 { x } else { m + "." + x }
+}
+
+fn with_dots(m: string, t: tree.TypeDecl) -> tree.TypeDecl {
+  t with { name: full_name(m, t.name), cases: cases_with_dots(m, t.generics, t.cases, 0) }
+}
+
+fn cases_with_dots(m: string, gs: seq<string>, cs: seq<tree.Case>, k: nat) -> seq<tree.Case>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] } else { [tree.Case(full_name(m, cs[k].name), fields_with_dots(m, gs, cs[k].fields, 0))] + cases_with_dots(m, gs, cs, k + 1) }
+}
+
+fn fields_with_dots(m: string, gs: seq<string>, fs: seq<tree.Field>, k: nat) -> seq<tree.Field>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k] with { ty: type_with_dots(m, gs, fs[k].ty, 100) }] + fields_with_dots(m, gs, fs, k + 1) }
+}
+
+fn type_with_dots(m: string, gs: seq<string>, t: tree.Ty, fuel: nat) -> tree.Ty
+  decreases fuel, 0
+{
+  if fuel == 0 { t }
+  else {
+    match t {
+      TySeq(e) => tree.TySeq(type_with_dots(m, gs, e, fuel - 1)),
+      TySet(e) => tree.TySet(type_with_dots(m, gs, e, fuel - 1)),
+      TyMap(k, v) => tree.TyMap(type_with_dots(m, gs, k, fuel - 1), type_with_dots(m, gs, v, fuel - 1)),
+      TyTuple(ts) => tree.TyTuple(types_with_dots(m, gs, ts, fuel - 1, 0)),
+      TyNamed(n, ts) => tree.TyNamed(if seal.has(gs, n) { n } else { full_name(m, n) }, types_with_dots(m, gs, ts, fuel - 1, 0)),
+      _ => t,
+    }
+  }
+}
+
+fn types_with_dots(m: string, gs: seq<string>, ts: seq<tree.Ty>, fuel: nat, k: nat) -> seq<tree.Ty>
+  decreases fuel, 1, len(ts) - k
+{
+  if k >= len(ts) { [] } else { [type_with_dots(m, gs, ts[k], fuel)] + types_with_dots(m, gs, ts, fuel, k + 1) }
+}
+
+// The types as they were sealed, where they are not those of the program; and why a rule is not compared
+struct Types {
+  all: map<string, tree.TypeDecl>,
+  texts: map<string, string>,
+  why: map<string, string>,
+}
+
+fn with_types(names: set<string>, r: Rule, ds: seq<seal.Def>, k: nat, t: Types) -> Types
+  decreases len(ds) - k
+{
+  if k >= len(ds) { t }
+  else if !seal.is_type_def(ds[k].text) || !seal.has(r.types, ds[k].name) { with_types(names, r, ds, k + 1, t) }
+  else {
+    let m = seal.module_of(r.name);
+    let n = full_name(m, ds[k].name);
+    with_types(names, r, ds, k + 1,
+               if n in t.texts { t }
+               else {
+                 match read_type(names, m, ds[k]) {
+                   None => t with { why: put(t.why, r.name, "the type " + ds[k].name + " in the lock does not read") },
+                   Some(d) => t with { all: put(t.all, n, d), texts: put(t.texts, n, ds[k].text) },
+                 }
+               })
+  }
+}
+
+fn all_types(names: set<string>, rs: seq<Rule>, k: nat, t: Types) -> Types
+  decreases len(rs) - k
+{
+  if k >= len(rs) { t } else { all_types(names, rs, k + 1, if len(rs[k].why) > 0 { t } else { with_types(names, rs[k], seal.defs(rs[k].lines, 0, []), 0, t) }) }
+}
+
+// One program holds one version of a type: the rules sealed with another one are not compared in it
+fn other_type(texts: map<string, string>, m: string, ds: seq<seal.Def>, k: nat) -> string
+  decreases len(ds) - k
+{
+  if k >= len(ds) { "" }
+  else {
+    let n = full_name(m, ds[k].name);
+    if seal.is_type_def(ds[k].text) && n in texts && texts[n] != ds[k].text { ds[k].name } else { other_type(texts, m, ds, k + 1) }
+  }
+}
+
+fn other_types(rs: seq<Rule>, k: nat, t: Types) -> Types
+  decreases len(rs) - k
+{
+  if k >= len(rs) { t }
+  else {
+    let hit = other_type(t.texts, seal.module_of(rs[k].name), seal.defs(rs[k].lines, 0, []), 0);
+    other_types(rs, k + 1, if len(hit) == 0 { t } else { t with { why: put(t.why, rs[k].name, "it was not sealed with the same type " + hit + " as another rule (--function NAME compares one of them)") } })
+  }
+}
+
+fn types_before(ts: seq<tree.TypeDecl>, all: map<string, tree.TypeDecl>, k: nat) -> seq<tree.TypeDecl>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] } else { [if ts[k].name in all { all[ts[k].name] } else { ts[k] }] + types_before(ts, all, k + 1) }
+}
+
+fn types_gone(ts: seq<tree.TypeDecl>, all: map<string, tree.TypeDecl>, names: seq<string>, k: nat) -> seq<tree.TypeDecl>
+  decreases len(names) - k
+{
+  if k >= len(names) { [] }
+  else { (if names[k] in all && !option.is_some(grown.type_at(ts, names[k], 0)) { [all[names[k]]] } else { [] }) + types_gone(ts, all, names, k + 1) }
+}
+
 // --- which functions ---------------------------------------------------------------------------
 
 fn rules_from(entries: seq<seal.Entry>, now: seq<seal.Current>, files: set<string>, only: option.Option<string>, k: nat) -> seq<Rule>
@@ -70,7 +207,7 @@ fn rules_from(entries: seq<seal.Entry>, now: seq<seal.Current>, files: set<strin
 
 fn rule_of(e: seal.Entry, c: option.Option<seal.Current>) -> Rule {
   match c {
-    None => Rule(e.fn_name, e.lines, ["it was sealed in " + e.file], "it is no longer in the program"),
+    None => Rule(e.fn_name, e.lines, ["it was sealed in " + e.file], "it is no longer in the program", []),
     Some(x) => rule_between(x.decl.name, e.lines, seal.comparable(e.lines, x.entry.lines)),
   }
 }
@@ -79,8 +216,7 @@ fn rule_between(name: string, was: seq<string>, now: seq<string>) -> Rule {
   let ts = changed_types(seal.defs(was, 0, []), seal.defs(now, 0, []), 0);
   Rule(name, was, if now == was { [] } else { seal.describe(was, now) },
        if seal.head_or_empty(now) != seal.head_or_empty(was) { "its signature is not the one that was sealed" }
-       else if len(ts) > 0 { "the type " + strings.join(ts, ", ") + " is not the one that was sealed" }
-       else { "" })
+       else { "" }, ts)
 }
 
 fn changed_types(sealed: seq<seal.Def>, now: seq<seal.Def>, k: nat) -> seq<string>
@@ -215,7 +351,7 @@ fn compared_names(rs: seq<Rule>, k: nat, acc: seq<string>) -> seq<string>
   if k >= len(rs) { acc } else { compared_names(rs, k + 1, if len(rs[k].why) == 0 { acc + [rs[k].name] } else { acc }) }
 }
 
-// The program as it was sealed, with the types of today; and the rules, with why some of them are not compared
+// The program as it was sealed, with its types (those of today when the lock does not hold them); and the rules, with why some of them are not compared
 struct Before {
   loaded: check.Loaded,
   rules: seq<Rule>,
@@ -229,12 +365,15 @@ fn with_whys(rs: seq<Rule>, why: map<string, string>, k: nat) -> seq<Rule>
 
 fn before(l: check.Loaded, rs: seq<Rule>, by_contract: bool) -> Before {
   let now = seal.by_name(l.program.fns, 0, map_of([]));
-  let names = def_names(rs, 0, seal.type_names(l.program.types, 0, seal.fn_names(l.program.fns, 0, set_of([]))));
-  let defs = all_defs(names, rs, 0, Table(map_of([]), map_of([]), map_of([])));
-  let t = with_contracts(names, now, spec_names(l.program.fns, 0, set_of([])), by_contract, rs, 0, defs);
-  let told = with_whys(rs, t.why, 0);
+  let read = all_types(seal.type_names(l.program.types, 0, set_of([])), rs, 0, Types(map_of([]), map_of([]), map_of([])));
+  let ts = types_before(l.program.types, read.all, 0) + types_gone(l.program.types, read.all, sorted_keys(read.all), 0);
+  let mine = with_whys(rs, other_types(rs, 0, read).why, 0);
+  let names = def_names(mine, 0, seal.type_names(ts, 0, seal.type_names(l.program.types, 0, seal.fn_names(l.program.fns, 0, set_of([])))));
+  let defs = all_defs(names, mine, 0, Table(map_of([]), map_of([]), map_of([])));
+  let t = with_contracts(names, now, spec_names(l.program.fns, 0, set_of([])), by_contract, mine, 0, defs);
+  let told = with_whys(mine, t.why, 0);
   let fns = reached(t.fns, now, compared_names(told, 0, []), 100000, set_of([]), []);
-  Before(l with { program: l.program with { fns: library_fns(l, 0, []) + without_library(l, fns, 0, []) } }, told)
+  Before(l with { program: l.program with { types: ts, fns: library_fns(l, 0, []) + without_library(l, fns, 0, []) } }, told)
 }
 
 // --- as text -----------------------------------------------------------------------------------
@@ -258,7 +397,7 @@ fn told(rs: seq<Rule>, xs: seq<diff.Result>, k: nat) -> seq<diff.Result>
   if k >= len(rs) { others(rs, xs, 0) }
   else {
     let why = if len(rs[k].why) > 0 { rs[k].why } else { "it was not found in both" };
-    [option.value_or(if len(rs[k].why) > 0 { option.None } else { result_of(xs, rs[k].name, 0) }, diff.Result(rs[k].name, diff.Not_compared(why)))] + told(rs, xs, k + 1)
+    [if len(rs[k].why) > 0 && len(rs[k].notes) == 0 { diff.Result(rs[k].name, diff.Same("the contract is the same"), []) } else { option.value_or(if len(rs[k].why) > 0 { option.None } else { result_of(xs, rs[k].name, 0) }, diff.Result(rs[k].name, diff.Not_compared(why), [])) }] + told(rs, xs, k + 1)
   }
 }
 
@@ -297,6 +436,11 @@ fn holds_types(rs: seq<Rule>, k: nat) -> bool
   decreases len(rs) - k
 {
   k < len(rs) && (seal.has_types(rs[k].lines, 0) || holds_types(rs, k + 1))
+}
+
+// Does the program have types, and the lock none?
+fn lacks_types(rs: seq<Rule>, l: check.Loaded) -> bool {
+  len(l.program.types) > 0 && !holds_types(rs, 0)
 }
 
 fn ending_lines(rs: seq<Rule>, lock: string, has_types: bool) -> seq<string> {

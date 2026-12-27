@@ -6,6 +6,7 @@ import check
 import concrete
 import eval
 import examples
+import grown
 import json
 import modules
 import option
@@ -89,32 +90,11 @@ fn old_fns(l: check.Loaded, own: set<string>, there: set<string>, k: nat, acc: s
   }
 }
 
-fn type_at(ts: seq<tree.TypeDecl>, name: string, k: nat) -> option.Option<tree.TypeDecl>
-  decreases len(ts) - k
-{
-  if k >= len(ts) { option.None } else if ts[k].name == name { option.Some(ts[k]) } else { type_at(ts, name, k + 1) }
-}
-
-fn same_type(a: tree.TypeDecl, b: tree.TypeDecl) -> bool {
-  a.is_struct == b.is_struct && a.generics == b.generics && a.cases == b.cases
-}
-
-// The types that both programs have, and that differ
-fn changed_types(old: seq<tree.TypeDecl>, new: seq<tree.TypeDecl>, k: nat) -> seq<string>
-  decreases len(old) - k
-{
-  if k >= len(old) { [] }
-  else {
-    (match type_at(new, old[k].name, 0) { None => [], Some(t) => if same_type(old[k], t) { [] } else { [old[k].name] } })
-      + changed_types(old, new, k + 1)
-  }
-}
-
 fn gone_types(old: seq<tree.TypeDecl>, new: seq<tree.TypeDecl>, k: nat) -> seq<tree.TypeDecl>
   decreases len(old) - k
 {
   if k >= len(old) { [] }
-  else { (if option.is_some(type_at(new, old[k].name, 0)) { [] } else { [old[k]] }) + gone_types(old, new, k + 1) }
+  else { (if option.is_some(grown.type_at(new, old[k].name, 0)) { [] } else { [old[k]] }) + gone_types(old, new, k + 1) }
 }
 
 fn has_interfaces(fs: seq<tree.FnDecl>, k: nat) -> bool
@@ -125,10 +105,7 @@ fn has_interfaces(fs: seq<tree.FnDecl>, k: nat) -> bool
 
 // Why the two programs are not compared, or ""
 fn obstacle(old: check.Loaded, new: check.Loaded) -> string {
-  let ts = changed_types(old.program.types, new.program.types, 0);
-  if len(ts) > 0 { "the type " + strings.join(ts, ", ") + " is not the same in the two files: quod diff compares programs with the same types" }
-  else if has_interfaces(old.program.fns, 0) || has_interfaces(new.program.fns, 0) { "quod diff does not compare programs with interfaces" }
-  else { "" }
+  if has_interfaces(old.program.fns, 0) || has_interfaces(new.program.fns, 0) { "quod diff does not compare programs with interfaces" } else { "" }
 }
 
 // --- the questions to z3 -----------------------------------------------------------------------
@@ -172,12 +149,12 @@ fn new_result() -> string {
 }
 
 // Two results, one that each contract accepts for an input that both accept: they are equal
-fn same_results(old: tree.FnDecl, new: tree.FnDecl) -> tree.FnDecl {
+fn same_results(old: tree.FnDecl, new: tree.FnDecl, same: seq<tree.Expr>) -> tree.FnDecl {
   let a = old_result();
   let b = new_result();
   question(new, same_name(new.name), [tree.Param(a, new.ret, new.start, new.stop), tree.Param(b, new.ret, new.start, new.stop)],
            old.pre + new.pre + seal.with_result_all(seal.deep(), a, facts(old), 0) + seal.with_result_all(seal.deep(), b, facts(new), 0),
-           [at_of(new, tree.EBinary("==", at_of(new, tree.EVar(a)), at_of(new, tree.EVar(b))))])
+           same)
 }
 
 // The two versions accept the same inputs
@@ -190,8 +167,8 @@ fn same_domain(old: tree.FnDecl, new: tree.FnDecl) -> tree.FnDecl {
 enum Relation {
   // the same contract, and the same definitions under it
   Unchanged(bool),
-  // the two versions of the function in the joined program
-  Compared(tree.FnDecl, tree.FnDecl),
+  // the two versions of the function in the joined program, and that the results (old_result, new_result) are the same
+  Compared(tree.FnDecl, tree.FnDecl, seq<tree.Expr>),
   // why they are not compared
   Apart(string),
 }
@@ -207,15 +184,43 @@ fn same_params(a: seq<tree.Param>, b: seq<tree.Param>, k: nat) -> bool
   if k >= len(a) || k >= len(b) { len(a) == len(b) } else { a[k].name == b[k].name && a[k].ty == b[k].ty && same_params(a, b, k + 1) }
 }
 
-fn related(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, renamed: set<string>, f: tree.FnDecl) -> Relation {
-  if !(f.name in old) { Apart("only in the new file") }
+fn known_name(f: string) -> string {
+  f + "__known"
+}
+
+// The two versions, asked about the values that the old one has
+fn on_old_values(w: grown.World, g: tree.FnDecl, f: tree.FnDecl) -> Relation {
+  let known = grown.known_params(w, f.params, 0);
+  let same = grown.alike(w, f.ret, at_of(f, tree.EVar(old_result())), at_of(f, tree.EVar(new_result())), 8);
+  if !known.is_ok { Apart("a type with a new case is in a map, a set or a recursive type of its parameters") }
+  else if !same.is_ok { Apart("a type with a new field is in a sequence, a map or a case of its result") }
+  else { Compared(with_pre(g, known.all), with_pre(f, known.all), same.all) }
+}
+
+// That the parameters hold values of the old version, as the requires of a lemma of the joined program: this is how it is run
+fn known_fns(ps: seq<Pair>, w: grown.World, k: nat) -> seq<tree.FnDecl>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] }
+  else {
+    (match ps[k].relation { Compared(_, b, _) => known_fn(b, grown.known_params(w, b.params, 0).all), _ => [] }) + known_fns(ps, w, k + 1)
+  }
+}
+
+fn known_fn(f: tree.FnDecl, known: seq<tree.Expr>) -> seq<tree.FnDecl> {
+  if len(known) == 0 { [] } else { [question(f, known_name(f.name), [], known, [at_of(f, tree.EBool(true))])] }
+}
+
+fn related(w: grown.World, why: map<string, string>, old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, renamed: set<string>, f: tree.FnDecl) -> Relation {
+  if f.name in why { Apart(why[f.name]) }
+  else if !(f.name in old) { Apart("only in the new file") }
   else {
     let g = old[f.name];
     if seal.block(old, old_own, g) == seal.block(new, new_own, f) && (len(f.post) > 0 || g.body == f.body) { Unchanged(option.is_some(f.relax)) }
     else if g.is_lemma != f.is_lemma || !same_params(g.params, f.params, 0) || g.ret != f.ret || len(g.generics) + len(f.generics) > 0 { Apart("its signature is not the same") }
     else if option.is_some(f.relax) || option.is_some(g.relax) { Apart("its contract is loose: it accepts several results") }
     else if len(facts(f)) == 0 || len(facts(g)) == 0 { Apart("it has no contract") }
-    else { Compared(seal.with_names(seal.Ren("", "", renamed, ending()), g), f) }
+    else { on_old_values(w, seal.with_names(seal.Ren("", "", renamed, ending()), g), f) }
   }
 }
 
@@ -235,25 +240,25 @@ fn is_asked(name: Wanted, f: tree.FnDecl) -> bool {
   match name { Every => is_shown(f), One(n) => f.name == n && !f.is_lemma, These(ns) => f.name in ns }
 }
 
-fn pairs(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, renamed: set<string>, fs: seq<tree.FnDecl>, name: Wanted, k: nat) -> seq<Pair>
+fn pairs(w: grown.World, why: map<string, string>, old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, renamed: set<string>, fs: seq<tree.FnDecl>, name: Wanted, k: nat) -> seq<Pair>
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
-  else { (if is_asked(name, fs[k]) { [Pair(fs[k].name, related(old, new, old_own, new_own, renamed, fs[k]))] } else { [] }) + pairs(old, new, old_own, new_own, renamed, fs, name, k + 1) }
+  else { (if is_asked(name, fs[k]) { [Pair(fs[k].name, related(w, why, old, new, old_own, new_own, renamed, fs[k]))] } else { [] }) + pairs(w, why, old, new, old_own, new_own, renamed, fs, name, k + 1) }
 }
 
 // The definitions that were rewritten, not shown otherwise: this is where a change comes from, and a small function is
 // searched better than the whole rule
-fn rewritten(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, renamed: set<string>, fs: seq<tree.FnDecl>, k: nat) -> seq<Pair>
+fn rewritten(w: grown.World, why: map<string, string>, old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, renamed: set<string>, fs: seq<tree.FnDecl>, k: nat) -> seq<Pair>
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
   else {
     let f = fs[k];
     (if f.name in new_own && f.name in old && !f.is_lemma && !is_shown(f) && len(facts(f)) > 0 && seal.fn_lines(old[f.name]) != seal.fn_lines(f) {
-       [Pair(f.name, related(old, new, old_own, new_own, renamed, f))]
+       [Pair(f.name, related(w, why, old, new, old_own, new_own, renamed, f))]
      }
-     else { [] }) + rewritten(old, new, old_own, new_own, renamed, fs, k + 1)
+     else { [] }) + rewritten(w, why, old, new, old_own, new_own, renamed, fs, k + 1)
   }
 }
 
@@ -270,7 +275,7 @@ fn questions(ps: seq<Pair>, k: nat) -> seq<tree.FnDecl>
   if k >= len(ps) { [] }
   else {
     (match ps[k].relation {
-       Compared(a, b) => (if len(a.pre) + len(b.pre) == 0 { [] } else { [same_domain(a, b)] }) + [same_results(a, b)],
+       Compared(a, b, same) => (if len(a.pre) + len(b.pre) == 0 { [] } else { [same_domain(a, b)] }) + [same_results(a, b, same)],
        _ => [],
      }) + questions(ps, k + 1)
   }
@@ -284,7 +289,7 @@ fn with_facts(ps: seq<Pair>, f: tree.FnDecl) -> tree.FnDecl {
 fn is_compared(ps: seq<Pair>, name: string, k: nat) -> bool
   decreases len(ps) - k
 {
-  k < len(ps) && ((match ps[k].relation { Compared(a, b) => a.name == name || b.name == name, _ => false }) || is_compared(ps, name, k + 1))
+  k < len(ps) && ((match ps[k].relation { Compared(a, b, _) => a.name == name || b.name == name, _ => false }) || is_compared(ps, name, k + 1))
 }
 
 fn all_with_facts(ps: seq<Pair>, fs: seq<tree.FnDecl>, k: nat, acc: seq<tree.FnDecl>) -> seq<tree.FnDecl>
@@ -295,6 +300,10 @@ fn all_with_facts(ps: seq<Pair>, fs: seq<tree.FnDecl>, k: nat, acc: seq<tree.FnD
 
 fn is_one(w: Wanted) -> bool {
   match w { One(_) => true, _ => false }
+}
+
+fn one_of(w: Wanted) -> string {
+  match w { One(n) => n, _ => "" }
 }
 
 // How the two versions are named in a condition
@@ -311,8 +320,22 @@ struct Joined {
   pairs: seq<Pair>,
   // the first of the pairs, this many, are the definitions that were rewritten: they are looked at first and told last
   definitions: nat,
+  // one function was asked for: they are looked at for it, and not told
+  is_one: bool,
+  // for each pair, the rewritten functions that its result depends on; None when it is rewritten itself
+  through: seq<option.Option<set<string>>>,
   // for each pair, the tests of its two contracts
   tests: seq<seq<Test>>,
+  // what changes in the types, and what of each pair is new
+  world: grown.World,
+  news: seq<seq<string>>,
+}
+
+fn all_news(w: grown.World, now: map<string, tree.FnDecl>, ps: seq<Pair>, k: nat) -> seq<seq<string>>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] }
+  else { [match ps[k].relation { Apart(_) => [], _ => if ps[k].name in now { grown.news(w, now[ps[k].name]) } else { [] } }] + all_news(w, now, ps, k + 1) }
 }
 
 fn with_ending(names: seq<string>, k: nat, acc: set<string>) -> set<string>
@@ -326,7 +349,7 @@ fn all_tests(n: Names, ps: seq<Pair>, k: nat) -> seq<seq<Test>>
 {
   if k >= len(ps) { [] }
   else {
-    let ts: seq<Test> = match ps[k].relation { Compared(a, b) => tests_of(n, a, b), _ => [] };
+    let ts: seq<Test> = match ps[k].relation { Compared(a, b, _) => tests_of(n, a, b), _ => [] };
     [ts] + all_tests(n, ps, k + 1)
   }
 }
@@ -335,22 +358,80 @@ fn all_test_fns(ps: seq<Pair>, tests: seq<seq<Test>>, k: nat) -> seq<tree.FnDecl
   decreases len(ps) - k
 {
   if k >= len(ps) || k >= len(tests) { [] }
-  else { (match ps[k].relation { Compared(a, b) => test_fns(a, b, tests[k], 0) + gap_fns(a, b, tests[k], 0), _ => [] }) + all_test_fns(ps, tests, k + 1) }
+  else { (match ps[k].relation { Compared(a, b, _) => test_fns(a, b, tests[k], 0) + gap_fns(a, b, tests[k], 0), _ => [] }) + all_test_fns(ps, tests, k + 1) }
 }
 
 fn joined(old: check.Loaded, new: check.Loaded, name: Wanted, said: Said) -> Joined {
+  let w = grown.world(old.program, new.program);
+  if len(w.all) == 0 { joined_in(w, map_of([]), old, old.program.fns, new, name, said) }
+  else {
+    // the old rules with the new types, without those that cannot be written so
+    let why = grown.blocked(w, old.program);
+    joined_in(w, why, old with { program: old.program with { fns: grown.kept(w, why, own_names(old, 0, set_of([])), old.program.fns, 0, []) } }, old.program.fns, new, name, said)
+  }
+}
+
+fn joined_in(w: grown.World, why: map<string, string>, old: check.Loaded, before: seq<tree.FnDecl>, new: check.Loaded, name: Wanted, said: Said) -> Joined {
   let old_own = own_names(old, 0, set_of([]));
   let new_own = own_names(new, 0, set_of([]));
   let was = seal.by_name(old.program.fns, 0, map_of([]));
   let now = seal.by_name(new.program.fns, 0, map_of([]));
   let as_before = written_same(was, now, sorted(inter(old_own, new_own)), 0, set_of([]));
   let renamed = diff(old_own, same_through(was, old_own, as_before, len(old_own) + 1));
-  let more: seq<Pair> = if is_one(name) { [] } else { rewritten(was, now, old_own, new_own, renamed, new.program.fns, 0) };
-  let ps = more + pairs(was, now, old_own, new_own, renamed, new.program.fns, name, 0) + gone(old.program.fns, now, name, 0);
-  let fns = all_with_facts(ps, new.program.fns + old_fns(old, renamed, all_names(new.program.fns, 0, set_of([])), 0, []), 0, []);
-  let both = new.program with { types: new.program.types + gone_types(old.program.types, new.program.types, 0), fns: fns };
+  let own = union(old_own, new_own);
+  let more: seq<Pair> = if is_one(name) { pairs(w, why, was, now, old_own, new_own, renamed, new.program.fns, These(option.value_or(depends_on(now, own, as_before, one_of(name)), set_of([]))), 0) } else { rewritten(w, why, was, now, old_own, new_own, renamed, new.program.fns, 0) };
+  let ps = more + pairs(w, why, was, now, old_own, new_own, renamed, new.program.fns, name, 0) + gone(before, now, name, 0);
+  let fns = all_with_facts(ps, new.program.fns + old_fns(old, renamed, all_names(new.program.fns, 0, set_of([])), 0, []), 0, []) + known_fns(ps, w, 0);
+  let both = new.program with { types: new.program.types + without_broken(w, gone_types(old.program.types, new.program.types, 0), 0), fns: fns };
   let tests = all_tests(Names(seal.by_name(fns, 0, map_of([])), with_ending(sorted(renamed), 0, set_of([])), renamed, said, diff(inter(old_own, new_own), as_before), false, set_of([])), ps, 0);
-  Joined(both with { fns: fns + questions(ps, 0) }, both with { fns: fns + all_test_fns(ps, tests, 0) }, ps, len(more), tests)
+  Joined(both with { fns: fns + questions(ps, 0) }, both with { fns: fns + all_test_fns(ps, tests, 0) }, ps, len(more), is_one(name), all_through(now, own, as_before, ps, 0), tests, w, all_news(w, now, ps, 0))
+}
+
+// The functions with another text in the two versions that a function reaches, through those that have the same. When
+// each of them gives the same result for every input, so does the function: it asks them the same questions, and it
+// gets the same answers.
+fn rewritten_under(now: map<string, tree.FnDecl>, own: set<string>, same: set<string>, todo: seq<string>, fuel: nat, seen: set<string>, acc: set<string>) -> set<string>
+  decreases fuel
+{
+  if fuel == 0 { add(acc, "") }
+  else if len(todo) == 0 { acc }
+  else if todo[0] in seen || !(todo[0] in own) { rewritten_under(now, own, same, todo[1..], fuel - 1, seen, acc) }
+  else if !(todo[0] in same) || !(todo[0] in now) { rewritten_under(now, own, same, todo[1..], fuel - 1, add(seen, todo[0]), add(acc, todo[0])) }
+  else { rewritten_under(now, own, same, seal.calls_of_fn(now[todo[0]]) + todo[1..], fuel - 1, add(seen, todo[0]), acc) }
+}
+
+fn depends_on(now: map<string, tree.FnDecl>, own: set<string>, same: set<string>, name: string) -> option.Option<set<string>> {
+  if name in same { option.Some(rewritten_under(now, own, same, [name], 100000, set_of([]), set_of([]))) } else { option.None }
+}
+
+fn all_through(now: map<string, tree.FnDecl>, own: set<string>, same: set<string>, ps: seq<Pair>, k: nat) -> seq<option.Option<set<string>>>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { [depends_on(now, own, same, ps[k].name)] + all_through(now, own, same, ps, k + 1) }
+}
+
+// Not a loose contract: it is the same, and the code may give another result
+fn is_settled(rs: seq<Result>, name: string, k: nat) -> bool
+  decreases len(rs) - k
+{
+  k < len(rs) && ((rs[k].name == name && (match rs[k].finding { Same(why) => why == "proved for every input" || why == "the contract is the same", _ => false })) || is_settled(rs, name, k + 1))
+}
+
+fn all_settled(rs: seq<Result>, names: seq<string>, k: nat) -> bool
+  decreases len(names) - k
+{
+  k >= len(names) || (is_settled(rs, names[k], 0) && all_settled(rs, names, k + 1))
+}
+
+// Does the k-th pair give the same result because the rewritten functions under it do?
+fn follows(j: Joined, k: nat, rs: seq<Result>) -> bool {
+  if k >= len(j.through) { false } else { match j.through[k] { None => false, Some(names) => all_settled(rs, sorted(names), 0) } }
+}
+
+fn without_broken(w: grown.World, ts: seq<tree.TypeDecl>, k: nat) -> seq<tree.TypeDecl>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] } else { (if ts[k].name in w.changes { [] } else { [ts[k]] }) + without_broken(w, ts, k + 1) }
 }
 
 // --- the inputs that tell them apart -----------------------------------------------------------
@@ -378,7 +459,8 @@ fn joined_place(a: string, b: string) -> string {
 fn deltas(data: map<string, typed.Data>, fuel: nat, t: typed.Ty, place: string, a: eval.Value, b: eval.Value) -> seq<Delta>
   decreases fuel, 1, 0
 {
-  if fuel == 0 || a == b { [] }
+  // TError: a field that the old version does not have (grown.quiet)
+  if fuel == 0 || a == b || t == typed.TError { [] }
   else {
     let whole = [Delta(place, examples.shown_value(data, 100, t, a), examples.shown_value(data, 100, t, b), 0)];
     match a {
@@ -453,6 +535,8 @@ struct Duel {
   new: typed.TFn,
   // the parameters that the requires define (`subtotal == subtotal_of(o)`): computed from the others
   given: concrete.Defined,
+  // the types as the results are compared (grown.quiet)
+  data: map<string, typed.Data>,
 }
 
 // The least dull input for each change, the changes in the order in which they were met; the nearest one to each edge
@@ -587,7 +671,7 @@ fn tried_in(d: Duel, args: seq<eval.Value>, env: map<string, eval.Value>, look: 
 }
 
 fn noted(d: Duel, args: seq<eval.Value>, look: bool, env: map<string, eval.Value>, a: eval.Value, b: eval.Value, t: Told) -> (Told, option.Option<Both>) {
-  let ds = deltas(d.cx.data, 100, d.new.ret, "", a, b);
+  let ds = deltas(d.data, 100, d.new.ret, "", a, b);
   let contract = examples.contract_steps(d.cx, d.old.post, 0, env, eval.fresh()) + examples.contract_steps(d.cx, d.new.post, 0, env, eval.fresh());
   // each part of the contract is computed again to be looked at: too long for a large input
   let looks = look && contract < 6000 && (t.kept <= 400 || len(ds) > 0);
@@ -947,17 +1031,34 @@ fn uses_capability(ps: seq<typed.TParam>) -> bool {
   examples.uses_capability(ps, 0)
 }
 
-fn found(cx: eval.Cx, p: Pair, ts: seq<Test>, most: nat) -> Finding {
+// The condition that the parameters hold values of the old version; None when there is one and it was lost: an old rule
+// is never asked about a new case
+fn old_values(cx: eval.Cx, w: grown.World, f: tree.FnDecl) -> option.Option<seq<typed.TExpr>> {
+  let n = len(grown.known_params(w, f.params, 0).all);
+  if n == 0 { option.Some([]) }
+  else if known_name(f.name) in cx.fns && len(cx.fns[known_name(f.name)].pre) == n { option.Some(cx.fns[known_name(f.name)].pre) }
+  else { option.None }
+}
+
+fn searched_between(cx: eval.Cx, w: grown.World, known: option.Option<seq<typed.TExpr>>, f: typed.TFn, g: typed.TFn, ts: seq<Test>, most: nat) -> Finding {
+  match known {
+    None => Not_compared("the values that the old version has could not be told from the new ones"),
+    Some(ks) =>
+      of_search(cx, ts, searched_near(Duel(cx with { checking: true, limit: 30000 }, f with { pre: ks + f.pre }, g with { pre: ks + g.pre }, concrete.defined(cx.data, g), grown.quiet(cx.data, w.all, 0)), ts), most),
+  }
+}
+
+fn found(cx: eval.Cx, w: grown.World, p: Pair, ts: seq<Test>, most: nat) -> Finding {
   match p.relation {
     Unchanged(is_loose) => Same(if is_loose { "the contract is the same, a loose one: the code may give another of the results it accepts" } else { "the contract is the same" }),
     Apart(why) => Not_compared(why),
-    Compared(a, b) =>
+    Compared(a, b, _) =>
       match values.find_fn(values_of(cx), a.name, 0) {
         None => Not_compared("it is not in the joined program"),
         Some(f) =>
           match values.find_fn(values_of(cx), b.name, 0) {
             None => Not_compared("it is not in the joined program"),
-            Some(g) => if uses_capability(g.params) { Not_compared("it uses a capability") } else { of_search(cx, ts, searched_near(Duel(cx with { checking: true, limit: 30000 }, f, g, concrete.defined(cx.data, g)), ts), most) },
+            Some(g) => if uses_capability(g.params) { Not_compared("it uses a capability") } else { searched_between(cx, w, old_values(cx, w, b), f, g, ts, most) },
           },
       },
   }
@@ -1016,7 +1117,7 @@ fn told_last(rs: seq<Result>, n: nat) -> seq<Result> {
 // The lemmas that settle an open question
 fn to_prove(p: Pair) -> seq<string> {
   match p.relation {
-    Compared(a, b) => (if len(a.pre) + len(b.pre) == 0 { [] } else { [domain_name(b.name)] }) + [same_name(b.name)],
+    Compared(a, b, _) => (if len(a.pre) + len(b.pre) == 0 { [] } else { [domain_name(b.name)] }) + [same_name(b.name)],
     _ => [],
   }
 }
@@ -1059,59 +1160,6 @@ struct Bag {
 
 fn text_of(e: tree.Expr) -> string {
   printer.expr_text(1000, e)
-}
-
-fn replaced(vars: map<string, tree.Expr>, fuel: nat, e: tree.Expr) -> tree.Expr
-  decreases fuel, 0
-{
-  if fuel == 0 { e }
-  else {
-    let f = fuel - 1;
-    match e.kind {
-      EVar(n) => if n in vars { vars[n] } else { e },
-      ESeq(xs) => e with { kind: tree.ESeq(replaced_all(vars, f, xs, 0)) },
-      ETuple(xs) => e with { kind: tree.ETuple(replaced_all(vars, f, xs, 0)) },
-      EIndex(a, b) => e with { kind: tree.EIndex(replaced(vars, f, a), replaced(vars, f, b)) },
-      ESlice(a, b, c) => e with { kind: tree.ESlice(replaced(vars, f, a), replaced_opt(vars, f, b), replaced_opt(vars, f, c)) },
-      EProj(a, k) => e with { kind: tree.EProj(replaced(vars, f, a), k) },
-      EField(a, n) => e with { kind: tree.EField(replaced(vars, f, a), n) },
-      EWith(a, ns, vs) => e with { kind: tree.EWith(replaced(vars, f, a), ns, replaced_all(vars, f, vs, 0)) },
-      EMatch(a, arms) => e with { kind: tree.EMatch(replaced(vars, f, a), replaced_arms(vars, f, arms, 0)) },
-      ECall(g, xs) => e with { kind: tree.ECall(g, replaced_all(vars, f, xs, 0)) },
-      EUnary(op, a) => e with { kind: tree.EUnary(op, replaced(vars, f, a)) },
-      EBinary(op, a, b) => e with { kind: tree.EBinary(op, replaced(vars, f, a), replaced(vars, f, b)) },
-      EIf(a, b, c) => e with { kind: tree.EIf(replaced(vars, f, a), replaced(vars, f, b), replaced(vars, f, c)) },
-      EQuant(q, v, a, b, c) => e with { kind: tree.EQuant(q, v, replaced(vars, f, a), replaced(vars, f, b), replaced(remove(vars, v), f, c)) },
-      EMember(a, b) => e with { kind: tree.EMember(replaced(vars, f, a), replaced(vars, f, b)) },
-      EQuantIn(q, v, a, b) => e with { kind: tree.EQuantIn(q, v, replaced(vars, f, a), replaced(remove(vars, v), f, b)) },
-      _ => e,
-    }
-  }
-}
-
-fn replaced_opt(vars: map<string, tree.Expr>, fuel: nat, x: option.Option<tree.Expr>) -> option.Option<tree.Expr>
-  decreases fuel, 1
-{
-  match x { None => x, Some(e) => option.Some(replaced(vars, fuel, e)) }
-}
-
-fn replaced_all(vars: map<string, tree.Expr>, fuel: nat, xs: seq<tree.Expr>, k: nat) -> seq<tree.Expr>
-  decreases fuel, 1, len(xs) - k
-{
-  if k >= len(xs) { [] } else { [replaced(vars, fuel, xs[k])] + replaced_all(vars, fuel, xs, k + 1) }
-}
-
-fn replaced_arms(vars: map<string, tree.Expr>, fuel: nat, arms: seq<tree.Arm>, k: nat) -> seq<tree.Arm>
-  decreases fuel, 1, len(arms) - k
-{
-  if k >= len(arms) { [] }
-  else { [arms[k] with { body: replaced(without_names(vars, arms[k].binders, 0), fuel, arms[k].body) }] + replaced_arms(vars, fuel, arms, k + 1) }
-}
-
-fn without_names(vars: map<string, tree.Expr>, names: seq<string>, k: nat) -> map<string, tree.Expr>
-  decreases len(names) - k
-{
-  if k >= len(names) { vars } else { without_names(remove(vars, names[k]), names, k + 1) }
 }
 
 fn with_args(ps: seq<tree.Param>, xs: seq<tree.Expr>, k: nat, acc: map<string, tree.Expr>) -> map<string, tree.Expr>
@@ -1175,7 +1223,7 @@ fn renamings(from: seq<string>, to: seq<tree.Expr>, k: nat, acc: map<string, tre
 
 fn fresh_arm(given: set<string>, a: tree.Arm) -> tree.Arm {
   let xs = fresh_names(given, a.binders, 0);
-  if xs == a.binders { a } else { a with { binders: xs, body: replaced(renamings(a.binders, name_exprs(xs, a, 0), 0, map_of([])), 1000, a.body) } }
+  if xs == a.binders { a } else { a with { binders: xs, body: grown.replaced(renamings(a.binders, name_exprs(xs, a, 0), 0, map_of([])), 1000, a.body) } }
 }
 
 // The arms with `other` everywhere but in one
@@ -1267,17 +1315,38 @@ fn speaks_of_result(e: tree.Expr) -> bool {
 
 // A test in the bag, unless it is there, speaks of the result, or mixes the two files
 fn put_test(n: Names, f: tree.FnDecl, bs: seq<Branch>, op: string, a: tree.Expr, b: tree.Expr, e: tree.Expr, bag: Bag) -> Bag {
+  put_said(n, f, bs, op, a, b, e, text_of(e), bag)
+}
+
+// That a value is of a case, or is not: `o.client is Partner`
+fn put_case(n: Names, f: tree.FnDecl, bs: seq<Branch>, a: tree.Expr, arms: seq<tree.Arm>, k: nat, bag: Bag) -> Bag {
+  if k >= len(arms) || len(arms) < 2 || arms[k].case == "_" { bag }
+  else {
+    let yes = at_of(f, tree.EBool(true));
+    let no = at_of(f, tree.EBool(false));
+    let name = seal.base_of(arms[k].case);
+    put_said(n, f, bs, "", a, a, at_of(f, tree.EMatch(a, only_arm(arms, k, no, yes, 0))), text_of(a) + " is not " + name,
+             put_said(n, f, bs, "", a, a, at_of(f, tree.EMatch(a, only_arm(arms, k, yes, no, 0))), text_of(a) + " is " + name, bag))
+  }
+}
+
+// A parameter or a field that is true or false
+fn put_flag(n: Names, f: tree.FnDecl, bs: seq<Branch>, e: tree.Expr, bag: Bag) -> Bag {
+  match e.kind { EVar(_) => both_tests(n, f, bs, e, bag), EField(_, _) => both_tests(n, f, bs, e, bag), _ => bag }
+}
+
+fn put_said(n: Names, f: tree.FnDecl, bs: seq<Branch>, op: string, a: tree.Expr, b: tree.Expr, e: tree.Expr, head: string, bag: Bag) -> Bag {
   let whole = under(bs, e, at_of(f, tree.EBool(false)));
   let calls = seal.calls_in(1000, whole);
   let is_old = calls_any(calls, n.old, 0);
   let is_new = calls_any(calls, n.new, 0);
   let tail = branches_text(said_once(bs, 0), 0) + (if is_old { " in " + n.said.old } else if is_new { " in " + n.said.new } else { "" });
-  let text = text_of(e) + tail;
+  let text = head + tail;
   if len(bag.tests) >= (if n.is_near { 180 } else { 120 }) || text in bag.texts || (is_old && is_new) || speaks_of_result(whole) { bag }
   else {
     bag with {
       tests: bag.tests + [Test(f.name + "__test" + strings.int_to_string(len(bag.tests)), whole, op, without(text_of(a), ending(), 0), without(text_of(b), ending(), 0),
-                               without(text_of(e), ending(), 0), without(tail, ending(), 0), !is_old && !is_new, n.is_near, false,
+                               without(head, ending(), 0), without(tail, ending(), 0), !is_old && !is_new, n.is_near, false,
                                if n.is_near && is_comparison(op) { option.Some(under(bs, distance(f, a, b), at_of(f, tree.EInt(-1)))) } else { option.None })],
       texts: add(bag.texts, text),
     }
@@ -1330,9 +1399,9 @@ fn tests_in(n: Names, f: tree.FnDecl, deep: nat, fuel: nat, bs: seq<Branch>, e: 
   else {
     match e.kind {
       EBinary(op, a, b) =>
-        tests_in(n, f, deep, fuel - 1, bs, b, tests_in(n, f, deep, fuel - 1, bs, a, if is_comparison(op) { both_tests(n, f, bs, e, bag) } else { bag })),
-      EUnary(_, a) => tests_in(n, f, deep, fuel - 1, bs, a, bag),
-      EIf(a, b, c) => tests_all(n, f, deep, fuel - 1, bs, [a, b, c], 0, bag),
+        tests_in(n, f, deep, fuel - 1, bs, b, tests_in(n, f, deep, fuel - 1, bs, a, if is_comparison(op) { both_tests(n, f, bs, e, bag) } else if op == "&&" || op == "||" { put_flag(n, f, bs, b, put_flag(n, f, bs, a, bag)) } else { bag })),
+      EUnary(op, a) => tests_in(n, f, deep, fuel - 1, bs, a, if op == "!" { put_flag(n, f, bs, a, bag) } else { bag }),
+      EIf(a, b, c) => tests_all(n, f, deep, fuel - 1, bs, [a, b, c], 0, put_flag(n, f, bs, a, bag)),
       ESeq(xs) => tests_all(n, f, deep, fuel - 1, bs, xs, 0, bag),
       ETuple(xs) => tests_all(n, f, deep, fuel - 1, bs, xs, 0, bag),
       EIndex(a, b) => tests_all(n, f, deep, fuel - 1, bs, [a, b], 0, bag),
@@ -1360,7 +1429,7 @@ fn tests_arms(n: Names, f: tree.FnDecl, deep: nat, fuel: nat, bs: seq<Branch>, a
   if k >= len(arms) { bag }
   else {
     let own = fresh_arm(names_given(f, bs), arms[k]);
-    tests_arms(n, f, deep, fuel, bs, a, arms, k + 1, tests_in(n, f, deep, fuel, bs + [Branch(a, arms[..k] + [own] + arms[k + 1..], k)], own.body, bag))
+    tests_arms(n, f, deep, fuel, bs, a, arms, k + 1, tests_in(n, f, deep, fuel, bs + [Branch(a, arms[..k] + [own] + arms[k + 1..], k)], own.body, put_case(n, f, bs, a, arms, k, bag)))
   }
 }
 
@@ -1376,7 +1445,7 @@ fn tests_call(n: Names, f: tree.FnDecl, deep: nat, fuel: nat, bs: seq<Branch>, e
     let next = told with { calls: add(told.calls, key) };
     match d.body {
       StmtBody(_) => next,
-      ExprBody(x) => if deep == 0 { next } else { tests_in(within, f, deep - 1, fuel, bs, replaced(with_args(d.params, xs, 0, map_of([])), 1000, x), next) },
+      ExprBody(x) => if deep == 0 { next } else { tests_in(within, f, deep - 1, fuel, bs, grown.replaced(with_args(d.params, xs, 0, map_of([])), 1000, x), next) },
     }
   }
 }
@@ -1655,8 +1724,8 @@ fn step(old: tree.FnDecl, new: tree.FnDecl, ts: seq<Test>, through: seq<Test>, i
   else { question(new, step_name(new.name), [], old.pre + new.pre + [at_of(new, tree.EUnary("!", from))], [at_of(new, tree.EUnary("!", to))]) }
 }
 
-fn elsewhere(old: tree.FnDecl, new: tree.FnDecl, ts: seq<Test>) -> tree.FnDecl {
-  let s = same_results(old, new);
+fn elsewhere(old: tree.FnDecl, new: tree.FnDecl, same: seq<tree.Expr>, ts: seq<Test>) -> tree.FnDecl {
+  let s = same_results(old, new, same);
   s with { name: elsewhere_name(new.name), pre: s.pre + [at_of(new, tree.EUnary("!", all_of(new, test_calls(new, ts, 0), 0)))] }
 }
 
@@ -1680,18 +1749,18 @@ fn steady_facts(f: tree.FnDecl, a: tree.Expr, b: tree.Expr, ds: seq<Delta>, k: n
 }
 
 // There, each result is another one: by the amounts seen when `ds` has some
-fn there(old: tree.FnDecl, new: tree.FnDecl, ts: seq<Test>, ds: seq<Delta>) -> tree.FnDecl {
-  let s = same_results(old, new);
+fn there(old: tree.FnDecl, new: tree.FnDecl, same: seq<tree.Expr>, ts: seq<Test>, ds: seq<Delta>) -> tree.FnDecl {
+  let s = same_results(old, new, same);
   let a = at_of(new, tree.EVar(old_result()));
   let b = at_of(new, tree.EVar(new_result()));
-  s with { name: there_name(new.name), pre: s.pre + test_calls(new, ts, 0), post: if len(ds) > 0 { steady_facts(new, a, b, ds, 0) } else { [at_of(new, tree.EBinary("!=", a, b))] } }
+  s with { name: there_name(new.name), pre: s.pre + test_calls(new, ts, 0), post: if len(ds) > 0 { steady_facts(new, a, b, ds, 0) } else { [at_of(new, tree.EUnary("!", all_of(new, same, 0)))] } }
 }
 
 // A program with a lemma and the tests that it calls
 // The lemma, and the step that leads to it when there is one
 fn with_lemma(p: tree.Program, r: Relation, ts: seq<Test>, through: seq<Test>, is_there: bool, lemma_fn: tree.FnDecl) -> tree.Program {
   match r {
-    Compared(a, b) => p with { fns: p.fns + test_fns(a, b, ts + through, 0) + (if len(through) == 0 { [] } else { [step(a, b, ts, through, is_there)] }) + [lemma_fn] },
+    Compared(a, b, _) => p with { fns: p.fns + test_fns(a, b, ts + through, 0) + (if len(through) == 0 { [] } else { [step(a, b, ts, through, is_there)] }) + [lemma_fn] },
     _ => p,
   }
 }
@@ -1702,11 +1771,11 @@ fn with_pre(f: tree.FnDecl, more: seq<tree.Expr>) -> tree.FnDecl {
 
 // With the step alone the tests are left out of the lemma: which of the two z3 finds easier depends on the rules
 fn elsewhere_program(j: Joined, r: Relation, ts: seq<Test>, through: seq<Test>, step_alone: bool) -> tree.Program {
-  match r { Compared(a, b) => with_lemma(j.program, r, ts, through, false, with_pre(elsewhere(a, b, if step_alone { through } else { ts }), if step_alone || len(through) == 0 { [] } else { [at_of(b, tree.EUnary("!", all_of(b, test_calls(b, through, 0), 0)))] })), _ => j.program }
+  match r { Compared(a, b, same) => with_lemma(j.program, r, ts, through, false, with_pre(elsewhere(a, b, same, if step_alone { through } else { ts }), if step_alone || len(through) == 0 { [] } else { [at_of(b, tree.EUnary("!", all_of(b, test_calls(b, through, 0), 0)))] })), _ => j.program }
 }
 
 fn there_program(j: Joined, r: Relation, ts: seq<Test>, ds: seq<Delta>, through: seq<Test>) -> tree.Program {
-  match r { Compared(a, b) => with_lemma(j.program, r, ts, through, true, with_pre(there(a, b, ts, ds), test_calls(b, through, 0))), _ => j.program }
+  match r { Compared(a, b, same) => with_lemma(j.program, r, ts, through, true, with_pre(there(a, b, same, ts, ds), test_calls(b, through, 0))), _ => j.program }
 }
 
 fn where_in(f: Finding) -> Where {
@@ -1792,6 +1861,8 @@ fn steady_lines(w: Where, ds: seq<Delta>, k: nat) -> seq<string>
 struct Result {
   name: string,
   finding: Finding,
+  // what of it is new, and so is compared with nothing (grown.news)
+  news: seq<string>,
 }
 
 fn widest(ds: seq<Delta>, k: nat, a: nat, b: nat) -> (nat, nat)
@@ -1832,14 +1903,33 @@ fn params_of(cx: eval.Cx, name: string) -> seq<typed.TParam> {
   if name in cx.fns { cx.fns[name].params } else { [] }
 }
 
+fn indented(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { ["    new: " + xs[k]] + indented(xs, k + 1) }
+}
+
+fn old_only(news: seq<string>, why: string) -> string {
+  if len(news) == 0 { "(" + why + ")" } else { for_old(news) + " (" + (if why == "proved for every input" { "proved" } else { why }) + ")" }
+}
+
+fn for_old(news: seq<string>) -> string {
+  if len(news) == 0 { "" }
+  else {
+    let is_case = strings.ends_with(news[0], "result to compare with");
+    let is_field = strings.ends_with(news[len(news) - 1], "value to compare with");
+    (if is_case { "for the inputs that the old version accepts" } else { "" }) + (if is_case && is_field { ", " } else { "" }) + (if is_field { "in the fields that the old version has" } else { "" })
+  }
+}
+
 fn result_lines(cx: eval.Cx, r: Result) -> seq<string> {
   let ps = params_of(cx, r.name);
   match r.finding {
-    Same(why) => [r.name + ": nothing changes (" + why + ")"],
+    Same(why) => [r.name + ": nothing changes " + old_only(r.news, why)] + indented(r.news, 0),
     Differs(xs, sides, refused, accepted, w) =>
       [r.name + (if len(xs) > 0 { ": the result changes" + where_text(w) } else { ": the inputs it accepts change" })] + both_lines(cx.data, ps, xs, 0)
         + accepted_lines(cx.data, ps, refused, "accepted  ->  refused by its requires") + accepted_lines(cx.data, ps, accepted, "refused by its requires  ->  accepted")
-        + side_lines(sides, 0) + steady_lines(w, w.steady, 0) + (if w.only || (w.is_everywhere && w.always) { [] } else { ["    (examples: other inputs may change in other ways)"] }),
+        + side_lines(sides, 0) + steady_lines(w, w.steady, 0) + (if w.only || (w.is_everywhere && w.always) { [] } else { ["    (examples: other inputs may change in other ways)"] }) + indented(r.news, 0),
     Open_question => [r.name + ": not decided"],
     Undecided(why) => [r.name + ": not decided: " + why],
     Not_compared(why) => [r.name + ": not compared: " + why],
@@ -1853,11 +1943,11 @@ fn lines(cx: eval.Cx, rs: seq<Result>, k: nat) -> seq<string>
   else { (if k > 0 { [""] } else { [] }) + result_lines(cx, rs[k]) + lines(cx, rs, k + 1) }
 }
 
-// Does every function say the same as before, for sure?
+// Does every function say the same as before, for sure, with nothing new that nobody has read?
 fn is_same(rs: seq<Result>, k: nat) -> bool
   decreases len(rs) - k
 {
-  k >= len(rs) || ((match rs[k].finding { Same(_) => true, _ => false }) && is_same(rs, k + 1))
+  k >= len(rs) || ((match rs[k].finding { Same(_) => len(rs[k].news) == 0, _ => false }) && is_same(rs, k + 1))
 }
 
 // --- as JSON -----------------------------------------------------------------------------------
@@ -1892,9 +1982,10 @@ fn results_json(cx: eval.Cx, rs: seq<Result>, k: nat) -> seq<json.Json>
   if k >= len(rs) { [] }
   else {
     let ps = params_of(cx, rs[k].name);
-    let head = [("function", json.JStr(rs[k].name))];
+    let more: seq<(string, json.Json)> = if len(rs[k].news) == 0 { [] } else { [("new", json.JArr(examples.strs(rs[k].news, 0)))] };
+    let head = [("function", json.JStr(rs[k].name))] + more;
     [json.JObj(match rs[k].finding {
-       Same(why) => head + [("status", json.JStr("same")), ("why", json.JStr(why))],
+       Same(why) => head + [("status", json.JStr("same")), ("why", json.JStr(if len(rs[k].news) == 0 { why } else if why == "proved for every input" { "proved " + for_old(rs[k].news) } else { why + ", " + for_old(rs[k].news) }))],
        Differs(xs, sides, refused, accepted, w) =>
          head + [("status", json.JStr("changes")), ("examples", json.JArr(boths_json(ps, xs, 0))), ("both_ways", json.JArr(examples.strs(sides, 0)))] + where_json(w) + args_json(ps, "no_longer_accepted", refused) + args_json(ps, "now_accepted", accepted),
        Open_question => head + [("status", json.JStr("undecided"))],

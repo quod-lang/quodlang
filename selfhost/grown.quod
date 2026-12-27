@@ -1,0 +1,1184 @@
+// Two versions of a program whose types are not the same (`quod diff`): an enum with a new case, a struct with a new
+// field. The rules of the old version are written again with the types of the new one. They are never asked about a new
+// case, and a field that they do not know is neither read nor compared. A rule that cannot be written so, or that would
+// then say something else, is not compared: `blocked` says why.
+import check
+import eval
+import option
+import seal
+import strings
+import tree
+import typecheck
+import typed
+
+// --- what changes in a type --------------------------------------------------------------------
+
+struct Change {
+  name: string,
+  is_struct: bool,
+  // its new cases or fields
+  added: seq<string>,
+  // a struct that has its fields in another order
+  is_moved: bool,
+  // why the old values are not values of the new type, or ""
+  broken: string,
+}
+
+fn type_at(ts: seq<tree.TypeDecl>, name: string, k: nat) -> option.Option<tree.TypeDecl>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { option.None } else if ts[k].name == name { option.Some(ts[k]) } else { type_at(ts, name, k + 1) }
+}
+
+fn by_type(ts: seq<tree.TypeDecl>, k: nat, acc: map<string, tree.TypeDecl>) -> map<string, tree.TypeDecl>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { acc } else { by_type(ts, k + 1, put(acc, ts[k].name, ts[k])) }
+}
+
+fn field_named(fs: seq<tree.Field>, name: string, k: nat) -> int
+  decreases len(fs) - k
+{
+  if k >= len(fs) { -1 } else if fs[k].name == name { k } else { field_named(fs, name, k + 1) }
+}
+
+fn case_named(cs: seq<tree.Case>, name: string, k: nat) -> int
+  decreases len(cs) - k
+{
+  if k >= len(cs) { -1 } else if cs[k].name == name { k } else { case_named(cs, name, k + 1) }
+}
+
+fn fields_of(t: tree.TypeDecl) -> seq<tree.Field> {
+  if t.is_struct && len(t.cases) == 1 { t.cases[0].fields } else { [] }
+}
+
+fn new_fields(old: seq<tree.Field>, new: seq<tree.Field>, k: nat) -> seq<string>
+  decreases len(new) - k
+{
+  if k >= len(new) { [] } else { (if field_named(old, new[k].name, 0) < 0 { [new[k].name] } else { [] }) + new_fields(old, new, k + 1) }
+}
+
+fn new_cases(old: seq<tree.Case>, new: seq<tree.Case>, k: nat) -> seq<string>
+  decreases len(new) - k
+{
+  if k >= len(new) { [] } else { (if case_named(old, new[k].name, 0) < 0 { [new[k].name] } else { [] }) + new_cases(old, new, k + 1) }
+}
+
+fn field_names(fs: seq<tree.Field>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k].name] + field_names(fs, k + 1) }
+}
+
+fn names_without(xs: seq<string>, out: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { (if seal.has(out, xs[k]) { [] } else { [xs[k]] }) + names_without(xs, out, k + 1) }
+}
+
+fn lost_field(old: seq<tree.Field>, new: seq<tree.Field>, k: nat) -> string
+  decreases len(old) - k
+{
+  if k >= len(old) { "" }
+  else {
+    let at = field_named(new, old[k].name, 0);
+    if at < 0 || at >= len(new) { "its field " + old[k].name + " is gone" }
+    else if new[at].ty != old[k].ty { "its field " + old[k].name + " has another type" }
+    else { lost_field(old, new, k + 1) }
+  }
+}
+
+fn lost_case(old: seq<tree.Case>, new: seq<tree.Case>, k: nat) -> string
+  decreases len(old) - k
+{
+  if k >= len(old) { "" }
+  else {
+    let at = case_named(new, old[k].name, 0);
+    if at < 0 || at >= len(new) { "its case " + seal.base_of(old[k].name) + " is gone" }
+    else if new[at].fields != old[k].fields { "its case " + seal.base_of(old[k].name) + " has other fields" }
+    else { lost_case(old, new, k + 1) }
+  }
+}
+
+// A value for a field that the old version does not know, or for the fields of a case that it is never asked about
+fn some_value(ts: map<string, tree.TypeDecl>, t: tree.Ty, fuel: nat) -> option.Option<tree.Expr>
+  decreases fuel, 0, 0
+{
+  if fuel == 0 { option.None }
+  else {
+    match t {
+      TyInt => option.Some(node(tree.EInt(0))),
+      TyNat => option.Some(node(tree.EInt(0))),
+      TyBool => option.Some(node(tree.EBool(false))),
+      TyChar => option.Some(node(tree.EChar(' '))),
+      TySeq(_) => option.Some(node(tree.ESeq([]))),
+      TySet(_) => option.Some(node(tree.ECall("set_of", [node(tree.ESeq([]))]))),
+      TyMap(_, _) => option.Some(node(tree.ECall("map_of", [node(tree.ESeq([]))]))),
+      TyTuple(xs) => as_tuple(some_values(ts, xs, fuel - 1, 0)),
+      TyNamed(n, args) => if len(args) == 0 && n in ts { some_case(ts, ts[n].cases, fuel - 1, 0) } else { option.None },
+      _ => option.None,
+    }
+  }
+}
+
+fn as_tuple(xs: option.Option<seq<tree.Expr>>) -> option.Option<tree.Expr> {
+  match xs { None => option.None, Some(es) => option.Some(node(tree.ETuple(es))) }
+}
+
+fn some_values(ts: map<string, tree.TypeDecl>, xs: seq<tree.Ty>, fuel: nat, k: nat) -> option.Option<seq<tree.Expr>>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { option.Some([]) }
+  else {
+    match some_value(ts, xs[k], fuel) {
+      None => option.None,
+      Some(e) => match some_values(ts, xs, fuel, k + 1) { None => option.None, Some(es) => option.Some([e] + es) },
+    }
+  }
+}
+
+fn some_case(ts: map<string, tree.TypeDecl>, cs: seq<tree.Case>, fuel: nat, k: nat) -> option.Option<tree.Expr>
+  decreases fuel, 2, len(cs) - k
+{
+  if k >= len(cs) { option.None }
+  else {
+    match some_values(ts, types_in(cs[k].fields, 0), fuel, 0) {
+      Some(es) => option.Some(node(tree.ECall(cs[k].name, es))),
+      None => some_case(ts, cs, fuel, k + 1),
+    }
+  }
+}
+
+fn types_in(fs: seq<tree.Field>, k: nat) -> seq<tree.Ty>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [fs[k].ty] + types_in(fs, k + 1) }
+}
+
+fn node(k: tree.ExprKind) -> tree.Expr {
+  tree.Expr(k, 0, 0)
+}
+
+fn deepest() -> nat {
+  12
+}
+
+fn has_values(ts: map<string, tree.TypeDecl>, fs: seq<tree.Field>, only: seq<string>, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k >= len(fs) || ((!(seal.has(only, fs[k].name)) || option.is_some(some_value(ts, fs[k].ty, deepest()))) && has_values(ts, fs, only, k + 1))
+}
+
+fn change_of(ts: map<string, tree.TypeDecl>, a: tree.TypeDecl, b: tree.TypeDecl) -> Change {
+  if a.is_struct != b.is_struct || a.generics != b.generics { Change(a.name, a.is_struct, [], false, "it is another kind of type") }
+  else if a.is_struct {
+    let added = new_fields(fields_of(a), fields_of(b), 0);
+    let lost = lost_field(fields_of(a), fields_of(b), 0);
+    Change(a.name, true, added, names_without(field_names(fields_of(b), 0), added, 0) != field_names(fields_of(a), 0),
+           if len(lost) > 0 { lost } else if len(a.generics) > 0 { "it is generic" } else if !has_values(ts, fields_of(b), added, 0) { "the type of its new field is generic" } else { "" })
+  }
+  else {
+    let lost = lost_case(a.cases, b.cases, 0);
+    let added = new_cases(a.cases, b.cases, 0);
+    Change(a.name, false, added, false,
+           if len(lost) > 0 { lost } else if len(added) > 0 && len(a.generics) > 0 { "it is generic" } else if len(added) > 0 && !option.is_some(some_case(ts, a.cases, deepest(), 0)) { "it has no simple value" } else { "" })
+  }
+}
+
+// Does a type that only the old version has give a name that the new version uses for something else?
+fn taken(cs: seq<tree.Case>, names: set<string>, k: nat) -> string
+  decreases len(cs) - k
+{
+  if k >= len(cs) { "" } else if cs[k].name in names { seal.base_of(cs[k].name) } else { taken(cs, names, k + 1) }
+}
+
+fn changes(old: seq<tree.TypeDecl>, new: seq<tree.TypeDecl>, ts: map<string, tree.TypeDecl>, names: set<string>, k: nat) -> seq<Change>
+  decreases len(old) - k
+{
+  if k >= len(old) { [] }
+  else {
+    let a = old[k];
+    (match type_at(new, a.name, 0) {
+       Some(b) => if a.is_struct == b.is_struct && a.generics == b.generics && a.cases == b.cases { [] } else { [change_of(ts, a, b)] },
+       None => if taken(a.cases, names, 0) == "" { [] } else { [Change(a.name, a.is_struct, [], false, "it is gone, and " + taken(a.cases, names, 0) + " means something else in the new version")] },
+     }) + changes(old, new, ts, names, k + 1)
+  }
+}
+
+// --- the types that lead to those ---------------------------------------------------------------
+
+// The types named in a type, at any depth
+fn named_in(t: tree.Ty, fuel: nat) -> set<string>
+  decreases fuel, 0
+{
+  if fuel == 0 { set_of([]) }
+  else {
+    match t {
+      TySeq(e) => named_in(e, fuel - 1),
+      TySet(e) => named_in(e, fuel - 1),
+      TyMap(k, v) => union(named_in(k, fuel - 1), named_in(v, fuel - 1)),
+      TyTuple(xs) => named_in_all(xs, fuel - 1, 0),
+      TyNamed(n, xs) => add(named_in_all(xs, fuel - 1, 0), n),
+      _ => set_of([]),
+    }
+  }
+}
+
+fn named_in_all(xs: seq<tree.Ty>, fuel: nat, k: nat) -> set<string>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { set_of([]) } else { union(named_in(xs[k], fuel), named_in_all(xs, fuel, k + 1)) }
+}
+
+fn named_in_cases(cs: seq<tree.Case>, k: nat) -> set<string>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { set_of([]) } else { union(named_in_all(types_in(cs[k].fields, 0), 100, 0), named_in_cases(cs, k + 1)) }
+}
+
+// The types reached from some, and themselves
+fn reached(ts: map<string, tree.TypeDecl>, todo: seq<string>, fuel: nat, acc: set<string>) -> set<string>
+  decreases fuel
+{
+  if fuel == 0 || len(todo) == 0 { acc }
+  else if todo[0] in acc || !(todo[0] in ts) { reached(ts, todo[1..], fuel - 1, acc) }
+  else { reached(ts, todo[1..] + sorted(named_in_cases(ts[todo[0]].cases, 0)), fuel - 1, add(acc, todo[0])) }
+}
+
+fn reached_by(ts: map<string, tree.TypeDecl>, t: tree.Ty) -> set<string> {
+  reached(ts, sorted(named_in(t, 100)), 100000, set_of([]))
+}
+
+fn meets(a: set<string>, b: set<string>) -> bool {
+  len(inter(a, b)) > 0
+}
+
+// --- an old rule with the new types --------------------------------------------------------------
+
+struct World {
+  all: seq<Change>,
+  changes: map<string, Change>,
+  // the type of each case of the old version
+  owner: map<string, string>,
+  old: map<string, tree.TypeDecl>,
+  new: map<string, tree.TypeDecl>,
+}
+
+fn by_change(cs: seq<Change>, k: nat, acc: map<string, Change>) -> map<string, Change>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { acc } else { by_change(cs, k + 1, put(acc, cs[k].name, cs[k])) }
+}
+
+fn owners(ts: seq<tree.TypeDecl>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { acc } else { owners(ts, k + 1, owner_of(ts[k], 0, acc)) }
+}
+
+fn owner_of(t: tree.TypeDecl, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(t.cases) - k
+{
+  if k >= len(t.cases) { acc } else { owner_of(t, k + 1, put(acc, t.cases[k].name, t.name)) }
+}
+
+fn case_and_fn_names(p: tree.Program) -> set<string> {
+  seal.type_names(p.types, 0, seal.fn_names(p.fns, 0, set_of([])))
+}
+
+fn world(old: tree.Program, new: tree.Program) -> World {
+  let ts = by_type(new.types, 0, map_of([]));
+  let cs = changes(old.types, new.types, ts, case_and_fn_names(new), 0);
+  World(cs, by_change(cs, 0, map_of([])), if len(cs) == 0 { map_of([]) } else { owners(old.types, 0, map_of([])) }, by_type(old.types, 0, map_of([])), ts)
+}
+
+// The change of the type that a case or a struct is of: inside a module its name may be written without the module
+fn full_name(w: World, m: string, c: string) -> string {
+  if !(c in w.owner) && len(m) > 0 && (m + "." + c) in w.owner { m + "." + c } else { c }
+}
+
+fn is_changed(w: World, m: string, c: string) -> bool {
+  let n = full_name(w, m, c);
+  n in w.owner && w.owner[n] in w.changes && len(w.changes[w.owner[n]].broken) == 0
+}
+
+fn type_of(w: World, m: string, c: string) -> string {
+  let n = full_name(w, m, c);
+  if n in w.owner { w.owner[n] } else { "" }
+}
+
+fn struct_fields(ts: map<string, tree.TypeDecl>, name: string) -> seq<tree.Field> {
+  if name in ts { fields_of(ts[name]) } else { [] }
+}
+
+fn is_struct_name(w: World, name: string) -> bool {
+  name in w.changes && w.changes[name].is_struct
+}
+
+// The arguments of a struct in the order of the new type, with a value for each field that it did not have
+fn placed_args(w: World, old: seq<tree.Field>, new: seq<tree.Field>, xs: seq<tree.Expr>, k: nat) -> seq<tree.Expr>
+  decreases len(new) - k
+{
+  if k >= len(new) { [] }
+  else {
+    let at = field_named(old, new[k].name, 0);
+    [if 0 <= at && at < len(xs) { xs[at] } else { option.value_or(some_value(w.new, new[k].ty, deepest()), node(tree.EInt(0))) }] + placed_args(w, old, new, xs, k + 1)
+  }
+}
+
+fn placed_names(old: seq<tree.Field>, new: seq<tree.Field>, xs: seq<string>, k: nat) -> seq<string>
+  decreases len(new) - k
+{
+  if k >= len(new) { [] }
+  else {
+    let at = field_named(old, new[k].name, 0);
+    [if 0 <= at && at < len(xs) { xs[at] } else { "_" }] + placed_names(old, new, xs, k + 1)
+  }
+}
+
+fn made(w: World, m: string, g: string, xs: seq<tree.Expr>) -> tree.ExprKind {
+  let t = type_of(w, m, g);
+  if is_changed(w, m, g) && is_struct_name(w, t) { tree.ECall(g, placed_args(w, struct_fields(w.old, t), struct_fields(w.new, t), xs, 0)) } else { tree.ECall(g, xs) }
+}
+
+fn names_for(w: World, m: string, c: string, xs: seq<string>) -> seq<string> {
+  let t = type_of(w, m, c);
+  if is_changed(w, m, c) && is_struct_name(w, t) { placed_names(struct_fields(w.old, t), struct_fields(w.new, t), xs, 0) } else { xs }
+}
+
+fn has_new_cases(w: World, m: string, c: string) -> bool {
+  let t = type_of(w, m, c);
+  is_changed(w, m, c) && t in w.changes && !w.changes[t].is_struct && len(w.changes[t].added) > 0
+}
+
+fn case_types(w: World, m: string, c: string) -> seq<tree.Ty> {
+  let t = type_of(w, m, c);
+  if t in w.old {
+    let at = case_named(w.old[t].cases, full_name(w, m, c), 0);
+    if 0 <= at && at < len(w.old[t].cases) { types_in(w.old[t].cases[at].fields, 0) } else { [] }
+  }
+  else { [] }
+}
+
+fn has_all(arms: seq<tree.Arm>, k: nat) -> bool
+  decreases len(arms) - k
+{
+  k < len(arms) && (arms[k].case == "_" || has_all(arms, k + 1))
+}
+
+fn has_all_s(arms: seq<tree.SArm>, k: nat) -> bool
+  decreases len(arms) - k
+{
+  k < len(arms) && (arms[k].case == "_" || has_all_s(arms, k + 1))
+}
+
+fn valued(names: seq<string>, vs: seq<tree.Expr>, k: nat, acc: map<string, tree.Expr>) -> map<string, tree.Expr>
+  decreases len(names) - k
+{
+  if k >= len(names) || k >= len(vs) { acc } else { valued(names, vs, k + 1, put(acc, names[k], vs[k])) }
+}
+
+// An arm for the new cases, that is never taken: the first of the others that has a value for its names
+fn never(w: World, m: string, arms: seq<tree.Arm>, k: nat) -> seq<tree.Arm>
+  decreases len(arms) - k
+{
+  if k >= len(arms) { [] }
+  else {
+    match some_values(w.new, case_types(w, m, arms[k].case), deepest(), 0) {
+      Some(vs) => [arms[k] with { case: "_", binders: [], body: replaced(valued(arms[k].binders, vs, 0, map_of([])), 1000, arms[k].body) }],
+      None => never(w, m, arms, k + 1),
+    }
+  }
+}
+
+fn lets(names: seq<string>, ts: seq<tree.Ty>, vs: seq<tree.Expr>, k: nat) -> seq<tree.Stmt>
+  decreases len(names) - k
+{
+  if k >= len(names) || k >= len(ts) || k >= len(vs) { [] }
+  else { (if names[k] == "_" { [] } else { [tree.Stmt(tree.SLet(false, names[k], option.Some(ts[k]), vs[k]), 0, 0)] }) + lets(names, ts, vs, k + 1) }
+}
+
+fn never_s(w: World, m: string, arms: seq<tree.SArm>, k: nat) -> seq<tree.SArm>
+  decreases len(arms) - k
+{
+  if k >= len(arms) { [] }
+  else {
+    let ts = case_types(w, m, arms[k].case);
+    match some_values(w.new, ts, deepest(), 0) {
+      Some(vs) => [arms[k] with { case: "_", binders: [], body: lets(arms[k].binders, ts, vs, 0) + arms[k].body }],
+      None => never_s(w, m, arms, k + 1),
+    }
+  }
+}
+
+fn full_arms(w: World, m: string, arms: seq<tree.Arm>) -> seq<tree.Arm> {
+  if len(arms) > 0 && !has_all(arms, 0) && has_new_cases(w, m, arms[0].case) { arms + never(w, m, arms, 0) } else { arms }
+}
+
+fn full_arms_s(w: World, m: string, arms: seq<tree.SArm>) -> seq<tree.SArm> {
+  if len(arms) > 0 && !has_all_s(arms, 0) && has_new_cases(w, m, arms[0].case) { arms + never_s(w, m, arms, 0) } else { arms }
+}
+
+fn expr(w: World, m: string, fuel: nat, e: tree.Expr) -> tree.Expr
+  decreases fuel, 0
+{
+  if fuel == 0 { e }
+  else {
+    let f = fuel - 1;
+    e with { kind: match e.kind {
+      ESeq(xs) => tree.ESeq(exprs(w, m, f, xs, 0)),
+      ETuple(xs) => tree.ETuple(exprs(w, m, f, xs, 0)),
+      EIndex(a, b) => tree.EIndex(expr(w, m, f, a), expr(w, m, f, b)),
+      ESlice(a, b, c) => tree.ESlice(expr(w, m, f, a), expr_opt(w, m, f, b), expr_opt(w, m, f, c)),
+      EProj(a, k) => tree.EProj(expr(w, m, f, a), k),
+      EField(a, n) => tree.EField(expr(w, m, f, a), n),
+      EWith(a, ns, vs) => tree.EWith(expr(w, m, f, a), ns, exprs(w, m, f, vs, 0)),
+      EMatch(a, xs) => tree.EMatch(expr(w, m, f, a), full_arms(w, m, arms(w, m, f, xs, 0))),
+      ECall(g, xs) => made(w, m, g, exprs(w, m, f, xs, 0)),
+      EUnary(op, a) => tree.EUnary(op, expr(w, m, f, a)),
+      EBinary(op, a, b) => tree.EBinary(op, expr(w, m, f, a), expr(w, m, f, b)),
+      EIf(a, b, c) => tree.EIf(expr(w, m, f, a), expr(w, m, f, b), expr(w, m, f, c)),
+      EQuant(q, v, a, b, c) => tree.EQuant(q, v, expr(w, m, f, a), expr(w, m, f, b), expr(w, m, f, c)),
+      EMember(a, b) => tree.EMember(expr(w, m, f, a), expr(w, m, f, b)),
+      EQuantIn(q, v, a, b) => tree.EQuantIn(q, v, expr(w, m, f, a), expr(w, m, f, b)),
+      _ => e.kind,
+    } }
+  }
+}
+
+fn expr_opt(w: World, m: string, fuel: nat, x: option.Option<tree.Expr>) -> option.Option<tree.Expr>
+  decreases fuel, 1
+{
+  match x { None => x, Some(e) => option.Some(expr(w, m, fuel, e)) }
+}
+
+fn exprs(w: World, m: string, fuel: nat, xs: seq<tree.Expr>, k: nat) -> seq<tree.Expr>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] } else { [expr(w, m, fuel, xs[k])] + exprs(w, m, fuel, xs, k + 1) }
+}
+
+fn arms(w: World, m: string, fuel: nat, xs: seq<tree.Arm>, k: nat) -> seq<tree.Arm>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else { [xs[k] with { binders: names_for(w, m, xs[k].case, xs[k].binders), body: expr(w, m, fuel, xs[k].body) }] + arms(w, m, fuel, xs, k + 1) }
+}
+
+fn stmt(w: World, m: string, fuel: nat, s: tree.Stmt) -> tree.Stmt
+  decreases fuel, 0
+{
+  if fuel == 0 { s }
+  else {
+    let f = fuel - 1;
+    let d = seal.deep();
+    s with { kind: match s.kind {
+      SLet(is_mut, n, t, v) => tree.SLet(is_mut, n, t, expr(w, m, d, v)),
+      SAssign(n, v) => tree.SAssign(n, expr(w, m, d, v)),
+      SIf(c, a, has_else, b) => tree.SIf(expr(w, m, d, c), stmts(w, m, f, a, 0), has_else, stmts(w, m, f, b, 0)),
+      SWhile(c, invs, x, b) => tree.SWhile(expr(w, m, d, c), exprs(w, m, d, invs, 0), expr_opt(w, m, d, x), stmts(w, m, f, b, 0)),
+      SAssert(x) => tree.SAssert(expr(w, m, d, x)),
+      SReturn(x) => tree.SReturn(expr(w, m, d, x)),
+      SFinal(x) => tree.SFinal(expr(w, m, d, x)),
+      SUse(g, xs) => tree.SUse(g, exprs(w, m, d, xs, 0)),
+      SMatch(x, xs) => tree.SMatch(expr(w, m, d, x), full_arms_s(w, m, stmt_arms(w, m, f, xs, 0))),
+    } }
+  }
+}
+
+fn stmts(w: World, m: string, fuel: nat, xs: seq<tree.Stmt>, k: nat) -> seq<tree.Stmt>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] } else { [stmt(w, m, fuel, xs[k])] + stmts(w, m, fuel, xs, k + 1) }
+}
+
+fn stmt_arms(w: World, m: string, fuel: nat, xs: seq<tree.SArm>, k: nat) -> seq<tree.SArm>
+  decreases fuel, 2, len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else { [xs[k] with { binders: names_for(w, m, xs[k].case, xs[k].binders), body: stmts(w, m, fuel, xs[k].body, 0) }] + stmt_arms(w, m, fuel, xs, k + 1) }
+}
+
+fn rewritten(w: World, f: tree.FnDecl) -> tree.FnDecl {
+  let m = seal.module_of(f.name);
+  let d = seal.deep();
+  f with {
+    pre: exprs(w, m, d, f.pre, 0),
+    post: exprs(w, m, d, f.post, 0),
+    props: exprs(w, m, d, f.props, 0),
+    relax: match f.relax { None => f.relax, Some(x) => option.Some(x with { relation: expr(w, m, d, x.relation) }) },
+    measure: expr_opt(w, m, d, f.measure),
+    body: match f.body { ExprBody(x) => tree.ExprBody(expr(w, m, d, x)), StmtBody(xs) => tree.StmtBody(stmts(w, m, d, xs, 0)) },
+  }
+}
+
+// --- the old rules that cannot be written so ------------------------------------------------------
+
+// The typed types that lead to one of some names, each with the first of those
+fn leading(data: map<string, typed.Data>, names: seq<string>, found: map<string, string>, rounds: nat) -> map<string, string>
+  decreases rounds
+{
+  let next = leading_once(data, names, found, 0);
+  if rounds == 0 || next == found { found } else { leading(data, names, next, rounds - 1) }
+}
+
+fn leading_once(data: map<string, typed.Data>, names: seq<string>, found: map<string, string>, k: nat) -> map<string, string>
+  decreases len(names) - k
+{
+  if k >= len(names) { found }
+  else {
+    let hit = if names[k] in data && !(names[k] in found) { in_cases(found, data[names[k]].cases, 0) } else { "" };
+    leading_once(data, names, if len(hit) > 0 { put(found, names[k], hit) } else { found }, k + 1)
+  }
+}
+
+fn in_cases(found: map<string, string>, cs: seq<typed.DCase>, k: nat) -> string
+  decreases len(cs) - k
+{
+  if k >= len(cs) { "" }
+  else {
+    let hit = in_fields(found, cs[k].fields, 0);
+    if len(hit) > 0 { hit } else { in_cases(found, cs, k + 1) }
+  }
+}
+
+fn in_fields(found: map<string, string>, fs: seq<typed.DField>, k: nat) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { "" }
+  else {
+    let hit = in_type(found, fs[k].ty, 100);
+    if len(hit) > 0 { hit } else { in_fields(found, fs, k + 1) }
+  }
+}
+
+fn in_type(found: map<string, string>, t: typed.Ty, fuel: nat) -> string
+  decreases fuel, 0
+{
+  if fuel == 0 { "" }
+  else {
+    match t {
+      TSeq(e) => in_type(found, e, fuel - 1),
+      TSet(e) => in_type(found, e, fuel - 1),
+      TMap(k, v) => if len(in_type(found, k, fuel - 1)) > 0 { in_type(found, k, fuel - 1) } else { in_type(found, v, fuel - 1) },
+      TTuple(xs) => in_types(found, xs, fuel - 1, 0),
+      TData(n) => if n in found { found[n] } else { "" },
+      _ => "",
+    }
+  }
+}
+
+fn in_types(found: map<string, string>, ts: seq<typed.Ty>, fuel: nat, k: nat) -> string
+  decreases fuel, 1, len(ts) - k
+{
+  if k >= len(ts) { "" }
+  else {
+    let hit = in_type(found, ts[k], fuel);
+    if len(hit) > 0 { hit } else { in_types(found, ts, fuel, k + 1) }
+  }
+}
+
+// What an old rule may not touch: `broken`, the types whose old values are lost, `wider`, those that have a new field.
+// Two values that differ by the new field alone were one value for the old version: a rule that compares them, or
+// keeps them in a set or a map, would no longer say the same.
+struct Bounds {
+  broken: map<string, string>,
+  wider: map<string, string>,
+  changes: map<string, Change>,
+}
+
+fn why_broken(b: Bounds, t: string) -> string {
+  "it uses the type " + t + (if t in b.changes { ": " + b.changes[t].broken } else { "" })
+}
+
+fn type_fault(b: Bounds, t: typed.Ty) -> string {
+  let hit = in_type(b.broken, t, 100);
+  if len(hit) > 0 { why_broken(b, hit) }
+  else {
+    match t {
+      TSet(_) => kept_whole(in_type(b.wider, t, 100)),
+      TMap(_, _) => kept_whole(in_type(b.wider, t, 100)),
+      _ => "",
+    }
+  }
+}
+
+fn kept_whole(t: string) -> string {
+  if len(t) == 0 { "" } else { "it keeps whole values of the type " + t + ", which has a new field, in a set or a map" }
+}
+
+fn compared_whole(t: string) -> string {
+  if len(t) == 0 { "" } else { "it compares whole values of the type " + t + ", which has a new field" }
+}
+
+fn col_fault(b: Bounds, xs: seq<typed.TExpr>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" }
+  else {
+    let hit = compared_whole(in_type(b.wider, xs[k].ty, 100));
+    if len(hit) > 0 { hit } else { col_fault(b, xs, k + 1) }
+  }
+}
+
+fn own_fault(b: Bounds, e: typed.TExpr) -> string {
+  let of_type = type_fault(b, e.ty);
+  if len(of_type) > 0 { of_type }
+  else {
+    match e.kind {
+      KEq(x, _) => compared_whole(in_type(b.wider, x.ty, 100)),
+      KCol(_, xs) => col_fault(b, xs, 0),
+      KQuantIn(_, _, x, _) => compared_whole(in_type(b.wider, x.ty, 100)),
+      _ => "",
+    }
+  }
+}
+
+fn fault(b: Bounds, fuel: nat, e: typed.TExpr) -> string
+  decreases fuel, 0
+{
+  let own = own_fault(b, e);
+  if len(own) > 0 { own } else if fuel == 0 { "it is too deep" } else { part_faults(b, fuel - 1, e, 0) }
+}
+
+fn part_faults(b: Bounds, fuel: nat, e: typed.TExpr, k: nat) -> string
+  decreases fuel, 1, eval.parts(e) - k
+{
+  if k >= eval.parts(e) { "" }
+  else {
+    let hit = fault(b, fuel, eval.part(e, k));
+    if len(hit) > 0 { hit } else { part_faults(b, fuel, e, k + 1) }
+  }
+}
+
+fn faults(b: Bounds, xs: seq<typed.TExpr>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" }
+  else {
+    let hit = fault(b, 1000, xs[k]);
+    if len(hit) > 0 { hit } else { faults(b, xs, k + 1) }
+  }
+}
+
+fn first_of(a: string, b: string) -> string {
+  if len(a) > 0 { a } else { b }
+}
+
+fn stmt_fault(b: Bounds, fuel: nat, xs: seq<typed.TStmt>, k: nat) -> string
+  decreases fuel, len(xs) - k
+{
+  if k >= len(xs) { "" }
+  else if fuel == 0 { "it is too deep" }
+  else {
+    let hit = match xs[k].kind {
+      TLet(_, _, t, v) => first_of(type_fault(b, t), fault(b, 1000, v)),
+      TAssign(_, v) => fault(b, 1000, v),
+      TIf(c, x, y) => first_of(fault(b, 1000, c), first_of(stmt_fault(b, fuel - 1, x, 0), stmt_fault(b, fuel - 1, y, 0))),
+      TWhile(c, invs, d, x) => first_of(faults(b, [c, d] + invs, 0), stmt_fault(b, fuel - 1, x, 0)),
+      TAssert(x) => fault(b, 1000, x),
+      TReturn(x) => fault(b, 1000, x),
+    };
+    if len(hit) > 0 { hit } else { stmt_fault(b, fuel, xs, k + 1) }
+  }
+}
+
+fn param_faults(b: Bounds, ps: seq<typed.TParam>, k: nat) -> string
+  decreases len(ps) - k
+{
+  if k >= len(ps) { "" } else { first_of(type_fault(b, ps[k].ty), param_faults(b, ps, k + 1)) }
+}
+
+// `result == E` as the whole contract gives the result, field by field: it is not a comparison. With another clause it
+// may be one (`result == a` and `result == b`).
+fn post_fault(b: Bounds, post: seq<typed.TExpr>) -> string {
+  if len(post) != 1 { faults(b, post, 0) }
+  else {
+    match post[0].kind {
+      KEq(x, y) => if x.kind == typed.KResult { fault(b, 1000, y) } else if y.kind == typed.KResult { fault(b, 1000, x) } else { faults(b, post, 0) },
+      _ => faults(b, post, 0),
+    }
+  }
+}
+
+fn opt_fault(b: Bounds, x: option.Option<typed.TExpr>) -> string {
+  match x { None => "", Some(e) => fault(b, 1000, e) }
+}
+
+fn fn_fault(b: Bounds, f: typed.TFn) -> string {
+  first_of(first_of(first_of(param_faults(b, f.params, 0), type_fault(b, f.ret)), first_of(faults(b, f.pre, 0), post_fault(b, f.post))),
+           first_of(first_of(faults(b, f.props, 0), opt_fault(b, f.measure)), match f.body { TExprBody(x) => fault(b, 1000, x), TStmtBody(xs) => stmt_fault(b, 1000, xs, 0) }))
+}
+
+fn fn_faults(b: Bounds, fs: seq<typed.TFn>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else {
+    let hit = if fs[k].name in acc { "" } else { fn_fault(b, fs[k]) };
+    fn_faults(b, fs, k + 1, if len(hit) > 0 { put(acc, fs[k].name, hit) } else { acc })
+  }
+}
+
+// `lib.Order(...)` written on a value: which name it is would be a guess
+fn unsure(w: World, calls: seq<string>, k: nat) -> string
+  decreases len(calls) - k
+{
+  if k >= len(calls) { "" }
+  else if strings.starts_with(calls[k], ".") && is_a_base(w.all, calls[k][1..], 0) { "it makes a value of the type " + calls[k][1..] + " in a way that is not followed" }
+  else { unsure(w, calls, k + 1) }
+}
+
+fn is_a_base(cs: seq<Change>, name: string, k: nat) -> bool
+  decreases len(cs) - k
+{
+  k < len(cs) && (seal.base_of(cs[k].name) == name || is_a_base(cs, name, k + 1))
+}
+
+fn unsure_all(w: World, fs: seq<tree.FnDecl>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else {
+    let hit = unsure(w, seal.calls_of_fn(fs[k]), 0);
+    unsure_all(w, fs, k + 1, if len(hit) > 0 { put(acc, fs[k].name, hit) } else { acc })
+  }
+}
+
+// What a function calls: as it is written, and, for the copies of a generic function, as it is typed
+fn typed_calls(fuel: nat, e: typed.TExpr) -> set<string>
+  decreases fuel, 0
+{
+  let own: set<string> = match e.kind { KCall(g, _) => set_of([g]), _ => set_of([]) };
+  if fuel == 0 { own } else { union(own, part_calls(fuel - 1, e, 0)) }
+}
+
+fn part_calls(fuel: nat, e: typed.TExpr, k: nat) -> set<string>
+  decreases fuel, 1, eval.parts(e) - k
+{
+  if k >= eval.parts(e) { set_of([]) } else { union(typed_calls(fuel, eval.part(e, k)), part_calls(fuel, e, k + 1)) }
+}
+
+fn all_calls(xs: seq<typed.TExpr>, k: nat) -> set<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { set_of([]) } else { union(typed_calls(1000, xs[k]), all_calls(xs, k + 1)) }
+}
+
+fn stmt_calls(fuel: nat, xs: seq<typed.TStmt>, k: nat) -> set<string>
+  decreases fuel, len(xs) - k
+{
+  if k >= len(xs) || fuel == 0 { set_of([]) }
+  else {
+    union(match xs[k].kind {
+      TLet(_, _, _, v) => typed_calls(1000, v),
+      TAssign(_, v) => typed_calls(1000, v),
+      TIf(c, x, y) => union(typed_calls(1000, c), union(stmt_calls(fuel - 1, x, 0), stmt_calls(fuel - 1, y, 0))),
+      TWhile(c, invs, d, x) => union(all_calls([c, d] + invs, 0), stmt_calls(fuel - 1, x, 0)),
+      TAssert(x) => typed_calls(1000, x),
+      TReturn(x) => typed_calls(1000, x),
+    }, stmt_calls(fuel, xs, k + 1))
+  }
+}
+
+fn calls_of(f: typed.TFn) -> set<string> {
+  union(all_calls(f.pre + f.post + f.props + (match f.measure { None => [], Some(e) => [e] }), 0),
+        match f.body { TExprBody(x) => typed_calls(1000, x), TStmtBody(xs) => stmt_calls(1000, xs, 0) })
+}
+
+struct Calls {
+  names: seq<string>,
+  of: map<string, set<string>>,
+}
+
+fn calls_typed(fs: seq<typed.TFn>, k: nat, acc: Calls) -> Calls
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { calls_typed(fs, k + 1, Calls(acc.names + [fs[k].name], put(acc.of, fs[k].name, calls_of(fs[k])))) }
+}
+
+fn calls_written(fs: seq<tree.FnDecl>, k: nat, acc: Calls) -> Calls
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else {
+    let n = fs[k].name;
+    let more = set_with(match fs[k].run_by { None => set_of([]), Some(g) => set_of([g]) }, seal.calls_of_fn(fs[k]), 0);
+    calls_written(fs, k + 1, if n in acc.of { acc with { of: put(acc.of, n, union(acc.of[n], more)) } } else { Calls(acc.names + [n], put(acc.of, n, more)) })
+  }
+}
+
+fn set_with(s: set<string>, xs: seq<string>, k: nat) -> set<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { s } else { set_with(add(s, xs[k]), xs, k + 1) }
+}
+
+fn first_blocked(why: map<string, string>, xs: seq<string>, k: nat) -> string
+  decreases len(xs) - k
+{
+  if k >= len(xs) { "" } else if xs[k] in why { why[xs[k]] } else { first_blocked(why, xs, k + 1) }
+}
+
+fn through_calls(c: Calls, why: map<string, string>, k: nat) -> map<string, string>
+  decreases len(c.names) - k
+{
+  if k >= len(c.names) { why }
+  else {
+    let n = c.names[k];
+    let hit = if n in why || !(n in c.of) { "" } else { first_blocked(why, sorted(c.of[n]), 0) };
+    through_calls(c, if len(hit) > 0 { put(why, n, hit) } else { why }, k + 1)
+  }
+}
+
+fn through_all(c: Calls, why: map<string, string>, rounds: nat) -> map<string, string>
+  decreases rounds
+{
+  let next = through_calls(c, why, 0);
+  if rounds == 0 || next == why { next } else { through_all(c, next, rounds - 1) }
+}
+
+fn of_errors(ds: seq<typed.Diag>, fs: seq<tree.FnDecl>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc }
+  else {
+    let why = "the old version does not hold with its types: " + ds[k].message;
+    of_errors(ds, fs, k + 1, if len(ds[k].fn_name) > 0 { put(acc, ds[k].fn_name, why) } else { for_all(fs, why, 0, acc) })
+  }
+}
+
+fn for_all(fs: seq<tree.FnDecl>, why: string, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { for_all(fs, why, k + 1, put(acc, fs[k].name, why)) }
+}
+
+fn named_changes(cs: seq<Change>, is_broken: bool, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { acc }
+  else {
+    let c = cs[k];
+    let is_in = if is_broken { len(c.broken) > 0 } else { len(c.broken) == 0 && c.is_struct && len(c.added) > 0 };
+    named_changes(cs, is_broken, k + 1, if is_in { put(acc, c.name, c.name) } else { acc })
+  }
+}
+
+fn data_by_name(ts: seq<typed.Data>, k: nat, acc: map<string, typed.Data>) -> map<string, typed.Data>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { acc } else { data_by_name(ts, k + 1, put(acc, ts[k].name, ts[k])) }
+}
+
+// A copy of a generic type is reached by the name that it is a copy of too
+fn with_copies(ts: seq<typed.Data>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { acc } else { with_copies(ts, k + 1, if ts[k].origin in acc { put(acc, ts[k].name, acc[ts[k].origin]) } else { acc }) }
+}
+
+// Why each function of the old version is not compared, for those that cannot be
+fn blocked(w: World, p: tree.Program) -> map<string, string> {
+  let c = typecheck.check_program(p);
+  let ts = c.program.types;
+  let data = data_by_name(ts, 0, map_of([]));
+  let broken = leading(data, sorted_keys(data), with_copies(ts, 0, named_changes(w.all, true, 0, map_of([]))), len(ts) + 1);
+  let wider = leading(data, sorted_keys(data), with_copies(ts, 0, named_changes(w.all, false, 0, map_of([]))), len(ts) + 1);
+  let first = unsure_all(w, p.fns, 0, of_errors(c.errs, p.fns, 0, map_of([])));
+  let calls = calls_written(p.fns, 0, calls_typed(c.program.fns, 0, Calls([], map_of([]))));
+  through_all(calls, fn_faults(Bounds(broken, wider, w.changes), c.program.fns, 0, first), len(calls.names) + 1)
+}
+
+fn kept(w: World, why: map<string, string>, own: set<string>, fs: seq<tree.FnDecl>, k: nat, acc: seq<tree.FnDecl>) -> seq<tree.FnDecl>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else { kept(w, why, own, fs, k + 1, if !(fs[k].name in own) { acc + [fs[k]] } else if fs[k].name in why { acc } else { acc + [rewritten(w, fs[k])] }) }
+}
+
+// --- what is compared ------------------------------------------------------------------------------
+
+// Conditions, and whether they could be written
+struct Terms {
+  is_ok: bool,
+  all: seq<tree.Expr>,
+}
+
+fn both(a: Terms, b: Terms) -> Terms {
+  Terms(a.is_ok && b.is_ok, a.all + b.all)
+}
+
+fn conj(xs: seq<tree.Expr>, k: nat) -> tree.Expr
+  decreases len(xs) - k
+{
+  if k >= len(xs) { node(tree.EBool(true)) } else if k + 1 == len(xs) { xs[k] } else { node(tree.EBinary("&&", xs[k], conj(xs, k + 1))) }
+}
+
+fn with_new_cases(cs: seq<Change>, k: nat, acc: set<string>) -> set<string>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { acc } else { with_new_cases(cs, k + 1, if len(cs[k].broken) == 0 && !cs[k].is_struct && len(cs[k].added) > 0 { add(acc, cs[k].name) } else { acc }) }
+}
+
+fn with_new_fields(cs: seq<Change>) -> set<string> {
+  set_with(set_of([]), sorted_keys(named_changes(cs, false, 0, map_of([]))), 0)
+}
+
+// That a value holds no new case: a value of the old version
+fn known(w: World, t: tree.Ty, e: tree.Expr, fuel: nat) -> Terms
+  decreases fuel, 0, 0
+{
+  if !meets(reached_by(w.new, t), with_new_cases(w.all, 0, set_of([]))) { Terms(true, []) }
+  else if fuel == 0 { Terms(false, []) }
+  else {
+    let v = "known__" + strings.int_to_string(fuel);
+    match t {
+      TySeq(x) => under_all(known(w, x, node(tree.EIndex(e, node(tree.EVar(v)))), fuel - 1), v, e),
+      TyTuple(xs) => known_parts(w, xs, e, fuel - 1, 0),
+      TyNamed(n, args) => if n in w.new { known_named(w, n, with_types(w.new[n], args), e, fuel - 1) } else { Terms(false, []) },
+      _ => Terms(false, []),
+    }
+  }
+}
+
+// `Option<Promo>`: its cases, with the types that it is used with
+fn with_types(t: tree.TypeDecl, args: seq<tree.Ty>) -> tree.TypeDecl {
+  if len(args) == 0 { t } else { t with { cases: typecheck.subst_cases(type_env(t.generics, args, 0, map_of([])), t.cases, 0) } }
+}
+
+fn type_env(names: seq<string>, args: seq<tree.Ty>, k: nat, acc: map<string, tree.Ty>) -> map<string, tree.Ty>
+  decreases len(names) - k
+{
+  if k >= len(names) || k >= len(args) { acc } else { type_env(names, args, k + 1, put(acc, names[k], args[k])) }
+}
+
+fn known_named(w: World, n: string, t: tree.TypeDecl, e: tree.Expr, fuel: nat) -> Terms
+  decreases fuel, 4, 0
+{
+  if t.is_struct { known_fields(w, fields_of(t), e, fuel, 0) } else { known_cases(w, n, t.cases, e, fuel) }
+}
+
+fn under_all(x: Terms, v: string, e: tree.Expr) -> Terms {
+  Terms(x.is_ok, [node(tree.EQuant(true, v, node(tree.EInt(0)), node(tree.ECall("len", [e])), conj(x.all, 0)))])
+}
+
+fn known_parts(w: World, ts: seq<tree.Ty>, e: tree.Expr, fuel: nat, k: nat) -> Terms
+  decreases fuel, 1, len(ts) - k
+{
+  if k >= len(ts) { Terms(true, []) } else { both(known(w, ts[k], node(tree.EProj(e, k)), fuel), known_parts(w, ts, e, fuel, k + 1)) }
+}
+
+fn known_fields(w: World, fs: seq<tree.Field>, e: tree.Expr, fuel: nat, k: nat) -> Terms
+  decreases fuel, 1, len(fs) - k
+{
+  if k >= len(fs) { Terms(true, []) } else { both(known(w, fs[k].ty, node(tree.EField(e, fs[k].name)), fuel), known_fields(w, fs, e, fuel, k + 1)) }
+}
+
+fn known_cases(w: World, name: string, cs: seq<tree.Case>, e: tree.Expr, fuel: nat) -> Terms
+  decreases fuel, 3, 0
+{
+  let xs = known_arms(w, if name in w.changes { w.changes[name].added } else { [] }, cs, fuel, 0);
+  Terms(arms_ok(xs, 0), [node(tree.EMatch(e, arms_only(xs, 0)))])
+}
+
+fn arms_ok(xs: seq<(bool, tree.Arm)>, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k >= len(xs) || (xs[k].0 && arms_ok(xs, k + 1))
+}
+
+fn arms_only(xs: seq<(bool, tree.Arm)>, k: nat) -> seq<tree.Arm>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [xs[k].1] + arms_only(xs, k + 1) }
+}
+
+fn known_arms(w: World, added: seq<string>, cs: seq<tree.Case>, fuel: nat, k: nat) -> seq<(bool, tree.Arm)>
+  decreases fuel, 2, len(cs) - k
+{
+  if k >= len(cs) { [] }
+  else {
+    let names = part_names(fuel, len(cs[k].fields), 0);
+    let x = if seal.has(added, cs[k].name) { Terms(true, [node(tree.EBool(false))]) } else { known_binders(w, cs[k].fields, names, fuel, 0) };
+    [(x.is_ok, tree.Arm(cs[k].name, names, conj(x.all, 0), 0, 0))] + known_arms(w, added, cs, fuel, k + 1)
+  }
+}
+
+fn part_names(fuel: nat, n: nat, k: nat) -> seq<string>
+  decreases n - k
+{
+  if k >= n { [] } else { ["part__" + strings.int_to_string(fuel) + "_" + strings.int_to_string(k)] + part_names(fuel, n, k + 1) }
+}
+
+fn known_binders(w: World, fs: seq<tree.Field>, names: seq<string>, fuel: nat, k: nat) -> Terms
+  decreases fuel, 1, len(fs) - k
+{
+  if k >= len(fs) || k >= len(names) { Terms(true, []) }
+  else { both(known(w, fs[k].ty, node(tree.EVar(names[k])), fuel), known_binders(w, fs, names, fuel, k + 1)) }
+}
+
+fn known_params(w: World, ps: seq<tree.Param>, k: nat) -> Terms
+  decreases len(ps) - k
+{
+  if k >= len(ps) { Terms(true, []) } else { both(known(w, ps[k].ty, node(tree.EVar(ps[k].name)), 8), known_params(w, ps, k + 1)) }
+}
+
+// That two results are the same, but for the fields that the old version does not have
+fn alike(w: World, t: tree.Ty, a: tree.Expr, b: tree.Expr, fuel: nat) -> Terms
+  decreases fuel, 0, 0
+{
+  if !meets(reached_by(w.new, t), with_new_fields(w.all)) { Terms(true, [node(tree.EBinary("==", a, b))]) }
+  else if fuel == 0 { Terms(false, []) }
+  else {
+    match t {
+      TyTuple(xs) => alike_parts(w, xs, a, b, fuel - 1, 0),
+      TyNamed(n, args) => if len(args) == 0 && n in w.new && w.new[n].is_struct { alike_fields(w, if n in w.changes { w.changes[n].added } else { [] }, fields_of(w.new[n]), a, b, fuel - 1, 0) } else { Terms(false, []) },
+      _ => Terms(false, []),
+    }
+  }
+}
+
+fn alike_parts(w: World, ts: seq<tree.Ty>, a: tree.Expr, b: tree.Expr, fuel: nat, k: nat) -> Terms
+  decreases fuel, 1, len(ts) - k
+{
+  if k >= len(ts) { Terms(true, []) } else { both(alike(w, ts[k], node(tree.EProj(a, k)), node(tree.EProj(b, k)), fuel), alike_parts(w, ts, a, b, fuel, k + 1)) }
+}
+
+fn alike_fields(w: World, added: seq<string>, fs: seq<tree.Field>, a: tree.Expr, b: tree.Expr, fuel: nat, k: nat) -> Terms
+  decreases fuel, 1, len(fs) - k
+{
+  if k >= len(fs) { Terms(true, []) }
+  else {
+    let rest = alike_fields(w, added, fs, a, b, fuel, k + 1);
+    if seal.has(added, fs[k].name) { rest } else { both(alike(w, fs[k].ty, node(tree.EField(a, fs[k].name)), node(tree.EField(b, fs[k].name)), fuel), rest) }
+  }
+}
+
+// The types as the results are compared: a new field has no type, and no difference is looked for in it
+fn quiet(data: map<string, typed.Data>, cs: seq<Change>, k: nat) -> map<string, typed.Data>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { data }
+  else {
+    let c = cs[k];
+    quiet(if c.is_struct && len(c.added) > 0 && c.name in data { put(data, c.name, data[c.name] with { cases: quiet_cases(c.added, data[c.name].cases, 0) }) } else { data }, cs, k + 1)
+  }
+}
+
+fn quiet_cases(added: seq<string>, cs: seq<typed.DCase>, k: nat) -> seq<typed.DCase>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] } else { [cs[k] with { fields: quiet_fields(added, cs[k].fields, 0) }] + quiet_cases(added, cs, k + 1) }
+}
+
+fn quiet_fields(added: seq<string>, fs: seq<typed.DField>, k: nat) -> seq<typed.DField>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [if seal.has(added, fs[k].name) { fs[k] with { ty: typed.TError } } else { fs[k] }] + quiet_fields(added, fs, k + 1) }
+}
+
+// --- what is told ------------------------------------------------------------------------------------
+
+fn bases(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [seal.base_of(xs[k])] + bases(xs, k + 1) }
+}
+
+fn several(what: string, xs: seq<string>) -> string {
+  (if len(xs) == 1 { "a new " + what } else { "new " + what + "s" }) + ": " + strings.join(bases(xs, 0), ", ")
+}
+
+fn lines(cs: seq<Change>, k: nat) -> seq<string>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] }
+  else {
+    let c = cs[k];
+    let head = "the type " + c.name + " ";
+    (if len(c.broken) > 0 { [head + "is not compared: " + c.broken] }
+     else {
+       (if len(c.added) > 0 { [head + "has " + several(if c.is_struct { "field" } else { "case" }, c.added)] } else { [] })
+         + (if c.is_moved { [head + "has its fields in another order: they are compared by their names"] } else { [] })
+     }) + lines(cs, k + 1)
+  }
+}
+
+fn reached_params(ts: map<string, tree.TypeDecl>, ps: seq<tree.Param>, k: nat) -> set<string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { set_of([]) } else { union(reached_by(ts, ps[k].ty), reached_params(ts, ps, k + 1)) }
+}
+
+fn added_in(cs: seq<Change>, names: set<string>, is_struct: bool, k: nat) -> seq<string>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] }
+  else { (if len(cs[k].broken) == 0 && cs[k].is_struct == is_struct && cs[k].name in names { cs[k].added } else { [] }) + added_in(cs, names, is_struct, k + 1) }
+}
+
+fn has_none(xs: seq<string>, what: string) -> seq<string> {
+  if len(xs) == 0 { [] } else { [strings.join(bases(xs, 0), ", ") + (if len(xs) == 1 { " has" } else { " have" }) + " no old " + what + " to compare with"] }
+}
+
+// What of a function is new, and so is compared with nothing
+fn news(w: World, f: tree.FnDecl) -> seq<string> {
+  if len(w.all) == 0 { [] }
+  else { has_none(added_in(w.all, reached_params(w.new, f.params, 0), false, 0), "result") + has_none(added_in(w.all, reached_by(w.new, f.ret), true, 0), "value") }
+}
+
+// --- names given a value ---------------------------------------------------------------------------
+
+fn replaced(vars: map<string, tree.Expr>, fuel: nat, e: tree.Expr) -> tree.Expr
+  decreases fuel, 0
+{
+  if fuel == 0 { e }
+  else {
+    let f = fuel - 1;
+    match e.kind {
+      EVar(n) => if n in vars { vars[n] } else { e },
+      ESeq(xs) => e with { kind: tree.ESeq(replaced_all(vars, f, xs, 0)) },
+      ETuple(xs) => e with { kind: tree.ETuple(replaced_all(vars, f, xs, 0)) },
+      EIndex(a, b) => e with { kind: tree.EIndex(replaced(vars, f, a), replaced(vars, f, b)) },
+      ESlice(a, b, c) => e with { kind: tree.ESlice(replaced(vars, f, a), replaced_opt(vars, f, b), replaced_opt(vars, f, c)) },
+      EProj(a, k) => e with { kind: tree.EProj(replaced(vars, f, a), k) },
+      EField(a, n) => e with { kind: tree.EField(replaced(vars, f, a), n) },
+      EWith(a, ns, vs) => e with { kind: tree.EWith(replaced(vars, f, a), ns, replaced_all(vars, f, vs, 0)) },
+      EMatch(a, arms) => e with { kind: tree.EMatch(replaced(vars, f, a), replaced_arms(vars, f, arms, 0)) },
+      ECall(g, xs) => e with { kind: tree.ECall(g, replaced_all(vars, f, xs, 0)) },
+      EUnary(op, a) => e with { kind: tree.EUnary(op, replaced(vars, f, a)) },
+      EBinary(op, a, b) => e with { kind: tree.EBinary(op, replaced(vars, f, a), replaced(vars, f, b)) },
+      EIf(a, b, c) => e with { kind: tree.EIf(replaced(vars, f, a), replaced(vars, f, b), replaced(vars, f, c)) },
+      EQuant(q, v, a, b, c) => e with { kind: tree.EQuant(q, v, replaced(vars, f, a), replaced(vars, f, b), replaced(remove(vars, v), f, c)) },
+      EMember(a, b) => e with { kind: tree.EMember(replaced(vars, f, a), replaced(vars, f, b)) },
+      EQuantIn(q, v, a, b) => e with { kind: tree.EQuantIn(q, v, replaced(vars, f, a), replaced(remove(vars, v), f, b)) },
+      _ => e,
+    }
+  }
+}
+
+fn replaced_opt(vars: map<string, tree.Expr>, fuel: nat, x: option.Option<tree.Expr>) -> option.Option<tree.Expr>
+  decreases fuel, 1
+{
+  match x { None => x, Some(e) => option.Some(replaced(vars, fuel, e)) }
+}
+
+fn replaced_all(vars: map<string, tree.Expr>, fuel: nat, xs: seq<tree.Expr>, k: nat) -> seq<tree.Expr>
+  decreases fuel, 1, len(xs) - k
+{
+  if k >= len(xs) { [] } else { [replaced(vars, fuel, xs[k])] + replaced_all(vars, fuel, xs, k + 1) }
+}
+
+fn replaced_arms(vars: map<string, tree.Expr>, fuel: nat, arms: seq<tree.Arm>, k: nat) -> seq<tree.Arm>
+  decreases fuel, 1, len(arms) - k
+{
+  if k >= len(arms) { [] }
+  else { [arms[k] with { body: replaced(without_names(vars, arms[k].binders, 0), fuel, arms[k].body) }] + replaced_arms(vars, fuel, arms, k + 1) }
+}
+
+fn without_names(vars: map<string, tree.Expr>, names: seq<string>, k: nat) -> map<string, tree.Expr>
+  decreases len(names) - k
+{
+  if k >= len(names) { vars } else { without_names(remove(vars, names[k]), names, k + 1) }
+}

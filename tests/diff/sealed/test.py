@@ -20,15 +20,18 @@ def text(name):
 
 
 SEALED = text("rules.quod")
+PREMIUM = SEALED.replace("Loyal, Partner }", "Loyal, Partner, Premium }")
 SWAPPED = SEALED.replace("left: int, shipping: int", "shipping: int, left: int")
-# the version, the exit code and the first line, with the lock and with the old one when it says something else
+# the version, the exit code and the line of the function, with the lock and with the old one when it says something else
 CASES = {
     "same": (SEALED, 0, "price: as sealed", None),
     "ship": (text("../ship.quod"), 1, "price: sealed, and the result changes when 250 <= left_of(o) < 300, and only then (proved)", None),
     "cap": (text("../cap.quod"), 1, "price: sealed, and the result changes when is_over(o) in the sealed rule and cap(o.goods) is not the same, and only then (proved)", None),
     "slip": (text("../slip.quod"), 1, "price: sealed, and the result changes when o.day == last where o.code is Coded(_, last), and only then (proved)", None),
     "rewrite": (text("../rewrite.quod"), 0, "price: sealed, and nothing changes (proved for every input)", None),
-    "swapped": (SWAPPED, 1, "price: sealed, and not compared: the type Sums is not the one that was sealed", (0, "price: as sealed")),
+    "swapped": (SWAPPED, 1, "price: sealed, and the result changes only when left_of(o) != 0 (proved)", (0, "price: as sealed")),
+    "premium": (PREMIUM.replace("Partner => 8 }", "Partner => 8, Premium => 12 }"), 1, "price: sealed, and nothing changes for the inputs that the old version accepts (proved)", (2, "")),
+    "premium_slip": (PREMIUM.replace("Loyal => 3, Partner => 8 }", "Loyal => 3, _ => 12 }"), 1, "price: sealed, and the result changes only when o.client is Partner (proved)", (2, "")),
     "signature": (SEALED.replace("fn price(o: Order)", "fn price(o: Order, z: int)"), 1, "price: sealed, and not compared: its signature is not the one that was sealed", None),
     "gone": (SEALED.replace("fn price(", "fn cost("), 1, "price: sealed, and not compared: it is no longer in the program", None),
 }
@@ -43,7 +46,7 @@ def one(name):
         for lock, (c, line) in (("contracts.lock", (code, first)), ("before-1.11.lock", old or (code, first))):
             shutil.copy(os.path.join(HERE, lock), d)
             r = subprocess.run([QUOD, "diff", "rules.quod", "--lock", lock], cwd=d, capture_output=True, text=True, encoding="utf-8")
-            if r.returncode != c or r.stdout.split("\n")[0].strip() != line:
+            if r.returncode != c or next((l.strip() for l in r.stdout.split("\n") if l.startswith("price:")), "") != line:
                 wrong.append(f"{name}, {lock}: exit {r.returncode}\n{r.stdout}{r.stderr}")
     return wrong
 

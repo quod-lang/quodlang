@@ -699,11 +699,31 @@ Chaque fonction qui a un `ensures` est dite, puis chaque définition réécrite.
   - `(examples: other inputs may change in other ways)` : aucune condition n'a été trouvée, ou aucune n'a été prouvée.
 
   Une condition est faite de trois comparaisons au plus, prises dans les deux contrats. Quand aucune comparaison ne sépare les entrées, la définition réécrite est nommée : `cap(o.goods) is not the same`. `in the old file` et `in the new file` disent de quelle définition il s'agit quand elle n'est pas la même dans les deux.
-- **nothing changes** : le contrat et les définitions qu'il utilise sont les mêmes, ou z3 a prouvé que les deux contrats donnent le même résultat pour toute entrée que les deux acceptent, et acceptent les mêmes entrées.
+- **nothing changes** : le contrat et les définitions qu'il utilise sont les mêmes, ou z3 a prouvé que les deux contrats donnent le même résultat pour toute entrée que les deux acceptent, et acceptent les mêmes entrées. Une fonction dont le texte est le même se déduit des définitions qu'elle utilise : quand chacune de celles qui ont été réécrites est prouvée donner le même résultat, la fonction aussi.
 - **not decided** : aucune entrée trouvée, et rien n'est prouvé.
 - **not compared** : la signature n'est pas la même, le contrat est `loose`, ou la fonction utilise une capacité.
 
-Ce sont les contrats qui sont comparés : une boucle écrite autrement n'est pas une difficulté. Que le code de chaque fichier respecte ses contrats, c'est à `quod check` de le dire : une réponse vaut pour deux fichiers qu'il vérifie. Les deux fichiers doivent avoir les mêmes types, et aucune interface. Le sceau n'est pas regardé : le nouveau fichier peut avoir un contrat que `quod check` refuse parce qu'il n'est plus celui qui est scellé.
+Ce sont les contrats qui sont comparés : une boucle écrite autrement n'est pas une difficulté. Que le code de chaque fichier respecte ses contrats, c'est à `quod check` de le dire : une réponse vaut pour deux fichiers qu'il vérifie. Les deux fichiers ne doivent avoir aucune interface. Le sceau n'est pas regardé : le nouveau fichier peut avoir un contrat que `quod check` refuse parce qu'il n'est plus celui qui est scellé.
+
+**Quand un type change**, les deux versions sont comparées sur ce qu'elles ont en commun. Ici un client `Premium` est ajouté, et le taux est écrit `Loyal => 3, _ => 12`, qui prend aussi les partenaires :
+
+```
+the type Client has a new case: Premium
+
+price: the result changes only when o.client is Partner (proved)
+    o = Order(client: Partner, code: NoCode, goods: 333, day: 2)
+        client_off  26   ->  39
+        left        307  ->  294
+        shipping    0    ->  15
+        total       307  ->  309
+    ...
+    new: Premium has no old result to compare with
+```
+
+- **Un nouveau cas** d'un enum n'a pas d'ancien résultat : les entrées qui le contiennent sont laissées de côté, et nommées après `new:`. Pour les autres, la réponse est `nothing changes for the inputs that the old version accepts (proved)`. Le code de sortie est alors 1 : personne n'a encore lu la règle du nouveau cas.
+- **Un nouveau champ** d'un paramètre prend n'importe quelle valeur : l'ancien résultat n'en dépend pas. Un nouveau champ du résultat n'est pas comparé, et il est nommé après `new:`.
+- **Des champs dans un autre ordre** sont comparés par leur nom.
+- **Un cas ou un champ supprimé, renommé ou d'un autre type** : les fonctions qui utilisent le type sont `not compared`, avec la raison ; les autres sont comparées. De même pour une fonction dont la réponse pourrait changer de sens avec le nouveau type : celle qui compare des valeurs entières (`a == b`) d'un type qui a un nouveau champ, ou les garde dans un ensemble ou une map ; celle qui prend un type qui a un nouveau cas dans une map, un ensemble ou un type récursif ; celle dont le résultat contient un type qui a un nouveau champ dans une séquence, une map ou un cas.
 
 **`quod diff rules.quod`, sans ancien fichier, compare le programme avec la règle qu'une personne a scellée** : les contrats et les définitions sont relus dans `contracts.lock` (ou `--lock FICHIER`). Chaque fonction scellée est dite, avec ce qui a changé dans le texte :
 
@@ -715,7 +735,7 @@ price: sealed, and the result changes when is_over(o) in the sealed rule and cap
 1 of 1 sealed contract(s) changed (lock: contracts.lock)
 ```
 
-`as sealed` veut dire que le texte est le même. `sealed, and nothing changes (proved for every input)` veut dire que le texte a été réécrit et qu'aucun résultat ne bouge. La commande ne scelle rien et n'accepte rien : `quod check` refuse le programme tant qu'une personne ne l'a pas scellé de nouveau, même quand rien ne change. Une fonction dont la signature, ou un type que son contrat utilise, n'est plus celui qui a été scellé n'est pas comparée.
+`as sealed` veut dire que le texte est le même. `sealed, and nothing changes (proved for every input)` veut dire que le texte a été réécrit et qu'aucun résultat ne bouge. La commande ne scelle rien et n'accepte rien : `quod check` refuse le programme tant qu'une personne ne l'a pas scellé de nouveau, même quand rien ne change. Une fonction dont la signature n'est plus celle qui a été scellée n'est pas comparée. Les types sont relus dans le sceau aussi ; un sceau écrit par quod 1.10 ou avant n'en contient pas, et ceux du programme sont pris.
 
 ## Exemples d'un contrat
 
@@ -843,7 +863,7 @@ quod run fichier.quod [--function NOM] [--files DOSSIER] [--allow-program NOM=CH
 quod run fichier.quod --function NOM -- VALEURS   # vérifie, puis appelle NOM avec une valeur par paramètre, et affiche ce qu'elle rend
 quod seal fichier.quod [--fn NOM]... [--remove NOM]... [--lock FICHIER] [--accept] [--yes] [--no-diff]   # une personne enregistre les contrats dans contracts.lock (voir Contrats scellés) ; check, build, run et mcp refusent alors un contrat qui n'est ni le contrat scellé ni un raffinement prouvé ; --accept ne scelle que les propositions prouvées ; --yes répond d'avance à la question posée avant de remplacer une règle scellée ; --no-diff ne les compare pas avant ; --lock FICHIER nomme le fichier de scellé
 quod examples fichier.quod [--function NOM] [--json]   # vérifie, puis montre ce que dit chaque contrat, sur des entrées aux bords de ses comparaisons
-quod diff ancien.quod nouveau.quod [--function NOM] [--json]   # dit quels résultats changent entre deux versions d'un programme (voir Ce qui change entre deux versions) ; code de sortie 0 quand rien ne change, 1 quand quelque chose change ou n'est pas décidé, 2 quand les fichiers ne peuvent pas être comparés
+quod diff ancien.quod nouveau.quod [--function NOM] [--json]   # dit quels résultats changent entre deux versions d'un programme (voir Ce qui change entre deux versions) ; code de sortie 0 quand rien ne change, 1 quand quelque chose change, est nouveau ou n'est pas décidé, 2 quand les fichiers ne peuvent pas être comparés
 quod mcp [--require-contracts] [--lock FICHIER]  # vérification, compilation, exécution, exemples et référence, servies à un agent IA (MCP, stdio)
 quod reference [SECTION]   # la référence du langage, ou l'une de ses sections
 quod contract fichier.quod cas.json --function NOM   # évalue un contrat sur des arguments et des résultats donnés

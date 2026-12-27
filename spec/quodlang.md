@@ -721,11 +721,31 @@ Each function with an `ensures` is told, then each definition that was rewritten
   - `(examples: other inputs may change in other ways)`: no condition was found, or none was proved.
 
   A condition is made of up to three comparisons that the two contracts make. When no comparison tells the inputs apart, the rewritten definition itself is named: `cap(o.goods) is not the same`. `in the old file` and `in the new file` say which definition is meant when the two are not the same.
-- **nothing changes**: the contract and the definitions that it uses are the same, or z3 proved that the two contracts give the same result for every input that both accept, and accept the same inputs.
+- **nothing changes**: the contract and the definitions that it uses are the same, or z3 proved that the two contracts give the same result for every input that both accept, and accept the same inputs. A function whose text is the same is settled by the definitions under it: when each one that was rewritten is proved to give the same result, so does the function.
 - **not decided**: no input was found, and nothing is proved.
 - **not compared**: the signature is not the same, the contract is `loose`, or the function uses a capability.
 
-It is the contracts that are compared, so a loop written in another way is no difficulty. That the code of each file keeps its contracts is for `quod check` to say: an answer holds for two files that it verifies. The two files must have the same types, and no interface. The seal is not looked at: the new file may have a contract that `quod check` refuses because it is no longer the sealed one.
+It is the contracts that are compared, so a loop written in another way is no difficulty. That the code of each file keeps its contracts is for `quod check` to say: an answer holds for two files that it verifies. The two files must have no interface. The seal is not looked at: the new file may have a contract that `quod check` refuses because it is no longer the sealed one.
+
+**When a type changes**, the two versions are compared on what they have in common. Here a `Premium` client is added, and the rate is written `Loyal => 3, _ => 12`, which takes the partners too:
+
+```
+the type Client has a new case: Premium
+
+price: the result changes only when o.client is Partner (proved)
+    o = Order(client: Partner, code: NoCode, goods: 333, day: 2)
+        client_off  26   ->  39
+        left        307  ->  294
+        shipping    0    ->  15
+        total       307  ->  309
+    ...
+    new: Premium has no old result to compare with
+```
+
+- **A new case** of an enum has no old result: the inputs that hold it are left out, and named under `new:`. For the others the answer reads `nothing changes for the inputs that the old version accepts (proved)`. The exit code is then 1: nobody has read the rule of the new case yet.
+- **A new field** of a parameter takes any value: the old result does not depend on it. A new field of the result is not compared, and is named under `new:`.
+- **Fields in another order** are compared by their names.
+- **A case or a field that is gone, renamed or of another type**: the functions that use the type are `not compared`, with the reason; the others are. The same is said of a function whose answer could have another meaning with the new type: one that compares whole values (`a == b`) of a type that has a new field, or keeps them in a set or a map; one that takes a type with a new case inside a map, a set or a recursive type; one whose result holds a type with a new field inside a sequence, a map or a case.
 
 **`quod diff rules.quod`, without an old file, compares the program with the rule that a person sealed**: the contracts and the definitions are read back from `contracts.lock` (or `--lock FILE`). It tells each sealed function, with what changed in the text:
 
@@ -737,7 +757,7 @@ price: sealed, and the result changes when is_over(o) in the sealed rule and cap
 1 of 1 sealed contract(s) changed (lock: contracts.lock)
 ```
 
-`as sealed` means that the text is the same. `sealed, and nothing changes (proved for every input)` means that the text was rewritten and that no result moves. It seals nothing and accepts nothing: `quod check` refuses the program until a person seals it again, even when nothing changes. A function whose signature, or a type that its contract uses, is not the one that was sealed is not compared.
+`as sealed` means that the text is the same. `sealed, and nothing changes (proved for every input)` means that the text was rewritten and that no result moves. It seals nothing and accepts nothing: `quod check` refuses the program until a person seals it again, even when nothing changes. A function whose signature is not the one that was sealed is not compared. The types are read back from the lock too; a lock written by quod 1.10 or before holds none, and those of the program are taken.
 
 ## Examples of a contract
 
@@ -864,7 +884,7 @@ quod run file.quod [--function NAME] [--files DIR] [--allow-host HOST] [--header
 quod run file.quod --function NAME -- VALUES   # check, then call NAME with one value per parameter, and print what it returns
 quod seal file.quod [--fn NAME]... [--remove NAME]... [--lock FILE] [--accept] [--yes] [--no-diff]   # a person records the contracts in contracts.lock (see Sealed contracts); check, build, run and mcp then refuse a contract that is not the sealed one or a proved refinement of it; --accept seals the proved proposals only; --yes answers in advance the question asked before a sealed rule is replaced; --no-diff does not compare them first; --lock FILE names the lock
 quod examples file.quod [--function NAME] [--json]   # check, then show what each contract says, on inputs at the edges of its comparisons
-quod diff old.quod new.quod [--function NAME] [--json]   # say which results change between two versions of a program (see What changes between two versions); exit code 0 when nothing changes, 1 when something does or is not decided, 2 when the files cannot be compared
+quod diff old.quod new.quod [--function NAME] [--json]   # say which results change between two versions of a program (see What changes between two versions); exit code 0 when nothing changes, 1 when something does, is new or is not decided, 2 when the files cannot be compared
 quod mcp [--require-contracts] [--lock FILE]  # check, build, run, examples and the reference, served to an AI agent (MCP, stdio)
 quod reference [SECTION]   # the language reference, or one section of it
 quod contract file.quod cases.json --function NAME   # evaluate a contract on given arguments and results

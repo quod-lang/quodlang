@@ -12,6 +12,7 @@ import eval
 import examples
 import files
 import generate
+import grown
 import json
 import mcp
 import option
@@ -691,7 +692,7 @@ fn replacement(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: 
   let r = with_sealed(p, c, f, w, o with { lock: option.Some(lock), function: option.None }, path, option.Some(old));
   match r.3 {
     Err(out) => { return (r.2, [""] + out.errors + out.lines + answers_lines(old, now, 0) + [""], true); }
-    Ok(x) => { return (r.2, [""] + sealed_lines(x.cx, x.rules, x.results, 0) + answers_lines(old, now, 0) + [""], is_unknown(x.results, 0)); }
+    Ok(x) => { return (r.2, [""] + type_lines(x) + sealed_lines(x.cx, x.rules, x.results, 0) + answers_lines(old, now, 0) + [""], is_unknown(x.results, 0)); }
   }
 }
 
@@ -962,14 +963,20 @@ struct Compared {
   // the sealed rules, and the lines that say how they were compared; none between two files
   rules: seq<sealed.Rule>,
   ending: seq<string>,
+  // what changes in the types
+  types: seq<string>,
 }
 
 fn is_same(x: Compared) -> bool {
   if len(x.rules) == 0 { diff.is_same(x.results, 0) } else { sealed.is_as_sealed(x.rules, x.results) }
 }
 
+fn type_lines(x: Compared) -> seq<string> {
+  if len(x.types) == 0 { [] } else { x.types + [""] }
+}
+
 fn compared_lines(x: Compared) -> seq<string> {
-  if len(x.rules) == 0 { diff.lines(x.cx, x.results, 0) } else { sealed_lines(x.cx, x.rules, x.results, 0) + x.ending }
+  type_lines(x) + (if len(x.rules) == 0 { diff.lines(x.cx, x.results, 0) } else { sealed_lines(x.cx, x.rules, x.results, 0) + x.ending })
 }
 
 fn compared_json(x: Compared) -> json.Json {
@@ -1035,7 +1042,7 @@ fn differences(p: process.Process, c: clock.Clock, f: files.Files, o: cli.Opts, 
     Some(whole) => {
       let cx = values.context(whole, false);
       let r = settled(p, c, f, y, j, cx, most_shown(o), question_budget(o, y));
-      return (r.0, r.1, r.2, option.Ok(Compared(cx, r.3, [], [])));
+      return (r.0, r.1, r.2, option.Ok(Compared(cx, r.3, [], [], grown.lines(j.world.all, 0))));
     }
   }
 }
@@ -1086,11 +1093,11 @@ fn against_lock(p: process.Process, c: clock.Clock, f: files.Files, o: cli.Opts,
     whole = both_typed(y, j);
   }
   match whole {
-    None => { return (p, c, f, option.Err(failed("error: the sealed rule and the program do not hold in one program: a name of one has another meaning in the other", 2))); }
+    None => { return (p, c, f, option.Err(failed(if sealed.lacks_types(b.rules, y.loaded) { "error: the sealed rule does not hold with the types of the program, and " + lock.path + " does not hold its own types (a lock of quod 1.10 or before): quod diff OLD NEW compares it with the old file" } else { "error: the sealed rule and the program do not hold in one program: a name of one has another meaning in the other" }, 2))); }
     Some(both) => {
       let cx = values.context(both, false);
       let r = settled(p, c, f, y, j, cx, most_shown(o), question_budget(o, y));
-      return (r.0, r.1, r.2, option.Ok(Compared(cx, sealed.told(b.rules, r.3, 0), b.rules, sealed.ending_lines(b.rules, lock.path, len(y.loaded.program.types) > 0))));
+      return (r.0, r.1, r.2, option.Ok(Compared(cx, sealed.told(b.rules, r.3, 0), b.rules, sealed.ending_lines(b.rules, lock.path, len(y.loaded.program.types) > 0), grown.lines(j.world.all, 0))));
     }
   }
 }
@@ -1217,10 +1224,11 @@ fn settled(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.
   while k < len(j.pairs)
     decreases len(j.pairs) - k
   {
-    let x = diff.found(cx, j.pairs[k], if k < len(j.tests) { j.tests[k] } else { [] }, most);
+    let x = diff.found(cx, j.world, j.pairs[k], if k < len(j.tests) { j.tests[k] } else { [] }, most);
     let mut said = x;
-    let known: seq<string> = if k >= j.definitions { diff.differing(out, 0) } else { [] };
-    if x == diff.Open_question && len(known) > 0 { said = diff.Undecided(diff.unlikely(known)); }
+    let known: seq<string> = if k >= j.definitions && !j.is_one { diff.differing(out, 0) } else { [] };
+    if x == diff.Open_question && diff.follows(j, k, out) { said = diff.Same("proved for every input"); }
+    else if x == diff.Open_question && len(known) > 0 { said = diff.Undecided(diff.unlikely(known)); }
     else if x == diff.Open_question {
       let names = diff.to_prove(j.pairs[k]);
       said = diff.Same("proved for every input");
@@ -1238,16 +1246,16 @@ fn settled(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.
         i = i + 1;
       }
     }
-    let place = if is_tired { diff.nowhere() } else { diff.where_in(said) };
+    let place = if is_tired || (j.is_one && k < j.definitions) { diff.nowhere() } else { diff.where_in(said) };
     let w = placed(q, d, g, y, j, j.pairs[k], place, if 0 < budget && budget < 3 { 1 } else { budget / 3 });
     is_tired = is_tired || (len(place.tests) > 0 && !w.3.only);
     q = w.0;
     d = w.1;
     g = w.2;
-    out = out + [diff.Result(j.pairs[k].name, diff.with_where(said, w.3))];
+    out = out + [diff.Result(j.pairs[k].name, diff.with_where(said, w.3), if k < len(j.news) { j.news[k] } else { [] })];
     k = k + 1;
   }
-  return (q, d, g, diff.told_last(out, j.definitions));
+  return (q, d, g, if j.is_one { if j.definitions <= len(out) { out[j.definitions..] } else { [] } } else { diff.told_last(out, j.definitions) });
 }
 
 // --- the command line --------------------------------------------------------------------------
