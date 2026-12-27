@@ -149,6 +149,21 @@ def seal_model():
     return code != 0 and "sealed contract changed" in out and "`model`" in out
 
 
+def seal_types():
+    """Two fields of the same type exchanged in a type that a sealed contract builds: its text does not change, what
+    it promises does. The lock is the one that a person sealed in tests/diff/sealed."""
+    d = workdir("../diff/sealed/rules.quod", "../diff/sealed/contracts.lock")
+    path = os.path.join(d, "rules.quod")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if text.count("left: int, shipping: int") != 1:
+        raise Undecided("rules.quod is not the one expected")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace("left: int, shipping: int", "shipping: int, left: int"))
+    code, out = run(["check", "rules.quod"], d)
+    return code != 0 and "sealed contract changed" in out and "the type `Sums`" in out
+
+
 def after_sealed_answers(old, new, then=()):
     """seal_answers.quod sealed, then `old` replaced by `new` in the program: the exit code and output of the check.
     `then`: other commands to run before that check."""
@@ -363,6 +378,7 @@ CASES = [
     (HOLDS, false_lemma_runtime),
     (HOLDS, loose_true),
     (HOLDS, seal_model),
+    (HOLDS, seal_types),
     (HOLDS, answer_changed),
     (HOLDS, answers_emptied),
     (HOLDS, answers_removed),

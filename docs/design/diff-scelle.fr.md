@@ -1,6 +1,8 @@
 # `quod diff rules.quod`, ce qui s'écarte de la règle scellée : maquette
 
-27 décembre 2026. **Maquette écrite à la main**, à juger avant d'écrire le code. Suite de [diff.fr.md](diff.fr.md).
+27 décembre 2026. **Maquette écrite à la main**, acceptée le jour même. Suite de [diff.fr.md](diff.fr.md).
+
+**Écrit le même jour** : la commande, et les types dans le sceau. En plus de la maquette, la commande dit aussi le changement de chaque définition réécrite (`cap: the result changes`). Essayé sur un vrai sceau, posé par une personne (`tests/diff/sealed`) : avec un sceau d'avant, `quod check` accepte les deux champs échangés ; avec les types, il les refuse.
 
 L'exemple est le même petit devis. `price` est scellé avec un plafond de remise de 20 %.
 

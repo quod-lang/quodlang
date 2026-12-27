@@ -23,6 +23,7 @@ import rand
 import report
 import running
 import seal
+import sealed
 import store
 import strings
 import tree
@@ -815,7 +816,7 @@ fn diff_command(p: process.Process, c: clock.Clock, f: files.Files, w: World, o:
           if diff.obstacle(x.loaded, y.loaded) != "" {
             return (b.0, failed("error: " + diff.obstacle(x.loaded, y.loaded), 2));
           }
-          let r = differences(p, c, b.0, w, o, y, diff.joined(x.loaded, y.loaded, o.function));
+          let r = differences(p, c, b.0, w, o, y, diff.joined(x.loaded, y.loaded, match o.function { None => diff.Every, Some(n) => diff.One(n) }, diff.Said("the old file", "the new file")));
           return (r.0, r.1);
         }
       }
@@ -836,14 +837,18 @@ fn typed_tests(y: Side, prog: tree.Program, rounds: nat) -> option.Option<typed.
   }
 }
 
+// The program that holds the two versions. Tests that do not type leave the functions without a condition, not without
+// an answer.
+fn both_typed(y: Side, j: diff.Joined) -> option.Option<typed.TProgram> {
+  let tested = typed_tests(y, j.tested, 5);
+  if option.is_some(tested) { tested } else { program_of(check.typed_program(y.settings with { skip_proofs: true }, y.loaded, j.program, option.None)) }
+}
+
 fn differences(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, y: Side, j: diff.Joined) -> (files.Files, Out) {
   if len(j.pairs) == 0 && option.is_some(o.function) {
     return (f, failed("error: neither file has a function '" + option.value_or(o.function, "") + "'", 2));
   }
-  let tested = typed_tests(y, j.tested, 5);
-  // tests that do not type leave the functions without a condition, not without an answer
-  let whole_program = if option.is_some(tested) { tested } else { program_of(check.typed_program(y.settings with { skip_proofs: true }, y.loaded, j.program, option.None)) };
-  match whole_program {
+  match both_typed(y, j) {
     None => { return (f, failed("error: the two versions do not hold in one program: a name of one has another meaning in the other", 2)); }
     Some(whole) => {
       let cx = values.context(whole, false);
@@ -852,6 +857,68 @@ fn differences(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: 
       let code = if diff.is_same(r.1, 0) { 0 } else { 1 };
       return (r.0, if o.json { Out([json.pretty(json.JArr(diff.results_json(cx, r.1, 0)), line_end(w) + "\n") + line_end(w)], [], code) } else { Out(diff.lines(cx, r.1, 0), [], code) });
     }
+  }
+}
+
+// `quod diff FILE`: between the sealed rule, read back from the lock, and the program
+fn sealed_command(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, path: string) -> (files.Files, Out) {
+  if bad_limits(o) != "" {
+    return (f, failed(bad_limits(o), 2));
+  }
+  let a = side_of(f, w, o, path);
+  match a.1 {
+    Err(out) => { return (a.0, out); }
+    Ok(y) => {
+      let s = sources(a.0, w, path, "");
+      let l = lock_of(s.0, w, o.lock, s.1);
+      match l.1 {
+        None => { return (l.0, failed("error: no contracts.lock beside " + path + ": give the old version too (quod diff OLD NEW), or name the lock (--lock FILE)", 2)); }
+        Some(lock) => { return against_lock(p, c, l.0, w, o, y, lock); }
+      }
+    }
+  }
+}
+
+fn against_lock(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.Opts, y: Side, lock: check.Lock) -> (files.Files, Out) {
+  let rs = sealed.rules(seal.parse_lock(lock.text), y.loaded, lock, o.function);
+  if len(rs) == 0 {
+    return (f, failed("error: " + lock.path + " seals no contract of this program" + (match o.function { None => "", Some(n) => " named '" + n + "'" }), 2));
+  }
+  if diff.obstacle(y.loaded, y.loaded) != "" {
+    return (f, failed("error: " + diff.obstacle(y.loaded, y.loaded), 2));
+  }
+  let said = diff.Said("the sealed rule", "the program");
+  let mut b = sealed.before(y.loaded, rs, true);
+  let mut j = diff.joined(b.loaded, y.loaded, diff.These(check.set_from(sealed.compared_names(b.rules, 0, []), 0, set_of([]))), said);
+  let mut whole = both_typed(y, j);
+  // what a contract gives may be more than a program can run: then the body of the program
+  if !option.is_some(whole) {
+    b = sealed.before(y.loaded, rs, false);
+    j = diff.joined(b.loaded, y.loaded, diff.These(check.set_from(sealed.compared_names(b.rules, 0, []), 0, set_of([]))), said);
+    whole = both_typed(y, j);
+  }
+  match whole {
+    None => { return (f, failed("error: the sealed rule and the program do not hold in one program: a name of one has another meaning in the other", 2)); }
+    Some(both) => {
+      let cx = values.context(both, false);
+      let r = settled(p, c, f, y, j, cx, if option.is_some(o.function) { 12 } else { 4 }, if option.is_some(o.budget) { y.settings.budget } else { 30 });
+      let xs = sealed.told(b.rules, r.1, 0);
+      let code = if sealed.is_as_sealed(b.rules, xs) { 0 } else { 1 };
+      if o.json {
+        return (r.0, Out([json.pretty(json.JArr(sealed.with_notes(b.rules, diff.results_json(cx, xs, 0), 0)), line_end(w) + "\n") + line_end(w)], [], code));
+      }
+      return (r.0, Out(sealed_lines(cx, b.rules, xs, 0) + sealed.ending_lines(b.rules, lock.path, len(y.loaded.program.types) > 0), [], code));
+    }
+  }
+}
+
+fn sealed_lines(cx: eval.Cx, rs: seq<sealed.Rule>, xs: seq<diff.Result>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else {
+    let ls = diff.result_lines(cx, xs[k]);
+    (if k > 0 { [""] } else { [] }) + (if k < len(rs) { sealed.as_sealed(rs[k], ls) } else { ls }) + sealed_lines(cx, rs, xs, k + 1)
   }
 }
 
@@ -985,6 +1052,7 @@ fn out_of(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.O
     Reference(title) => { return (f, reference_command(w, title)); }
     Seal(path) => { return seal_command(p, c, f, w, o, path); }
     Examples(path) => { return examples_command(p, c, f, w, o, path); }
+    DiffSealed(path) => { return sealed_command(p, c, f, w, o, path); }
     Diff(old, new) => { return diff_command(p, c, f, w, o, old, new); }
     Version => { return (f, Out(["quod " + w.version], [], 0)); }
     Refused(why, exit) => { return (f, failed(why, exit)); }

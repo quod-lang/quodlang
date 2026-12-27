@@ -224,11 +224,18 @@ fn is_shown(f: tree.FnDecl) -> bool {
   len(f.post) > 0 && !f.is_lemma && !f.is_private && strings.find(f.name, ".") < 0
 }
 
-fn is_asked(name: option.Option<string>, f: tree.FnDecl) -> bool {
-  match name { None => is_shown(f), Some(n) => f.name == n && !f.is_lemma }
+// Which functions are told: those that are shown, one, or the sealed ones
+enum Wanted {
+  Every,
+  One(string),
+  These(set<string>),
 }
 
-fn pairs(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, renamed: set<string>, fs: seq<tree.FnDecl>, name: option.Option<string>, k: nat) -> seq<Pair>
+fn is_asked(name: Wanted, f: tree.FnDecl) -> bool {
+  match name { Every => is_shown(f), One(n) => f.name == n && !f.is_lemma, These(ns) => f.name in ns }
+}
+
+fn pairs(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_own: set<string>, new_own: set<string>, renamed: set<string>, fs: seq<tree.FnDecl>, name: Wanted, k: nat) -> seq<Pair>
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
@@ -250,7 +257,7 @@ fn rewritten(old: map<string, tree.FnDecl>, new: map<string, tree.FnDecl>, old_o
   }
 }
 
-fn gone(fs: seq<tree.FnDecl>, new: map<string, tree.FnDecl>, name: option.Option<string>, k: nat) -> seq<Pair>
+fn gone(fs: seq<tree.FnDecl>, new: map<string, tree.FnDecl>, name: Wanted, k: nat) -> seq<Pair>
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
@@ -284,6 +291,16 @@ fn all_with_facts(ps: seq<Pair>, fs: seq<tree.FnDecl>, k: nat, acc: seq<tree.FnD
   decreases len(fs) - k
 {
   if k >= len(fs) { acc } else { all_with_facts(ps, fs, k + 1, acc + [with_facts(ps, fs[k])]) }
+}
+
+fn is_one(w: Wanted) -> bool {
+  match w { One(_) => true, _ => false }
+}
+
+// How the two versions are named in a condition
+struct Said {
+  old: string,
+  new: string,
 }
 
 struct Joined {
@@ -321,17 +338,17 @@ fn all_test_fns(ps: seq<Pair>, tests: seq<seq<Test>>, k: nat) -> seq<tree.FnDecl
   else { (match ps[k].relation { Compared(a, b) => test_fns(a, b, tests[k], 0), _ => [] }) + all_test_fns(ps, tests, k + 1) }
 }
 
-fn joined(old: check.Loaded, new: check.Loaded, name: option.Option<string>) -> Joined {
+fn joined(old: check.Loaded, new: check.Loaded, name: Wanted, said: Said) -> Joined {
   let old_own = own_names(old, 0, set_of([]));
   let new_own = own_names(new, 0, set_of([]));
   let was = seal.by_name(old.program.fns, 0, map_of([]));
   let now = seal.by_name(new.program.fns, 0, map_of([]));
   let renamed = diff(old_own, same_through(was, old_own, written_same(was, now, sorted(inter(old_own, new_own)), 0, set_of([])), len(old_own) + 1));
-  let more: seq<Pair> = if option.is_some(name) { [] } else { rewritten(was, now, old_own, new_own, renamed, new.program.fns, 0) };
+  let more: seq<Pair> = if is_one(name) { [] } else { rewritten(was, now, old_own, new_own, renamed, new.program.fns, 0) };
   let ps = more + pairs(was, now, old_own, new_own, renamed, new.program.fns, name, 0) + gone(old.program.fns, now, name, 0);
   let fns = all_with_facts(ps, new.program.fns + old_fns(old, renamed, all_names(new.program.fns, 0, set_of([])), 0, []), 0, []);
   let both = new.program with { types: new.program.types + gone_types(old.program.types, new.program.types, 0), fns: fns };
-  let tests = all_tests(Names(seal.by_name(fns, 0, map_of([])), with_ending(sorted(renamed), 0, set_of([])), renamed), ps, 0);
+  let tests = all_tests(Names(seal.by_name(fns, 0, map_of([])), with_ending(sorted(renamed), 0, set_of([])), renamed, said), ps, 0);
   Joined(both with { fns: fns + questions(ps, 0) }, both with { fns: fns + all_test_fns(ps, tests, 0) }, ps, len(more), tests)
 }
 
@@ -1125,6 +1142,11 @@ struct Names {
   fns: map<string, tree.FnDecl>,
   old: set<string>,
   new: set<string>,
+  said: Said,
+}
+
+fn speaks_of_result(e: tree.Expr) -> bool {
+  seal.with_result(1000, "result__", e) != e
 }
 
 // A test in the bag, unless it is there, speaks of the result, or mixes the two files
@@ -1133,9 +1155,9 @@ fn put_test(n: Names, f: tree.FnDecl, bs: seq<Branch>, op: string, a: tree.Expr,
   let calls = seal.calls_in(1000, whole);
   let is_old = calls_any(calls, n.old, 0);
   let is_new = calls_any(calls, n.new, 0);
-  let tail = branches_text(said_once(bs, 0), 0) + (if is_old { " in the old file" } else if is_new { " in the new file" } else { "" });
+  let tail = branches_text(said_once(bs, 0), 0) + (if is_old { " in " + n.said.old } else if is_new { " in " + n.said.new } else { "" });
   let text = text_of(e) + tail;
-  if len(bag.tests) >= 120 || text in bag.texts || (is_old && is_new) || seal.with_result(1000, "result__", whole) != whole { bag }
+  if len(bag.tests) >= 120 || text in bag.texts || (is_old && is_new) || speaks_of_result(whole) { bag }
   else {
     bag with {
       tests: bag.tests + [Test(f.name + "__test" + strings.int_to_string(len(bag.tests)), whole, op, without(text_of(a), ending(), 0), without(text_of(b), ending(), 0),

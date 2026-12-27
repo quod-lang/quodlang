@@ -1,0 +1,326 @@
+// What a program changes to the rule that was sealed (`quod diff FILE`). The lock holds the contract of each function
+// and the definitions that it calls: the sealed rule is read back from this text, and compared by diff.quod as the
+// old version of the program. Nothing is sealed or accepted here.
+import check
+import diff
+import json
+import option
+import parser
+import seal
+import strings
+import tree
+
+// A sealed function of the program: what differs in the text, and why its results are not compared (or "")
+struct Rule {
+  // its name in the program, and the text that was sealed
+  name: string,
+  lines: seq<string>,
+  notes: seq<string>,
+  why: string,
+}
+
+// --- the text of the lock, read back -----------------------------------------------------------
+
+fn joined_lines(xs: seq<string>) -> string {
+  strings.join(xs, "\n") + "\n"
+}
+
+// A function from its text. Its name is taken apart, for `lib.f` is not a name that a file declares.
+fn read_fn(names: set<string>, m: string, header: string, name: string, rest: string) -> option.Option<tree.FnDecl> {
+  let at = strings.find(header, "(");
+  if at < 0 { option.None }
+  else {
+    match parser.parse((if strings.starts_with(header, "spec ") { "spec fn f" } else { "fn f" }) + header[at..] + "\n" + rest) {
+      Rejected(_, _) => option.None,
+      Done(p) => if len(p.fns) == 1 { option.Some(seal.with_names(seal.Ren("", m, names, ""), p.fns[0] with { name: name })) } else { option.None },
+    }
+  }
+}
+
+// The lines of a definition without what the lock puts before them
+fn unindented(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [if strings.starts_with(xs[k], "    ") { xs[k][4..] } else { xs[k] }] + unindented(xs, k + 1) }
+}
+
+fn read_def(names: set<string>, m: string, d: seal.Def) -> option.Option<tree.FnDecl> {
+  let xs = seal.lines_of(d.text);
+  if len(xs) == 0 || !strings.starts_with(xs[0], "  uses ") { option.None }
+  else { read_fn(names, m, seal.after_uses(xs[0]), d.name, joined_lines(unindented(xs[1..], 0))) }
+}
+
+fn read_contract(names: set<string>, m: string, name: string, lines: seq<string>) -> option.Option<tree.FnDecl> {
+  let xs = seal.contract_part(lines, 0);
+  if len(xs) == 0 { option.None } else { read_fn(names, m, xs[0], seal.base_of(name), joined_lines(xs[1..] + ["{", "}"])) }
+}
+
+// --- which functions ---------------------------------------------------------------------------
+
+fn rules_from(entries: seq<seal.Entry>, now: seq<seal.Current>, files: set<string>, only: option.Option<string>, k: nat) -> seq<Rule>
+  decreases len(entries) - k
+{
+  if k >= len(entries) { [] }
+  else {
+    let e = entries[k];
+    let is_wanted = e.file in files && strings.starts_with(seal.head_or_empty(e.lines), "fn ") && (match only { None => true, Some(n) => n == e.fn_name || strings.ends_with(n, "." + e.fn_name) });
+    (if is_wanted { [rule_of(e, seal.current_of(now, e.file, e.fn_name, 0))] } else { [] }) + rules_from(entries, now, files, only, k + 1)
+  }
+}
+
+fn rule_of(e: seal.Entry, c: option.Option<seal.Current>) -> Rule {
+  match c {
+    None => Rule(e.fn_name, e.lines, ["it was sealed in " + e.file], "it is no longer in the program"),
+    Some(x) => rule_between(x.decl.name, e.lines, seal.comparable(e.lines, x.entry.lines)),
+  }
+}
+
+fn rule_between(name: string, was: seq<string>, now: seq<string>) -> Rule {
+  let ts = changed_types(seal.defs(was, 0, []), seal.defs(now, 0, []), 0);
+  Rule(name, was, if now == was { [] } else { seal.describe(was, now) },
+       if seal.head_or_empty(now) != seal.head_or_empty(was) { "its signature is not the one that was sealed" }
+       else if len(ts) > 0 { "the type " + strings.join(ts, ", ") + " is not the one that was sealed" }
+       else { "" })
+}
+
+fn changed_types(sealed: seq<seal.Def>, now: seq<seal.Def>, k: nat) -> seq<string>
+  decreases len(sealed) - k
+{
+  if k >= len(sealed) { [] }
+  else {
+    (if seal.is_type_def(sealed[k].text) && seal.def_of(now, sealed[k].name, 0) != option.Some(sealed[k].text) { [sealed[k].name] } else { [] })
+      + changed_types(sealed, now, k + 1)
+  }
+}
+
+fn rules(entries: seq<seal.Entry>, l: check.Loaded, lock: check.Lock, only: option.Option<string>) -> seq<Rule> {
+  let now = seal.current_blocks(l.program, lock.files, lock.root);
+  rules_from(entries, now, add(seal.files_of(now, 0, set_of([])), lock.root), only, 0)
+}
+
+// --- the sealed rule as a program --------------------------------------------------------------
+
+// The sealed functions, those that they call, and why one of the rules cannot be compared, by its name
+struct Table {
+  fns: map<string, tree.FnDecl>,
+  texts: map<string, string>,
+  why: map<string, string>,
+}
+
+fn with_defs(names: set<string>, m: string, ds: seq<seal.Def>, rule: string, k: nat, t: Table) -> Table
+  decreases len(ds) - k
+{
+  if k >= len(ds) { t }
+  else if seal.is_type_def(ds[k].text) { with_defs(names, m, ds, rule, k + 1, t) }
+  else {
+    with_defs(names, m, ds, rule, k + 1, match read_def(names, m, ds[k]) {
+      None => t with { why: put(t.why, rule, "the definition of `" + ds[k].name + "` in the lock does not read") },
+      Some(f) =>
+        if f.name in t.texts && t.texts[f.name] != ds[k].text { t with { why: put(t.why, rule, "the lock holds two definitions of `" + ds[k].name + "`: the contracts that call it were not sealed together (--function NAME compares one of them)") } }
+        else { t with { fns: put(t.fns, f.name, f), texts: put(t.texts, f.name, ds[k].text) } },
+    })
+  }
+}
+
+fn all_defs(names: set<string>, rs: seq<Rule>, k: nat, t: Table) -> Table
+  decreases len(rs) - k
+{
+  if k >= len(rs) { t }
+  else { all_defs(names, rs, k + 1, if len(rs[k].why) > 0 { t } else { with_defs(names, seal.module_of(rs[k].name), seal.defs(rs[k].lines, 0, []), rs[k].name, 0, t) }) }
+}
+
+// `result == E`: what the contract gives, when it says it so
+fn given(post: seq<tree.Expr>, specs: set<string>, k: nat) -> option.Option<tree.Expr>
+  decreases len(post) - k
+{
+  if k >= len(post) { option.None }
+  else {
+    let other: seq<tree.Expr> = match post[k].kind {
+      EBinary(op, a, b) => if op != "==" { [] } else if a.kind == tree.EResult { [b] } else if b.kind == tree.EResult { [a] } else { [] },
+      _ => [],
+    };
+    if len(other) == 1 && !diff.speaks_of_result(other[0]) && !diff.calls_any(seal.calls_in(1000, other[0]), specs, 0) { option.Some(other[0]) }
+    else { given(post, specs, k + 1) }
+  }
+}
+
+fn spec_names(fs: seq<tree.FnDecl>, k: nat, acc: set<string>) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { spec_names(fs, k + 1, if fs[k].is_spec { add(acc, fs[k].name) } else { acc }) }
+}
+
+// Each contract, with a body to run: what the contract gives when it says it (`by_contract`), or that of the program,
+// whose results are kept only where the sealed contract accepts them
+fn with_contracts(names: set<string>, now: map<string, tree.FnDecl>, specs: set<string>, by_contract: bool, rs: seq<Rule>, k: nat, t: Table) -> Table
+  decreases len(rs) - k
+{
+  if k >= len(rs) { t }
+  else {
+    let n = rs[k].name;
+    let next = if len(rs[k].why) > 0 || n in t.fns || !(n in now) { t }
+      else {
+        match read_contract(names, seal.module_of(n), n, rs[k].lines) {
+          None => t with { why: put(t.why, n, "its contract in the lock does not read") },
+          Some(f) => t with { fns: put(t.fns, n, now[n] with { pre: f.pre, post: f.post, relax: f.relax, body: match given(f.post, if by_contract { specs } else { set_of([]) }, 0) {
+            Some(e) => if by_contract { tree.ExprBody(e) } else { now[n].body },
+            None => now[n].body,
+          } }) },
+        }
+      };
+    with_contracts(names, now, specs, by_contract, rs, k + 1, next)
+  }
+}
+
+// The functions reached from `todo`: the sealed ones first, then those of the program (a body may call them)
+fn reached(sealed: map<string, tree.FnDecl>, now: map<string, tree.FnDecl>, todo: seq<string>, fuel: nat, seen: set<string>, acc: seq<tree.FnDecl>) -> seq<tree.FnDecl>
+  decreases fuel
+{
+  if fuel == 0 || len(todo) == 0 { acc }
+  else if todo[0] in seen { reached(sealed, now, todo[1..], fuel - 1, seen, acc) }
+  else {
+    let fs: seq<tree.FnDecl> = if todo[0] in sealed { [sealed[todo[0]]] } else if todo[0] in now { [now[todo[0]]] } else { [] };
+    reached(sealed, now, (if len(fs) == 1 { seal.calls_of_fn(fs[0]) } else { [] }) + todo[1..], fuel - 1, add(seen, todo[0]), acc + fs)
+  }
+}
+
+fn library_fns(l: check.Loaded, k: nat, acc: seq<tree.FnDecl>) -> seq<tree.FnDecl>
+  decreases len(l.program.fns) - k
+{
+  if k >= len(l.program.fns) { acc } else { library_fns(l, k + 1, if diff.is_library(l.mods, l.program.fns[k].name) { acc + [l.program.fns[k]] } else { acc }) }
+}
+
+fn without_library(l: check.Loaded, fs: seq<tree.FnDecl>, k: nat, acc: seq<tree.FnDecl>) -> seq<tree.FnDecl>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { without_library(l, fs, k + 1, if diff.is_library(l.mods, fs[k].name) { acc } else { acc + [fs[k]] }) }
+}
+
+fn def_names(rs: seq<Rule>, k: nat, acc: set<string>) -> set<string>
+  decreases len(rs) - k
+{
+  if k >= len(rs) { acc } else { def_names(rs, k + 1, names_in(seal.module_of(rs[k].name), seal.defs(rs[k].lines, 0, []), 0, acc)) }
+}
+
+fn names_in(m: string, ds: seq<seal.Def>, k: nat, acc: set<string>) -> set<string>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc }
+  else { names_in(m, ds, k + 1, add(acc, if len(m) == 0 || strings.find(ds[k].name, ".") >= 0 { ds[k].name } else { m + "." + ds[k].name })) }
+}
+
+fn compared_names(rs: seq<Rule>, k: nat, acc: seq<string>) -> seq<string>
+  decreases len(rs) - k
+{
+  if k >= len(rs) { acc } else { compared_names(rs, k + 1, if len(rs[k].why) == 0 { acc + [rs[k].name] } else { acc }) }
+}
+
+// The program as it was sealed, with the types of today; and the rules, with why some of them are not compared
+struct Before {
+  loaded: check.Loaded,
+  rules: seq<Rule>,
+}
+
+fn with_whys(rs: seq<Rule>, why: map<string, string>, k: nat) -> seq<Rule>
+  decreases len(rs) - k
+{
+  if k >= len(rs) { [] } else { [if len(rs[k].why) == 0 && rs[k].name in why { rs[k] with { why: why[rs[k].name] } } else { rs[k] }] + with_whys(rs, why, k + 1) }
+}
+
+fn before(l: check.Loaded, rs: seq<Rule>, by_contract: bool) -> Before {
+  let now = seal.by_name(l.program.fns, 0, map_of([]));
+  let names = def_names(rs, 0, seal.type_names(l.program.types, 0, seal.fn_names(l.program.fns, 0, set_of([]))));
+  let defs = all_defs(names, rs, 0, Table(map_of([]), map_of([]), map_of([])));
+  let t = with_contracts(names, now, spec_names(l.program.fns, 0, set_of([])), by_contract, rs, 0, defs);
+  let told = with_whys(rs, t.why, 0);
+  let fns = reached(t.fns, now, compared_names(told, 0, []), 100000, set_of([]), []);
+  Before(l with { program: l.program with { fns: library_fns(l, 0, []) + without_library(l, fns, 0, []) } }, told)
+}
+
+// --- as text -----------------------------------------------------------------------------------
+
+fn result_of(rs: seq<diff.Result>, name: string, k: nat) -> option.Option<diff.Result>
+  decreases len(rs) - k
+{
+  if k >= len(rs) { option.None } else if rs[k].name == name { option.Some(rs[k]) } else { result_of(rs, name, k + 1) }
+}
+
+fn is_rule(rs: seq<Rule>, name: string, k: nat) -> bool
+  decreases len(rs) - k
+{
+  k < len(rs) && (rs[k].name == name || is_rule(rs, name, k + 1))
+}
+
+// One result for each rule; then those of the definitions that were rewritten
+fn told(rs: seq<Rule>, xs: seq<diff.Result>, k: nat) -> seq<diff.Result>
+  decreases len(rs) - k
+{
+  if k >= len(rs) { others(rs, xs, 0) }
+  else {
+    let why = if len(rs[k].why) > 0 { rs[k].why } else { "it was not found in both" };
+    [option.value_or(if len(rs[k].why) > 0 { option.None } else { result_of(xs, rs[k].name, 0) }, diff.Result(rs[k].name, diff.Not_compared(why)))] + told(rs, xs, k + 1)
+  }
+}
+
+fn others(rs: seq<Rule>, xs: seq<diff.Result>, k: nat) -> seq<diff.Result>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { (if is_rule(rs, xs[k].name, 0) { [] } else { [xs[k]] }) + others(rs, xs, k + 1) }
+}
+
+fn as_notes(xs: seq<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else {
+    // the first line says whether the contract says something else
+    let at = strings.find(xs[k], ": the contract may say something else");
+    ["    " + (if at < 0 || at > len(xs[k]) { xs[k] } else { xs[k][..at] })] + as_notes(xs, k + 1)
+  }
+}
+
+// `price: the result changes ...` as `price: sealed, and the result changes ...`, then what differs in the text
+fn as_sealed(r: Rule, xs: seq<string>) -> seq<string> {
+  let head = r.name + ": ";
+  if len(xs) == 0 { [] }
+  else if len(r.notes) == 0 { [head + "as sealed"] }
+  else { [if strings.starts_with(xs[0], head) { head + "sealed, and " + xs[0][len(head)..] } else { xs[0] }] + as_notes(r.notes, 0) + xs[1..] }
+}
+
+fn count_changed(rs: seq<Rule>, k: nat) -> nat
+  decreases len(rs) - k
+{
+  if k >= len(rs) { 0 } else { (if len(rs[k].notes) > 0 { 1 } else { 0 }) + count_changed(rs, k + 1) }
+}
+
+fn holds_types(rs: seq<Rule>, k: nat) -> bool
+  decreases len(rs) - k
+{
+  k < len(rs) && (seal.has_types(rs[k].lines, 0) || holds_types(rs, k + 1))
+}
+
+fn ending_lines(rs: seq<Rule>, lock: string, has_types: bool) -> seq<string> {
+  ["", strings.int_to_string(count_changed(rs, 0)) + " of " + strings.int_to_string(len(rs)) + " sealed contract(s) changed (lock: " + lock + ")"]
+    + (if has_types && !holds_types(rs, 0) { ["(the types are those of the program: this lock does not hold them, a new seal will)"] } else { [] })
+    + ["(the contracts are compared, nothing is sealed: quod check says whether the code keeps them)"]
+}
+
+fn is_as_sealed(rs: seq<Rule>, xs: seq<diff.Result>) -> bool {
+  count_changed(rs, 0) == 0 || diff.is_same(xs, 0)
+}
+
+fn with_notes(rs: seq<Rule>, xs: seq<json.Json>, k: nat) -> seq<json.Json>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else {
+    [if k < len(rs) { match xs[k] { JObj(fs) => json.JObj(fs + [("sealed", json.JBool(true)), ("text_changes", json.JArr(as_json(rs[k].notes, 0)))]), _ => xs[k] } } else { xs[k] }]
+      + with_notes(rs, xs, k + 1)
+  }
+}
+
+fn as_json(xs: seq<string>, k: nat) -> seq<json.Json>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [json.JStr(xs[k])] + as_json(xs, k + 1) }
+}
