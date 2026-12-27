@@ -24,6 +24,9 @@ struct Opts {
   seal_fns: seq<string>,
   seal_accept: bool,
   seal_remove: seq<string>,
+  // quod seal: the answer to its question, given in advance; and no comparison before it
+  yes: bool,
+  no_diff: bool,
   headers: seq<(string, string)>,
   allow_hosts: seq<string>,
   allow_programs: seq<(string, string)>,
@@ -36,7 +39,7 @@ struct Opts {
 
 fn no_options() -> Opts {
   Opts(false, option.None, option.None, option.None, false, option.None, option.None, option.None, false, option.None,
-       option.None, option.None, false, option.None, false, false, option.None, [], false, [], [], [], [], option.None,
+       option.None, option.None, false, option.None, false, false, option.None, [], false, [], false, false, [], [], [], option.None,
        false, false, [])
 }
 
@@ -61,7 +64,8 @@ fn options_from(args: seq<string>, k: nat, o: Opts, positional: seq<string>) -> 
 
 // An option alone.
 fn flag(x: string) -> bool {
-  x == "--json" || x == "--require-contracts" || x == "--reverify" || x == "--skip-proofs" || x == "--accept" || x == "--runtime-checks"
+  x == "--json" || x == "--require-contracts" || x == "--reverify" || x == "--skip-proofs" || x == "--accept" || x == "--yes" || x == "--no-diff"
+  || x == "--runtime-checks"
 }
 
 fn flagged(o: Opts, x: string) -> Opts {
@@ -70,6 +74,8 @@ fn flagged(o: Opts, x: string) -> Opts {
   else if x == "--reverify" { o with { reverify: true } }
   else if x == "--skip-proofs" { o with { skip_proofs: true } }
   else if x == "--accept" { o with { seal_accept: true } }
+  else if x == "--yes" { o with { yes: true } }
+  else if x == "--no-diff" { o with { no_diff: true } }
   else { o with { runtime_checks: true } }
 }
 
@@ -203,7 +209,9 @@ fn usage() -> string {
     "  build   check FILE, then generate code (only for a verified program)",
     "  seal    record the contracts of FILE in contracts.lock (a person runs it): check, build, run and mcp then refuse",
     "          a program whose sealed contract changed (--fn NAME to seal those only, --remove NAME, --lock FILE,",
-    "          --accept to seal only the proposals that check proves: stronger contracts written in place of sealed ones)",
+    "          --accept to seal only the proposals that check proves: stronger contracts written in place of sealed ones);",
+    "          before it replaces a sealed rule it says what changes, as diff FILE, and asks (--yes answers in advance,",
+    "          --no-diff does not compare); with no terminal to answer and no --yes, nothing is replaced",
     "  examples  check FILE, then show what each contract says: inputs at the edges of its comparisons, and the result of",
     "          each (--function NAME: more of them, for that function)",
     "  diff OLD NEW   compare the contracts of two versions of a program: say for each function whether its result changes, with inputs",
@@ -214,7 +222,7 @@ fn usage() -> string {
     "          returns last is the exit code;",
     "          quod run FILE --function NAME -- VALUES calls a function that is not a program with one value per",
     "          parameter, written as in Quod (3000 true Gold [1,2]), and prints what it returns",
-    "  mcp     serve check, build, run, examples and the language reference to an AI agent (MCP, stdio)",
+    "  mcp     serve check, build, run, examples, diff and the language reference to an AI agent (MCP, stdio)",
     "  contract FILE CASES --function NAME   evaluate a contract on the arguments and results of a JSON file",
     "  reference [SECTION]   print the language reference (all there is to know to write Quod),",
     "          or one section of it, e.g. quod reference \"Hints and lemmas\"",

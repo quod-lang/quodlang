@@ -139,7 +139,7 @@ fn asked(s: Server, msg: json.Json, method: string, id: json.Json) -> Step {
 }
 
 fn called(msg: json.Json, id: json.Json, name: string) -> Step {
-  if !(name in set_of(["quod_check", "quod_build", "quod_run", "quod_examples", "quod_reference"])) { Say(error(id, -32602, "unknown tool: " + name)) }
+  if !(name in set_of(["quod_check", "quod_build", "quod_run", "quod_examples", "quod_diff", "quod_reference"])) { Say(error(id, -32602, "unknown tool: " + name)) }
   else { Run(Call(id, name, object_at(param(msg, "arguments")), json.get(object_at(param(msg, "_meta")), "progressToken"))) }
 }
 
@@ -673,7 +673,7 @@ fn tool(name: string, description: string, schema: string) -> json.Json {
 // What a client can tell the person before a call. quod_check and quod_build write the proofs of the imported modules in
 // .quod-cache, beside a program given by its path, and quod_build the code in output_dir; no tool reaches the network.
 fn annotations(name: string) -> json.Json {
-  json.JObj([("title", str(title(name))), ("readOnlyHint", json.JRaw(if name == "quod_run" || name == "quod_reference" { "true" } else { "false" })),
+  json.JObj([("title", str(title(name))), ("readOnlyHint", json.JRaw(if name == "quod_run" || name == "quod_diff" || name == "quod_reference" { "true" } else { "false" })),
              ("destructiveHint", json.JRaw("false")), ("idempotentHint", json.JRaw("true")), ("openWorldHint", json.JRaw("false"))])
 }
 
@@ -682,6 +682,7 @@ fn title(name: string) -> string {
   else if name == "quod_build" { "Build a Quod program" }
   else if name == "quod_run" { "Run a Quod function" }
   else if name == "quod_examples" { "Show what Quod contracts say" }
+  else if name == "quod_diff" { "Say what changes in Quod contracts" }
   else { "Read the Quod reference" }
 }
 
@@ -748,6 +749,26 @@ fn examples_tool() -> json.Json {
     + "examples instead of 5\"}}}")
 }
 
+fn diff_tool() -> json.Json {
+  tool("quod_diff",
+    "Say whose result changes between the contracts that a person sealed (contracts.lock) and the program as it is now, "
+    + "or between two versions of a program (old_path): where the result changes, what z3 proved of it, and inputs "
+    + "with the two results. It proves nothing about the code, and seals nothing. Call it before you ask a person to "
+    + "seal a rule again: tell them what changes and what is proved, then let them decide.",
+    "{\"type\": \"object\", \"properties\": {"
+    + "\"path\": {\"type\": \"string\", \"description\": \"The .quod file as it is now: an absolute path, or one "
+    + "relative to the server's working directory\"},\"old_path\": {\"type\": \"string\", \"description\": \"The old "
+    + "version; without it, the contracts sealed in the contracts.lock beside the program\"},"
+    + "\"function\": {\"type\": \"string\", \"description\": \"This function only, with more inputs\"},"
+    + "\"budget\": {\"type\": \"integer\", \"description\": \"Seconds for each question put to z3 (default 30)\"}}"
+    + ",\"required\": [\"path\"]}")
+}
+
+// The answer of quod_diff
+fn diff_answer(s: Server, lines: seq<string>, is_same: bool, functions: json.Json) -> Outcome {
+  Outcome(stamped(s, strings.join(lines, "\n")), json.JObj([("nothing_changes", json.JBool(is_same)), ("functions", functions)]), false)
+}
+
 fn reference_tool() -> json.Json {
   tool("quod_reference",
     "The Quod language reference: syntax, types, contracts, lemmas, verification, completeness, diagnostics, "
@@ -757,7 +778,7 @@ fn reference_tool() -> json.Json {
 }
 
 fn tools() -> json.Json {
-  json.JObj([("tools", json.JArr([check_tool(), build_tool(), run_tool(), examples_tool(), reference_tool()]))])
+  json.JObj([("tools", json.JArr([check_tool(), build_tool(), run_tool(), examples_tool(), diff_tool(), reference_tool()]))])
 }
 
 fn instructions() -> string {

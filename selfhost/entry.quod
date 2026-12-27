@@ -23,6 +23,7 @@ fn main(n: console.Console, f: files.Files, tools: process.Process, guest: proce
       let x = command.run_command(n, f, tools, guest, c, r, w, o, path);
       return (x.0, x.1, x.2);
     }
+    Seal(path) => { return command.seal_command(n, tools, c, f, w, o, path); }
     Mcp => {
       let x = server.serve(n, tools, c, myself(w), args);
       return (x.0, f, 0);

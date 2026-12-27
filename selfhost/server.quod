@@ -429,10 +429,41 @@ fn bad_call(call: mcp.Call) -> string {
   if call.name == "quod_build" { match mcp.build_options(call.args) { Err(why) => why, Ok(_) => "" } } else { "" }
 }
 
+// The answer of quod_diff: the contracts are compared, the program is not checked
+fn differed(p: process.Process, k: clock.Clock, f: files.Files, w: command.World, o: cli.Opts, me: mcp.Server, args: json.Json) -> (process.Process, clock.Clock, files.Files, mcp.Outcome) {
+  let path = option.value_or(mcp.str_arg(args, "path"), "");
+  if path == "" {
+    return (p, k, f, mcp.failed("give the 'path' of the program"));
+  }
+  let budget = mcp.int_arg(args, "budget", 0);
+  let q = o with { json: false, function: mcp.str_arg(args, "function"), budget: if budget > 0 { option.Some(strings.int_to_string(budget)) } else { option.None } };
+  match mcp.str_arg(args, "old_path") {
+    None => {
+      let r = command.with_sealed(p, k, f, w, q, path, option.None);
+      return (r.0, r.1, r.2, difference(me, r.3));
+    }
+    Some(old) => {
+      let r = command.with_file(p, k, f, w, q, old, path);
+      return (r.0, r.1, r.2, difference(me, r.3));
+    }
+  }
+}
+
+fn difference(me: mcp.Server, x: option.Result<command.Compared, command.Out>) -> mcp.Outcome {
+  match x {
+    Err(out) => mcp.failed(command.without_error(strings.join(out.errors + out.lines, "\n"))),
+    Ok(y) => mcp.diff_answer(me, command.compared_lines(y), command.is_same(y), command.compared_json(y)),
+  }
+}
+
 // The answer to a call
 fn worked(c: console.Console, p: process.Process, k: clock.Clock, f: files.Files, w: command.World, o: cli.Opts, me: mcp.Server, call: mcp.Call) -> (console.Console, process.Process, clock.Clock, files.Files, mcp.Outcome) {
   if bad_call(call) != "" {
     return (c, p, k, f, mcp.failed(bad_call(call)));
+  }
+  if call.name == "quod_diff" {
+    let d = differed(p, k, f, w, o, me, call.args);
+    return (c, d.0, d.1, d.2, d.3);
   }
   let g = given_program(f, w, call.args);
   match g.1 {

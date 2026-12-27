@@ -29,7 +29,7 @@ or Rust beside your code.
 
 ## What it adds
 
-- **The tools of `quod mcp`**: `quod_check` proves a program, `quod_build` writes it in Python, C# or Rust, `quod_run`
+- **The tools of `quod mcp`**: `quod_check` proves a program, `quod_diff` says what a change to a sealed rule changes (quod after 1.10), `quod_build` writes it in Python, C# or Rust, `quod_run`
   runs a function on given values, `quod_reference` gives the reference of the language.
 - **A skill**, which Claude loads when a function has to be right in every case.
 - **Questions about what you meant.** A proof does not say whether the contract is the rule you had in mind. For a rule
