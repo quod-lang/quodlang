@@ -1,5 +1,7 @@
 // The compiler in Quod, built to WebAssembly (quodself.wasm), checks a program; z3.wasm answers its
 // queries. This runs in a worker: a check takes from a moment to a minute, and the page stays usable.
+// A message { source, timeout } asks for a check; with `old`, another version of the program, it asks what changes from
+// `old` to `source`, as `quod diff` does: the answer then has `code`, 0 when the report is the JSON of diff (host.rs).
 importScripts("z3.js", "process.js");
 
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -34,13 +36,13 @@ onmessage = async ({ data }) => {
   } };
   inst = await WebAssembly.instantiate(mod, imports);
   Z._z3_reset(0); Z._z3_reset(1);
-  const src = enc.encode(data.source.replaceAll("\u0001", "") + lib);
+  const src = enc.encode(data.source.replaceAll("\u0001", "") + lib + (data.old === undefined ? "" : "\u0001old\u0001" + data.old.replaceAll("\u0001", "")));
   const at = inst.exports.input(src.length); // may grow the memory: take its buffer after
   new Uint8Array(inst.exports.memory.buffer, at, src.length).set(src);
   const output = () => dec.decode(new Uint8Array(inst.exports.memory.buffer, inst.exports.output(), inst.exports.output_len()));
   const t = performance.now();
-  let report;
-  try { inst.exports.check(BigInt(data.timeout)); report = output(); }
-  catch (e) { report = "The checker stopped: " + e + "\n" + output(); }
-  postMessage({ report, ms: Math.round(performance.now() - t) });
+  let report, code;
+  try { code = (data.old === undefined ? inst.exports.check : inst.exports.diff)(BigInt(data.timeout)); report = output(); }
+  catch (e) { code = -1; report = "The checker stopped: " + e + "\n" + output(); }
+  postMessage({ report, code, ms: Math.round(performance.now() - t) });
 };

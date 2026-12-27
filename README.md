@@ -14,7 +14,8 @@ contradicts it stops there.*
 
 > **Status: Quod 1.11.0, a young language that is moving.**
 > [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS; z3 is included), or
-> [try it in the browser](https://quod-lang.github.io/quodlang/playground/).
+> [try it in the browser](https://quod-lang.github.io/quodlang/playground/): write a rule, or
+> [change one and see who pays more](https://quod-lang.github.io/quodlang/diff/).
 > New here? [Your first rule](docs/first-rule.md) takes ten minutes, and starts in the browser.
 > **Feedback and bug reports are what helps it most.**
 

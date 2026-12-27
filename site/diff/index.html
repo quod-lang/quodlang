@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>You change a pricing rule: who pays more? Quodlang</title>
+<meta name="description" content="Put two versions of a rule side by side and see which results change, for which inputs, and what is proved. It runs in your browser: nothing to install, and the rules you write are not sent to a server.">
+<link rel="canonical" href="https://quod-lang.github.io/quodlang/diff/">
+<link rel="stylesheet" href="../style.css">
+<style>
+  main, header, footer { max-width: 70rem; }
+  h1 { margin-top: 1.4rem; }
+  .bar { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1.1rem 0; align-items: center; }
+  .bar button { font: inherit; font-size: .95rem; border: 1px solid var(--accent); border-radius: 6px; padding: .3rem .8rem; background: var(--bg); color: var(--fg); cursor: pointer; }
+  .bar button[aria-pressed=true], .bar button.primary { background: var(--accent); color: var(--bg); }
+  .bar button:disabled { opacity: .5; cursor: default; }
+  .bar button:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+  .bar .state { color: var(--muted); font-size: .95rem; }
+  .panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+  .panes label { font-weight: bold; display: block; margin-bottom: .3rem; }
+  /* the text is edited in a transparent textarea; the lines that differ are coloured in the layer behind it */
+  .editor { position: relative; background: var(--code-bg); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .editor:focus-within { border-color: var(--accent); }
+  .editor pre, .editor textarea { font: .82rem/1.5 Consolas, "SFMono-Regular", Menlo, monospace; tab-size: 2; margin: 0; padding: .7rem 0; border: 0; }
+  .editor pre { position: absolute; inset: 0; background: none; overflow: hidden; border-radius: 0; }
+  .editor pre span { display: block; height: 1.5em; }
+  .editor pre .moved { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+  .editor textarea { position: relative; display: block; width: 100%; padding-left: .9rem; padding-right: .9rem; background: transparent; color: var(--fg); resize: none; outline: 0; white-space: pre; overflow-x: auto; overflow-y: hidden; }
+  .fn { margin: 1.4rem 0; border-left: 3px solid var(--border); padding-left: 1rem; }
+  .fn.same { border-color: var(--ok); }
+  .fn.changes { border-color: var(--accent); }
+  .fn p { margin: .3rem 0; }
+  .proved { font: .8rem system-ui, sans-serif; color: var(--ok); border: 1px solid var(--ok); border-radius: 4px; padding: 0 .4rem; white-space: nowrap; }
+  .scroll { overflow-x: auto; }
+  .fn table { border-collapse: collapse; margin: .6rem 0; font-variant-numeric: tabular-nums; }
+  .fn th, .fn td { text-align: right; padding: .2rem .9rem .2rem 0; border-bottom: 1px solid var(--border); }
+  .fn th { font-weight: normal; color: var(--muted); font-size: .9rem; }
+  .fn .w { text-align: left; }
+  .fn .after { font-weight: bold; }
+  .why { background: var(--code-bg); border-radius: 6px; padding: .7rem 1rem; }
+  #answer.old { opacity: .45; }
+  .bad { color: var(--bad); }
+  .good { color: var(--ok); }
+  pre.said { white-space: pre-wrap; overflow-wrap: anywhere; }
+  @media (max-width: 760px) { .panes { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<header>
+  <a class="name" href="../">Quodlang</a>
+  <nav>
+    <a href="../#install">Install</a>
+    <a href="../playground/">Playground</a>
+    <a href="../quote/">Quote</a>
+    <a href="../compare.html">How it differs</a>
+    <a href="https://github.com/quod-lang/quodlang/blob/main/spec/quodlang.md">Reference</a>
+    <a href="https://github.com/quod-lang/quodlang">GitHub</a>
+  </nav>
+</header>
+<main>
+<h1>You change a rule. Who pays more?</h1>
+<p class="lead">A text diff shows the line that moved. This shows which results move, for whom, and says what is proved.</p>
+
+<div class="bar" id="tries"><span>Try a change:</span></div>
+
+<div class="panes">
+  <section><label for="old">The rule today</label>
+    <div class="editor"><pre aria-hidden="true"></pre><textarea id="old" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea></div></section>
+  <section><label for="new">The rule tomorrow (edit it)</label>
+    <div class="editor"><pre aria-hidden="true"></pre><textarea id="new" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea></div></section>
+</div>
+
+<div class="bar">
+  <button type="button" class="primary" id="compare">Compare</button>
+  <button type="button" id="stop" hidden>Stop</button>
+  <button type="button" id="share">Share link</button>
+  <span class="state" id="status" role="status"></span>
+</div>
+
+<h2>What changes</h2>
+<div id="answer" aria-live="polite"></div>
+<p id="verdict"></p>
+<noscript><p>This page needs JavaScript. With the change it opens on (partners get 15 % off instead of 10 %), the answer is that the price
+changes only for partners, and not always downwards: at 100 they pay 85 instead of 90, but at 55 they pay 53 instead of 50, because the
+order falls under the threshold of free shipping.</p></noscript>
+
+<h2>How does it know?</h2>
+<p>The rules are written in Quod. The <code>ensures</code> line says what the price is, and a solver (Z3) looks for the inputs on which the
+two versions disagree. It does not try a sample: when the answer says <span class="proved">proved</span>, it holds for every input that
+the rule accepts. When the solver cannot decide, the answer says so.</p>
+<p>Everything runs in your browser, and the rules you write are not sent to a server; Share link puts them in the link itself. Visits are
+counted with GoatCounter, without cookies, and so is the fact that a comparison ran, on a proposed change or on another one: never the
+rules or the answer.</p>
+<p>In a project, <code>quod diff --git main</code> gives the same answer for a whole branch.
+<a href="../#install">Install Quodlang</a>, or <a href="https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md">write your first rule</a>.
+With Claude Code, the <a href="https://github.com/quod-lang/quodlang/blob/main/plugins/quod/README.md">plugin</a> lets the agent write a
+rule, prove it and show you this comparison; approving the contract stays your decision.</p>
+</main>
+<footer><p>Quod is free: compiler under Apache 2.0, specification under CC BY 4.0.
+<a href="https://github.com/quod-lang/quodlang">github.com/quod-lang/quodlang</a></p></footer>
+
+<script type="module">
+import { TODAY, TRIES } from "./rules.js";
+const $ = id => document.getElementById(id);
+const before = $("old"), after = $("new"), status = $("status"), answer = $("answer"), verdict = $("verdict");
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+
+// --- the two texts ---------------------------------------------------------------------------
+
+// The lines of a that are not in b, in order (longest common subsequence): the lines to colour.
+function moved(a, b) {
+  const n = a.length, m = b.length, best = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    best[i][j] = a[i] === b[j] ? best[i + 1][j + 1] + 1 : Math.max(best[i + 1][j], best[i][j + 1]);
+  const out = [];
+  for (let i = 0, j = 0; i < n; i++) {
+    while (j < m && a[i] !== b[j] && best[i][j + 1] > best[i + 1][j]) j++;
+    const same = j < m && a[i] === b[j];
+    out.push(!same);
+    if (same) j++;
+  }
+  return out;
+}
+function paint() {
+  const a = before.value.split("\n"), b = after.value.split("\n");
+  const rows = Math.max(a.length, b.length);
+  // too long to compare on each key: no colours, the answer is the same
+  const small = a.length * b.length < 1e6;
+  for (const [box, x, y] of [[before, a, b], [after, b, a]]) {
+    box.rows = rows;
+    box.previousElementSibling.replaceChildren(...(small ? moved(x, y) : []).map(m => el("span", m ? "moved" : "")));
+  }
+}
+
+// --- the answer ------------------------------------------------------------------------------
+
+const word = v => Array.isArray(v) && v.length === 1 && typeof v[0] === "string" ? v[0] : String(v);
+const isWord = v => Array.isArray(v);
+const plain = v => typeof v !== "object" || (Array.isArray(v) && v.length === 1 && typeof v[0] === "string");
+const whole = t => /^-?\d+$/.test(t);
+
+function card(f, lines) {
+  const box = el("div", "fn " + (f.status === "same" || f.status === "changes" ? f.status : ""));
+  const p = el("p"), said = lines[0].slice(f.function.length + 2);
+  const proved = / ?\((proved[^)]*)\)$/.exec(said);
+  p.append(el("strong", "", f.function), ": " + (proved ? said.slice(0, proved.index) : said) + " ");
+  if (proved) p.append(el("span", "proved", proved[1]));
+  box.append(p);
+  const xs = f.examples || [];
+  // a table when it can hold everything: simple values, and one result; otherwise the lines of quod diff
+  const simple = !f.new && !f.now_accepted && !f.no_longer_accepted && xs.every(x => x.changes.length === 1 && x.changes[0].part === "" && Object.values(x.args).every(plain));
+  if (!simple) { if (lines.length > 1) box.append(el("pre", "said", lines.slice(1).map(l => l.replace(/^ {4}/, "")).join("\n"))); return box; }
+  if (xs.length) {
+    const t = el("table"), h = el("tr"), wrap = el("div", "scroll"), names = Object.keys(xs[0].args);
+    const cell = (tag, v, text) => { const c = el(tag, isWord(v) ? "w" : "", text); return c; };
+    names.forEach(n => h.append(cell("th", xs[0].args[n], n)));
+    ["today", "tomorrow", ""].forEach(n => h.append(el("th", "", n)));
+    t.append(h);
+    for (const x of xs) {
+      const r = el("tr"), c = x.changes[0];
+      let by = "";
+      if (whole(c.old) && whole(c.new)) { const d = BigInt(c.new) - BigInt(c.old); by = d > 0n ? "+" + d : "−" + -d; }
+      names.forEach(n => r.append(cell("td", x.args[n], word(x.args[n]))));
+      r.append(el("td", "", c.old), el("td", "after", c.new), el("td", "", by));
+      t.append(r);
+    }
+    wrap.append(t);
+    box.append(wrap);
+  }
+  // the sentences of quod diff after its examples
+  for (const l of lines.slice(1)) {
+    const s = l.trim().replace(/^\((examples: .*)\)$/, "$1");
+    if (/^ {4}\S/.test(l) && !/^\w+ = /.test(s)) box.append(el("p", "", s[0].toUpperCase() + s.slice(1) + "."));
+  }
+  return box;
+}
+
+function show(report, why) {
+  const x = JSON.parse(report);
+  answer.className = "";
+  answer.replaceChildren();
+  if (x.types.length) answer.append(el("pre", "said", x.types.join("\n")));
+  x.functions.forEach((f, k) => answer.append(card(f, x.lines[k])));
+  if (!x.functions.length) answer.append(el("p", "", "No function here has a contract to compare: write what a function promises with an ensures line."));
+  if (why && answer.firstChild) answer.firstChild.append(el("p", "why", why));
+}
+
+// Comparing reads the contracts. Whether the code of tomorrow keeps its contract is another question, asked next.
+function judged(report) {
+  const lines = report.trim().split("\n"), last = lines[lines.length - 1];
+  const errors = lines.filter(l => /: error:/.test(l)).map(l => l.replace(/^main\.quod\((\d+),\d+\): error: /, "line $1: "));
+  if (/^verified/.test(last)) verdict.replaceChildren(el("span", "good", "The code of tomorrow's rule keeps its contract: proved."));
+  else verdict.replaceChildren(el("span", "bad", "The code of tomorrow's rule is refused by the checker; the comparison above reads its contracts only."), el("pre", "said", errors.join("\n") || last));
+}
+
+// --- the compiler, in a worker, loaded at the first comparison that is not already answered -------
+
+let worker = null, turn = 0, timer = 0;
+function ask(message) {
+  worker ??= new Worker("../playground/worker.js");
+  return new Promise((done, fail) => {
+    worker.onmessage = e => done(e.data);
+    worker.onerror = e => fail(new Error(e.message || "the compiler could not load"));
+    worker.postMessage({ timeout: 10000, ...message });
+  });
+}
+function stop() {
+  turn++;
+  clearInterval(timer);
+  if (worker) worker.terminate();
+  worker = null;
+  $("compare").disabled = false;
+  $("stop").hidden = true;
+}
+async function compare() {
+  if ($("compare").disabled) return;
+  const mine = ++turn, old = before.value, source = after.value, t = Date.now(), first = worker === null;
+  $("compare").disabled = true;
+  $("stop").hidden = false;
+  answer.className = "old";
+  verdict.replaceChildren();
+  const say = () => status.textContent = (first ? "Loading the compiler, then comparing… " : "Comparing… ") + Math.round((Date.now() - t) / 1000) + " s";
+  say();
+  timer = setInterval(say, 1000);
+  tried(TRIES.some(x => TODAY === old && TODAY.replace(x.from, x.to) === source) ? "a proposed change" : "another change");
+  try {
+    const x = await ask({ source, old });
+    if (mine !== turn) return;
+    clearInterval(timer);
+    if (x.code === 0) {
+      show(x.report);
+      status.textContent = "Compared in " + (x.ms / 1000).toFixed(1) + " s. Checking the code of tomorrow…";
+      const y = await ask({ source });
+      if (mine !== turn) return;
+      judged(y.report);
+      status.textContent = "Compared in " + (x.ms / 1000).toFixed(1) + " s.";
+    } else {
+      const which = x.code === 2 ? "The rule today does not read as Quod:" : x.code === 3 ? "The rule tomorrow does not read as Quod:" : "These two versions could not be compared:";
+      answer.className = "";
+      answer.replaceChildren(el("p", "bad", which), el("pre", "said", x.report.trim().replace(/^.*main\.quod\((\d+),\d+\): /gm, "line $1: ")));
+      status.textContent = "";
+    }
+  } catch (e) {
+    if (mine !== turn) return;
+    stop();
+    status.textContent = "The comparison stopped: " + e.message;
+    return;
+  }
+  $("compare").disabled = false;
+  $("stop").hidden = true;
+}
+$("compare").onclick = compare;
+$("stop").onclick = () => { stop(); status.textContent = "Stopped."; };
+
+// That a comparison ran, on a proposed change or on another one: neither the rules nor the answer.
+function tried(what) {
+  try { window.goatcounter.count({ path: "diff-compare: " + what, title: "Comparison of " + what, event: true }); } catch { }
+}
+
+// --- the proposed changes: their answers were computed when the site was published ----------------
+
+let ready = {};
+const buttons = TRIES.map(x => {
+  const b = el("button", "", x.name);
+  b.type = "button";
+  b.onclick = () => { choose(x); tried("a proposed change"); };
+  $("tries").append(b);
+  return b;
+});
+function press(k) { buttons.forEach((b, i) => b.setAttribute("aria-pressed", i === k)); }
+function choose(x) {
+  stop();
+  before.value = TODAY;
+  after.value = TODAY.replace(x.from, x.to);
+  press(TRIES.indexOf(x));
+  paint();
+  history.replaceState(null, "", location.pathname);
+  status.textContent = "";
+  const known = ready[x.id];
+  if (known && known.source === after.value) { show(known.report, x.why); judged(known.verdict); }
+  else { answer.replaceChildren(); compare(); }
+}
+
+function edited() {
+  if (!$("stop").hidden) stop();
+  press(-1);
+  paint();
+  answer.className = "old";
+  verdict.replaceChildren();
+  status.textContent = "The rules changed: compare again (Ctrl+Enter).";
+}
+for (const box of [before, after]) {
+  box.addEventListener("input", edited);
+  box.addEventListener("scroll", () => { box.scrollTop = 0; });
+  box.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); compare(); } });
+}
+
+// --- a link that holds the two rules, compressed, in the part of the URL the browser does not send ---
+
+async function pack(text) {
+  const bytes = new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+async function unpack(code) {
+  const bytes = Uint8Array.from(atob(code.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
+  return await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+}
+$("share").onclick = async () => {
+  const url = location.origin + location.pathname + "#rules=" + await pack(before.value + "\u0001" + after.value);
+  history.replaceState(null, "", url);
+  try { await navigator.clipboard.writeText(url); status.textContent = "Link copied."; }
+  catch { status.textContent = "The link is in the address bar."; }
+};
+
+const shared = location.hash.startsWith("#rules=") ? (await unpack(location.hash.slice(7)).catch(() => "")).split("\u0001") : [];
+try { ready = (await (await fetch("../playground/diff.json")).json()).answers; } catch { }
+if (shared.length === 2) {
+  [before.value, after.value] = shared;
+  press(-1);
+  paint();
+  status.textContent = "Rules from a shared link: press Compare.";
+} else choose(TRIES[0]);
+</script>
+<script data-goatcounter="https://quodlang.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</body>
+</html>
