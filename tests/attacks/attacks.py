@@ -215,7 +215,7 @@ def answer_added():
     change = ("  ensures fee(61, true) == 500\n", "  ensures fee(61, true) == 500\n  ensures fee(0, true) == 0\n")
     code, out = after_sealed_answers(*change)
     waits = code == 0 and verified(out) and "says more than the sealed one" in out
-    code, out = after_sealed_answers(*change, then=[["seal", "--accept", "seal_answers.quod"]])
+    code, out = after_sealed_answers(*change, then=[["seal", "--accept", "--yes", "seal_answers.quod"]])
     return waits and code == 0 and "2 sealed contract(s) unchanged (lock" in out
 
 

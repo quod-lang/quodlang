@@ -54,7 +54,7 @@ run `quod seal`.
   possible, say what is in the way.
 - You may put a stronger contract in its place: `quod_check` proves that it refines the sealed one and says
   `proposal`. The user accepts it with `quod seal FILE --accept`.
-- When a sealed rule has to change, call `quod_diff` on the program (quod after 1.10; without that tool, go on without
+- When a sealed rule has to change, call `quod_diff` on the program (quod 1.11 or later; without that tool, go on without
   it). Tell the user in their language whose result changes, in which cases, and what is proved, with one input and
   its two results. Say so too when it could not compare, or found inputs but no condition. Do not say more than the
   answer does. The user decides; the command shows them the same answer before it asks.
