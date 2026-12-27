@@ -335,7 +335,7 @@ fn all_test_fns(ps: seq<Pair>, tests: seq<seq<Test>>, k: nat) -> seq<tree.FnDecl
   decreases len(ps) - k
 {
   if k >= len(ps) || k >= len(tests) { [] }
-  else { (match ps[k].relation { Compared(a, b) => test_fns(a, b, tests[k], 0), _ => [] }) + all_test_fns(ps, tests, k + 1) }
+  else { (match ps[k].relation { Compared(a, b) => test_fns(a, b, tests[k], 0) + gap_fns(a, b, tests[k], 0), _ => [] }) + all_test_fns(ps, tests, k + 1) }
 }
 
 fn joined(old: check.Loaded, new: check.Loaded, name: Wanted, said: Said) -> Joined {
@@ -343,12 +343,13 @@ fn joined(old: check.Loaded, new: check.Loaded, name: Wanted, said: Said) -> Joi
   let new_own = own_names(new, 0, set_of([]));
   let was = seal.by_name(old.program.fns, 0, map_of([]));
   let now = seal.by_name(new.program.fns, 0, map_of([]));
-  let renamed = diff(old_own, same_through(was, old_own, written_same(was, now, sorted(inter(old_own, new_own)), 0, set_of([])), len(old_own) + 1));
+  let as_before = written_same(was, now, sorted(inter(old_own, new_own)), 0, set_of([]));
+  let renamed = diff(old_own, same_through(was, old_own, as_before, len(old_own) + 1));
   let more: seq<Pair> = if is_one(name) { [] } else { rewritten(was, now, old_own, new_own, renamed, new.program.fns, 0) };
   let ps = more + pairs(was, now, old_own, new_own, renamed, new.program.fns, name, 0) + gone(old.program.fns, now, name, 0);
   let fns = all_with_facts(ps, new.program.fns + old_fns(old, renamed, all_names(new.program.fns, 0, set_of([])), 0, []), 0, []);
   let both = new.program with { types: new.program.types + gone_types(old.program.types, new.program.types, 0), fns: fns };
-  let tests = all_tests(Names(seal.by_name(fns, 0, map_of([])), with_ending(sorted(renamed), 0, set_of([])), renamed, said), ps, 0);
+  let tests = all_tests(Names(seal.by_name(fns, 0, map_of([])), with_ending(sorted(renamed), 0, set_of([])), renamed, said, diff(inter(old_own, new_own), as_before), false, set_of([])), ps, 0);
   Joined(both with { fns: fns + questions(ps, 0) }, both with { fns: fns + all_test_fns(ps, tests, 0) }, ps, len(more), tests)
 }
 
@@ -774,6 +775,110 @@ fn searched(d: Duel) -> Told {
   along_edges(d, only_one(t, t.edges, 0) + in_both(t, t.edges, 0), 0, t with { work: 24000000, is_walking: true })
 }
 
+// --- to the edges of the rewritten definitions -------------------------------------------------
+
+// A threshold that was moved may be far below the rule (`price` calls `goods_of`, which calls ...), and no input drawn is
+// exactly on it. How far an input is from it is a function of the program (gap_fns), cheap to compute: it is made
+// smaller, then the two versions are looked at there.
+
+struct Point {
+  args: seq<eval.Value>,
+  gap: int,
+  // what it took to compute it
+  steps: int,
+}
+
+// The gap at an input, the parameters that the requires define computed; -1 when there is none
+fn point(d: Duel, name: string, args: seq<eval.Value>, work: int) -> (Point, int) {
+  if !(name in d.cx.fns) { (Point(args, -1, 0), work - 1) }
+  else {
+    let en = concrete.define(d.cx, d.given, eval.param_env(d.new.params, args, 0, map_of([])), eval.fresh());
+    let full = concrete.values_in(en.env, d.new.params, 0);
+    let r = eval.run(d.cx, 1000000000, d.cx.fns[name], full, eval.fresh());
+    (Point(full, match result_of(r) { Some(v) => (match v { VInt(n) => n, _ => -1 }), None => -1 }, eval.ev_of(r).steps), work - en.ev.steps - eval.ev_of(r).steps - 1)
+  }
+}
+
+fn insert_point(ps: seq<Point>, p: Point, most: nat, k: nat) -> seq<Point>
+  decreases len(ps) - k
+{
+  if k >= most { [] }
+  else if k >= len(ps) { [p] }
+  else if p.gap < ps[k].gap { [p] + ps[k..(if len(ps) < most { len(ps) } else if most - 1 < k { k } else { most - 1 })] }
+  else { [ps[k]] + insert_point(ps, p, most, k + 1) }
+}
+
+// The inputs that are the nearest
+fn nearest(d: Duel, name: string, xs: seq<seq<eval.Value>>, k: nat, work: int, acc: seq<Point>) -> (seq<Point>, int)
+  decreases len(xs) - k
+{
+  if k >= len(xs) || work <= 0 { (acc, work) }
+  else {
+    let p = point(d, name, xs[k], work);
+    nearest(d, name, xs, k + 1, p.1, if p.0.gap < 0 { acc } else { insert_point(acc, p.0, 24, 0) })
+  }
+}
+
+// Each number moved by `by`, then by -by: the first move that comes nearer, in no more than `most` steps. A quantity
+// that is counted unit by unit would grow until the two versions are too long to compute; the price grows instead.
+fn nearer(d: Duel, name: string, p: Point, by: int, most: int, k: nat, work: int) -> (option.Option<Point>, int)
+  decreases 24 - k
+{
+  if k >= 24 || k >= 2 * count_all(100, p.args, 0) || work <= 0 { (option.None, work) }
+  else {
+    let q = point(d, name, moved_all(100, p.args, 0, k / 2, if k % 2 == 0 { by } else { -by }), work);
+    if 0 <= q.0.gap && q.0.gap < p.gap && q.0.steps <= most { (option.Some(q.0), q.1) } else { nearer(d, name, p, by, most, k + 1, q.1) }
+  }
+}
+
+fn approached(d: Duel, name: string, p: Point, by: int, most: int, moves: nat, work: int) -> (Point, int)
+  decreases moves
+{
+  if moves == 0 || by <= 0 || p.gap <= 0 || work <= 0 { (p, work) }
+  else {
+    let r = nearer(d, name, p, by, most, 0, work);
+    match r.0 {
+      None => approached(d, name, p, by / 2, most, moves - 1, r.1),
+      Some(q) => approached(d, name, q, by * 2, most, moves - 1, r.1),
+    }
+  }
+}
+
+// The two versions at each point once it is as near as it can be, and one step around it
+fn at_points(d: Duel, name: string, ps: seq<Point>, k: nat, t: Told) -> Told
+  decreases len(ps) - k
+{
+  if k >= len(ps) || t.work <= 0 { t }
+  else {
+    let a = approached(d, name, ps[k], 64, 2 * ps[k].steps + 200, 60, t.work);
+    at_points(d, name, ps, k + 1, if a.0.gap > 1 { t with { work: a.1 } } else { around(d, a.0.args, 0, tried(d, a.0.args, true, t with { work: a.1 }).0) })
+  }
+}
+
+fn around(d: Duel, args: seq<eval.Value>, k: nat, t: Told) -> Told
+  decreases 8 - k
+{
+  if k >= 8 || k >= 2 * count_all(100, args, 0) || t.work <= 0 { t }
+  else { around(d, args, k + 1, tried(d, moved_all(100, args, 0, k / 2, if k % 2 == 0 { 1 } else { -1 }), true, t).0) }
+}
+
+fn at_gaps(d: Duel, ts: seq<Test>, k: nat, t: Told) -> Told
+  decreases len(ts) - k
+{
+  if k >= len(ts) || t.work <= 0 { t }
+  // the contrary of a comparison has the same edge
+  else if !option.is_some(ts[k].gap) || ts[k].op == ">=" || ts[k].op == ">" || ts[k].op == "!=" { at_gaps(d, ts, k + 1, t) }
+  else {
+    let n = nearest(d, gap_name(ts[k]), t.still + args_of(t.changing, 0, []), 0, t.work, []);
+    at_gaps(d, ts, k + 1, at_points(d, gap_name(ts[k]), n.0, 0, t with { work: n.1 }))
+  }
+}
+
+fn searched_near(d: Duel, ts: seq<Test>) -> Told {
+  let t = searched(d);
+  if len(t.changing) >= 30 { t } else { at_gaps(d, ts, 0, t with { work: 12000000, is_walking: true }) }
+}
+
 // --- what is found -----------------------------------------------------------------------------
 
 fn shows(xs: seq<Both>, change: string, k: nat) -> bool
@@ -852,7 +957,7 @@ fn found(cx: eval.Cx, p: Pair, ts: seq<Test>, most: nat) -> Finding {
         Some(f) =>
           match values.find_fn(values_of(cx), b.name, 0) {
             None => Not_compared("it is not in the joined program"),
-            Some(g) => if uses_capability(g.params) { Not_compared("it uses a capability") } else { of_search(cx, ts, searched(Duel(cx with { checking: true, limit: 30000 }, f, g, concrete.defined(cx.data, g))), most) },
+            Some(g) => if uses_capability(g.params) { Not_compared("it uses a capability") } else { of_search(cx, ts, searched_near(Duel(cx with { checking: true, limit: 30000 }, f, g, concrete.defined(cx.data, g)), ts), most) },
           },
       },
   }
@@ -930,6 +1035,12 @@ struct Test {
   tail: string,
   // it speaks of no definition that is not the same in the two files
   is_neutral: bool,
+  // it is written in a definition that was rewritten: the change is likely to be at its edge
+  is_near: bool,
+  // `cap(o.goods) is not the same`: true to say, but it tells less than a comparison
+  is_site: bool,
+  // how far its two sides are, for numbers; -1 in another case
+  gap: option.Option<tree.Expr>,
 }
 
 // The branch of a `match` that a comparison is in
@@ -1067,24 +1178,24 @@ fn fresh_arm(given: set<string>, a: tree.Arm) -> tree.Arm {
   if xs == a.binders { a } else { a with { binders: xs, body: replaced(renamings(a.binders, name_exprs(xs, a, 0), 0, map_of([])), 1000, a.body) } }
 }
 
-// The arms with false everywhere but in one
-fn only_arm(arms: seq<tree.Arm>, at: nat, body: tree.Expr, k: nat) -> seq<tree.Arm>
+// The arms with `other` everywhere but in one
+fn only_arm(arms: seq<tree.Arm>, at: nat, body: tree.Expr, other: tree.Expr, k: nat) -> seq<tree.Arm>
   decreases len(arms) - k
 {
   if k >= len(arms) { [] }
   else {
-    [if k == at { arms[k] with { body: body } } else { arms[k] with { binders: no_names(arms[k].binders, 0), body: tree.Expr(tree.EBool(false), body.start, body.stop) } }]
-      + only_arm(arms, at, body, k + 1)
+    [if k == at { arms[k] with { body: body } } else { arms[k] with { binders: no_names(arms[k].binders, 0), body: other } }]
+      + only_arm(arms, at, body, other, k + 1)
   }
 }
 
-fn under(bs: seq<Branch>, e: tree.Expr) -> tree.Expr
+fn under(bs: seq<Branch>, e: tree.Expr, other: tree.Expr) -> tree.Expr
   decreases len(bs)
 {
   if len(bs) == 0 { e }
   else {
     let b = bs[len(bs) - 1];
-    under(bs[..len(bs) - 1], tree.Expr(tree.EMatch(b.subject, only_arm(b.arms, b.at, e, 0)), e.start, e.stop))
+    under(bs[..len(bs) - 1], tree.Expr(tree.EMatch(b.subject, only_arm(b.arms, b.at, e, other, 0)), e.start, e.stop), other)
   }
 }
 
@@ -1143,6 +1254,11 @@ struct Names {
   old: set<string>,
   new: set<string>,
   said: Said,
+  // those whose own text is not the same, under their name of the new file
+  rewritten: set<string>,
+  // while a definition is read: whether it was rewritten, and those that it is in
+  is_near: bool,
+  inside: set<string>,
 }
 
 fn speaks_of_result(e: tree.Expr) -> bool {
@@ -1151,18 +1267,40 @@ fn speaks_of_result(e: tree.Expr) -> bool {
 
 // A test in the bag, unless it is there, speaks of the result, or mixes the two files
 fn put_test(n: Names, f: tree.FnDecl, bs: seq<Branch>, op: string, a: tree.Expr, b: tree.Expr, e: tree.Expr, bag: Bag) -> Bag {
-  let whole = under(bs, e);
+  let whole = under(bs, e, at_of(f, tree.EBool(false)));
   let calls = seal.calls_in(1000, whole);
   let is_old = calls_any(calls, n.old, 0);
   let is_new = calls_any(calls, n.new, 0);
   let tail = branches_text(said_once(bs, 0), 0) + (if is_old { " in " + n.said.old } else if is_new { " in " + n.said.new } else { "" });
   let text = text_of(e) + tail;
-  if len(bag.tests) >= 120 || text in bag.texts || (is_old && is_new) || speaks_of_result(whole) { bag }
+  if len(bag.tests) >= (if n.is_near { 180 } else { 120 }) || text in bag.texts || (is_old && is_new) || speaks_of_result(whole) { bag }
   else {
     bag with {
       tests: bag.tests + [Test(f.name + "__test" + strings.int_to_string(len(bag.tests)), whole, op, without(text_of(a), ending(), 0), without(text_of(b), ending(), 0),
-                               without(text_of(e), ending(), 0), without(tail, ending(), 0), !is_old && !is_new)],
+                               without(text_of(e), ending(), 0), without(tail, ending(), 0), !is_old && !is_new, n.is_near, false,
+                               if n.is_near && is_comparison(op) { option.Some(under(bs, distance(f, a, b), at_of(f, tree.EInt(-1)))) } else { option.None })],
       texts: add(bag.texts, text),
+    }
+  }
+}
+
+fn distance(f: tree.FnDecl, a: tree.Expr, b: tree.Expr) -> tree.Expr {
+  at_of(f, tree.EIf(at_of(f, tree.EBinary(">=", a, b)), at_of(f, tree.EBinary("-", a, b)), at_of(f, tree.EBinary("-", b, a))))
+}
+
+// That a rewritten definition does not give the same there: `cap(o.goods) is not the same`
+fn put_site(n: Names, f: tree.FnDecl, bs: seq<Branch>, g: string, xs: seq<tree.Expr>, bag: Bag) -> Bag {
+  let name = without(g, ending(), 0);
+  let here = at_of(f, tree.ECall(name, xs));
+  let whole = under(bs, at_of(f, tree.EBinary("!=", at_of(f, tree.ECall(name + ending(), xs)), here)), at_of(f, tree.EBool(false)));
+  let calls = seal.calls_all(1000, xs, 0);
+  let tail = branches_text(said_once(bs, 0), 0) + (if calls_any(calls, n.old, 0) { " in " + n.said.old } else if calls_any(calls, n.new, 0) { " in " + n.said.new } else { "" });
+  let head = without(text_of(here), ending(), 0) + " is not the same";
+  if !(name in n.rewritten) || len(bag.tests) >= 180 || (head + tail) in bag.texts || speaks_of_result(whole) { bag }
+  else {
+    bag with {
+      tests: bag.tests + [Test(f.name + "__test" + strings.int_to_string(len(bag.tests)), whole, "", head, head, head, without(tail, ending(), 0), false, true, true, option.None)],
+      texts: add(bag.texts, head + tail),
     }
   }
 }
@@ -1188,7 +1326,7 @@ fn both_tests(n: Names, f: tree.FnDecl, bs: seq<Branch>, e: tree.Expr, bag: Bag)
 fn tests_in(n: Names, f: tree.FnDecl, deep: nat, fuel: nat, bs: seq<Branch>, e: tree.Expr, bag: Bag) -> Bag
   decreases fuel, 0
 {
-  if fuel == 0 || len(bag.tests) >= 120 { bag }
+  if fuel == 0 || len(bag.tests) >= 180 { bag }
   else {
     match e.kind {
       EBinary(op, a, b) =>
@@ -1230,20 +1368,45 @@ fn tests_call(n: Names, f: tree.FnDecl, deep: nat, fuel: nat, bs: seq<Branch>, e
   decreases fuel, 1, 0
 {
   let key = text_of(e) + branches_text(bs, 0);
-  if !(g in n.fns) || strings.find(g, ".") >= 0 || key in bag.calls { bag }
+  if !(g in n.fns) || strings.find(g, ".") >= 0 || key in bag.calls || g in n.inside { bag }
   else {
     let d = n.fns[g];
-    let told = (if d.ret == tree.TyBool { both_tests(n, f, bs, e, bag) } else { bag });
+    let told = put_site(n, f, bs, g, xs, if d.ret == tree.TyBool { both_tests(n, f, bs, e, bag) } else { bag });
+    let within = n with { is_near: without(g, ending(), 0) in n.rewritten, inside: add(n.inside, g) };
     let next = told with { calls: add(told.calls, key) };
     match d.body {
       StmtBody(_) => next,
-      ExprBody(x) => if deep == 0 { next } else { tests_in(n, f, deep - 1, fuel, bs, replaced(with_args(d.params, xs, 0, map_of([])), 1000, x), next) },
+      ExprBody(x) => if deep == 0 { next } else { tests_in(within, f, deep - 1, fuel, bs, replaced(with_args(d.params, xs, 0, map_of([])), 1000, x), next) },
     }
   }
 }
 
 fn tests_of(n: Names, old: tree.FnDecl, new: tree.FnDecl) -> seq<Test> {
-  tests_all(n, new, 6, 200, [], facts(old) + facts(new), 0, Bag([], set_of([]), set_of([]))).tests
+  let ts = tests_all(n with { is_near: new.name in n.rewritten, inside: set_of([old.name, new.name]) }, new, 6, 200, [], facts(old) + facts(new), 0, Bag([], set_of([]), set_of([]))).tests;
+  near_ones(ts, true, 0) + near_ones(ts, false, 0)
+}
+
+fn near_ones(ts: seq<Test>, is_near: bool, k: nat) -> seq<Test>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] } else { (if ts[k].is_near == is_near { [ts[k]] } else { [] }) + near_ones(ts, is_near, k + 1) }
+}
+
+// The distances of the tests, to be run
+fn gap_name(t: Test) -> string {
+  t.name + "_gap"
+}
+
+fn gap_fns(old: tree.FnDecl, new: tree.FnDecl, ts: seq<Test>, k: nat) -> seq<tree.FnDecl>
+  decreases len(ts) - k
+{
+  if k >= len(ts) { [] }
+  else {
+    (match ts[k].gap {
+       Some(e) => [question(new, gap_name(ts[k]), [], old.pre + new.pre, []) with { is_lemma: false, ret: tree.TyInt, body: tree.ExprBody(e) }],
+       None => [],
+     }) + gap_fns(old, new, ts, k + 1)
+  }
 }
 
 // The tests as functions of the joined program: this is how they are typed, run and proved
@@ -1400,10 +1563,12 @@ struct Where {
   only: bool,
   always: bool,
   by_steady: bool,
+  // the rewritten definitions that do not give the same exactly there: a step for the proofs
+  through: seq<Test>,
 }
 
 fn nowhere() -> Where {
-  Where([], false, false, [], false, false, false)
+  Where([], false, false, [], false, false, false, [])
 }
 
 fn args_of(xs: seq<Both>, k: nat, acc: seq<seq<eval.Value>>) -> seq<seq<eval.Value>>
@@ -1430,13 +1595,28 @@ fn steady_of(xs: seq<Both>, ds: seq<Delta>, k: nat) -> seq<Delta>
   else { (if ds[k].by != 0 && is_plain(ds[k].place) && is_steady(xs, ds[k], 0) { [ds[k]] } else { [] }) + steady_of(xs, ds, k + 1) }
 }
 
+fn by_kind(cs: seq<Candidate>, is_site: bool, k: nat) -> seq<Candidate>
+  decreases len(cs) - k
+{
+  if k >= len(cs) { [] } else { (if cs[k].test.is_site == is_site { [cs[k]] } else { [] }) + by_kind(cs, is_site, k + 1) }
+}
+
+// What the tests picked among these leave of the inputs where nothing changes
+fn rest_of(cs: seq<Candidate>, all: nat) -> set<int> {
+  rest_after(cs, picked(cs, numbers_to(all, 0, set_of([])), all, []), numbers_to(all, 0, set_of([])), 0)
+}
+
 fn where_of(cx: eval.Cx, ts: seq<Test>, t: Told) -> Where {
   if len(t.changing) < 8 { nowhere() }
   else {
     let all = len(t.still);
-    let cs = candidates(cx, ts, args_of(t.changing, 0, []), t.still, 0, 10000000, []);
-    let kept = picked(cs, numbers_to(all, 0, set_of([])), all, []);
-    Where(kept, all == 0, len(rest_after(cs, kept, numbers_to(all, 0, set_of([])), 0)) == 0, steady_of(t.changing, t.changing[0].deltas, 0), false, false, false)
+    let every = candidates(cx, ts, args_of(t.changing, 0, []), t.still, 0, 10000000, []);
+    let plain = by_kind(every, false, 0);
+    let sites = by_kind(every, true, 0);
+    // that a definition does not give the same is said when nothing plainer leaves out the inputs where nothing changes
+    let cs = if len(rest_of(plain, all)) > 0 && len(rest_of(every, all)) == 0 { every } else { plain };
+    Where(picked(cs, numbers_to(all, 0, set_of([])), all, []), all == 0, len(rest_of(cs, all)) == 0, steady_of(t.changing, t.changing[0].deltas, 0), false, false, false,
+          if len(cs) == len(every) || len(rest_of(sites, all)) > 0 { [] } else { picked(sites, numbers_to(all, 0, set_of([])), all, []) })
   }
 }
 
@@ -1460,6 +1640,19 @@ fn own_args(f: tree.FnDecl, k: nat) -> seq<tree.Expr>
   decreases len(f.params) - k
 {
   if k >= len(f.params) { [] } else { [at_of(f, tree.EVar(f.params[k].name))] + own_args(f, k + 1) }
+}
+
+fn step_name(f: string) -> string {
+  f + "__step"
+}
+
+// Where the tests hold the definitions rewritten do not give the same, or the contrary: said with nothing of the
+// results, it is easy to prove, and what follows then speaks of these definitions alone
+fn step(old: tree.FnDecl, new: tree.FnDecl, ts: seq<Test>, through: seq<Test>, is_there: bool) -> tree.FnDecl {
+  let from = all_of(new, test_calls(new, ts, 0), 0);
+  let to = all_of(new, test_calls(new, through, 0), 0);
+  if is_there { question(new, step_name(new.name), [], old.pre + new.pre + [from], [to]) }
+  else { question(new, step_name(new.name), [], old.pre + new.pre + [at_of(new, tree.EUnary("!", from))], [at_of(new, tree.EUnary("!", to))]) }
 }
 
 fn elsewhere(old: tree.FnDecl, new: tree.FnDecl, ts: seq<Test>) -> tree.FnDecl {
@@ -1495,16 +1688,25 @@ fn there(old: tree.FnDecl, new: tree.FnDecl, ts: seq<Test>, ds: seq<Delta>) -> t
 }
 
 // A program with a lemma and the tests that it calls
-fn with_lemma(p: tree.Program, r: Relation, ts: seq<Test>, lemma_fn: tree.FnDecl) -> tree.Program {
-  match r { Compared(a, b) => p with { fns: p.fns + test_fns(a, b, ts, 0) + [lemma_fn] }, _ => p }
+// The lemma, and the step that leads to it when there is one
+fn with_lemma(p: tree.Program, r: Relation, ts: seq<Test>, through: seq<Test>, is_there: bool, lemma_fn: tree.FnDecl) -> tree.Program {
+  match r {
+    Compared(a, b) => p with { fns: p.fns + test_fns(a, b, ts + through, 0) + (if len(through) == 0 { [] } else { [step(a, b, ts, through, is_there)] }) + [lemma_fn] },
+    _ => p,
+  }
 }
 
-fn elsewhere_program(j: Joined, r: Relation, ts: seq<Test>) -> tree.Program {
-  match r { Compared(a, b) => with_lemma(j.program, r, ts, elsewhere(a, b, ts)), _ => j.program }
+fn with_pre(f: tree.FnDecl, more: seq<tree.Expr>) -> tree.FnDecl {
+  f with { pre: f.pre + more }
 }
 
-fn there_program(j: Joined, r: Relation, ts: seq<Test>, ds: seq<Delta>) -> tree.Program {
-  match r { Compared(a, b) => with_lemma(j.program, r, ts, there(a, b, ts, ds)), _ => j.program }
+// With the step alone the tests are left out of the lemma: which of the two z3 finds easier depends on the rules
+fn elsewhere_program(j: Joined, r: Relation, ts: seq<Test>, through: seq<Test>, step_alone: bool) -> tree.Program {
+  match r { Compared(a, b) => with_lemma(j.program, r, ts, through, false, with_pre(elsewhere(a, b, if step_alone { through } else { ts }), if step_alone || len(through) == 0 { [] } else { [at_of(b, tree.EUnary("!", all_of(b, test_calls(b, through, 0), 0)))] })), _ => j.program }
+}
+
+fn there_program(j: Joined, r: Relation, ts: seq<Test>, ds: seq<Delta>, through: seq<Test>) -> tree.Program {
+  match r { Compared(a, b) => with_lemma(j.program, r, ts, through, true, with_pre(there(a, b, ts, ds), test_calls(b, through, 0))), _ => j.program }
 }
 
 fn where_in(f: Finding) -> Where {

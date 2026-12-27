@@ -25,7 +25,7 @@ SWAPPED = SEALED.replace("left: int, shipping: int", "shipping: int, left: int")
 CASES = {
     "same": (SEALED, 0, "price: as sealed", None),
     "ship": (text("../ship.quod"), 1, "price: sealed, and the result changes when 250 <= left_of(o) < 300, and only then (proved)", None),
-    "cap": (text("../cap.quod"), 1, "price: sealed, and the result changes only when is_over(o) in the sealed rule (proved)", None),
+    "cap": (text("../cap.quod"), 1, "price: sealed, and the result changes when is_over(o) in the sealed rule and cap(o.goods) is not the same, and only then (proved)", None),
     "slip": (text("../slip.quod"), 1, "price: sealed, and the result changes when o.day == last where o.code is Coded(_, last), and only then (proved)", None),
     "rewrite": (text("../rewrite.quod"), 0, "price: sealed, and nothing changes (proved for every input)", None),
     "swapped": (SWAPPED, 1, "price: sealed, and not compared: the type Sums is not the one that was sealed", (0, "price: as sealed")),

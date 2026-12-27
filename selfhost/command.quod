@@ -944,18 +944,34 @@ fn placed(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.J
   let mut d = c;
   let mut g = f;
   let mut ts = w.tests;
+  let mut through = w.through;
   let mut only = false;
   // at most twice: with the tests found, then with the first alone
   let mut left: nat = if len(ts) > 1 { 2 } else { len(ts) };
   while left > 0 && !only
     decreases left
   {
-    let prog = diff.elsewhere_program(j, x.relation, ts);
+    // the step first; without it when it is not proved
+    if len(through) > 0 {
+      let s = is_proved(q, d, g, y, diff.elsewhere_program(j, x.relation, ts, through, false), diff.step_name(x.name), budget);
+      q = s.0;
+      d = s.1;
+      g = s.2;
+      if !s.3 { through = []; }
+    }
+    let prog = diff.elsewhere_program(j, x.relation, ts, through, false);
     let r = is_proved(q, d, g, y, prog, diff.elsewhere_name(x.name), budget);
     q = r.0;
     d = r.1;
     g = r.2;
     only = r.3;
+    if !only && len(through) > 0 {
+      let s = is_proved(q, d, g, y, diff.elsewhere_program(j, x.relation, ts, through, true), diff.elsewhere_name(x.name), budget);
+      q = s.0;
+      d = s.1;
+      g = s.2;
+      only = s.3;
+    }
     let mut i: nat = 0;
     while i < len(ts) && only
       decreases len(ts) - i
@@ -968,7 +984,10 @@ fn placed(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.J
       i = i + 1;
     }
     left = left - 1;
-    if !only { ts = if left == 1 && len(ts) > 1 { ts[..1] } else { [] }; }
+    if !only {
+      ts = if left == 1 && len(ts) > 1 { ts[..1] } else { [] };
+      through = [];
+    }
   }
   if !only && !w.is_everywhere {
     return (q, d, g, w with { only: false });
@@ -976,10 +995,17 @@ fn placed(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.J
   if !w.is_exact || len(ts) < len(w.tests) {
     return (q, d, g, w with { tests: ts, only: only });
   }
+  if len(through) > 0 {
+    let s = is_proved(q, d, g, y, diff.there_program(j, x.relation, ts, [], through), diff.step_name(x.name), budget);
+    q = s.0;
+    d = s.1;
+    g = s.2;
+    if !s.3 { through = []; }
+  }
   let mut always = false;
   let mut steady = false;
   if len(w.steady) > 0 {
-    let r = is_proved(q, d, g, y, diff.there_program(j, x.relation, ts, w.steady), diff.there_name(x.name), budget);
+    let r = is_proved(q, d, g, y, diff.there_program(j, x.relation, ts, w.steady, through), diff.there_name(x.name), budget);
     q = r.0;
     d = r.1;
     g = r.2;
@@ -987,7 +1013,7 @@ fn placed(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.J
     always = r.3;
   }
   if !always {
-    let r = is_proved(q, d, g, y, diff.there_program(j, x.relation, ts, []), diff.there_name(x.name), budget);
+    let r = is_proved(q, d, g, y, diff.there_program(j, x.relation, ts, [], through), diff.there_name(x.name), budget);
     q = r.0;
     d = r.1;
     g = r.2;
@@ -1030,7 +1056,7 @@ fn settled(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.
       }
     }
     let place = if is_tired { diff.nowhere() } else { diff.where_in(said) };
-    let w = placed(q, d, g, y, j, j.pairs[k], place, if budget < 10 && budget > 0 { budget } else { 10 });
+    let w = placed(q, d, g, y, j, j.pairs[k], place, if 0 < budget && budget < 3 { 1 } else { budget / 3 });
     is_tired = is_tired || (len(place.tests) > 0 && !w.3.only);
     q = w.0;
     d = w.1;

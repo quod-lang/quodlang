@@ -181,7 +181,7 @@
  ],
  "diff tests/diff/old.quod tests/diff/cap.quod": [
   1,
-  "price: the result changes only when is_over(o) in the old file (proved)\n    o = Order(client: Loyal, code: Coded(Amount(100), 11), goods: 23, day: 2)\n        code_off  4   ->  5\n        left      19  ->  18\n        total     34  ->  33\n    o = Order(client: Loyal, code: Coded(Amount(66), 11), goods: 375, day: 2)\n        fate      Capped  ->  Applied\n        code_off  64      ->  66\n        left      300     ->  298\n        shipping  0       ->  15\n        total     300     ->  313\n    total is lower for some inputs and higher for others\n\ncap: the result changes\n    goods = 100\n        result  20  ->  25\n    (examples: other inputs may change in other ways)\n\n(the contracts are compared: quod check, on each file, says whether the code keeps them)\n"
+  "price: the result changes when is_over(o) in the old file and cap(o.goods) is not the same, and only then (proved)\n    o = Order(client: Loyal, code: Coded(Amount(100), 11), goods: 23, day: 2)\n        code_off  4   ->  5\n        left      19  ->  18\n        total     34  ->  33\n    o = Order(client: Loyal, code: Coded(Amount(66), 11), goods: 375, day: 2)\n        fate      Capped  ->  Applied\n        code_off  64      ->  66\n        left      300     ->  298\n        shipping  0       ->  15\n        total     300     ->  313\n    total is lower for some inputs and higher for others\n\ncap: the result changes\n    goods = 100\n        result  20  ->  25\n    (examples: other inputs may change in other ways)\n\n(the contracts are compared: quod check, on each file, says whether the code keeps them)\n"
  ],
  "diff tests/diff/old.quod tests/diff/rewrite.quod": [
   0,

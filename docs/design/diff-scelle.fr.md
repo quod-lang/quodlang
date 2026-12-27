@@ -23,7 +23,7 @@ La même commande que pour deux fichiers, sans l'ancien :
 ```
 quod diff rules.quod
 
-price: sealed, and the result changes only when is_over(o) in the sealed rule (proved)
+price: sealed, and the result changes when is_over(o) in the sealed rule and cap(o.goods) is not the same, and only then (proved)
     the definition of `cap`, which the contract calls, changed
     o = Order(client: Loyal, code: Coded(Amount(66), 11), goods: 375, day: 2)
         fate      Capped  ->  Applied

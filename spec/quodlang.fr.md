@@ -669,7 +669,7 @@ Les lemmes ne sont pas classés : leur `ensures` est ce qu'ils prouvent.
 ```
 quod diff old.quod new.quod
 
-price: the result changes only when is_over(o) in the old file (proved)
+price: the result changes when is_over(o) in the old file and cap(o.goods) is not the same, and only then (proved)
     o = Order(client: Loyal, code: Coded(Amount(66), 11), goods: 375, day: 2)
         fate      Capped  ->  Applied
         code_off  64      ->  66
@@ -693,12 +693,12 @@ price: the result changes when 250 <= left_of(o) < 300, and only then (proved)
 
 Chaque fonction qui a un `ensures` est dite, puis chaque définition réécrite. Une fonction a l'une de ces réponses :
 
-- **the result changes** (ou les entrées qu'elle accepte), avec des entrées, et chaque partie des deux résultats qui n'est pas la même. Les entrées sont cherchées près des comparaisons des deux versions. Ce sont des exemples : la liste de ce qui change n'est pas complète.
+- **the result changes** (ou les entrées qu'elle accepte), avec des entrées, et chaque partie des deux résultats qui n'est pas la même. Les entrées sont cherchées près des comparaisons des deux versions, et aux seuils des définitions réécrites, même quand `price` ne les atteint que par plusieurs autres. Ce sont des exemples : la liste de ce qui change n'est pas complète.
   - `only when C` : z3 a prouvé que le résultat est le même pour toute autre entrée que les deux versions acceptent. Il peut rester le même pour certaines entrées où C est vraie.
   - `when C, and only then` : il a prouvé aussi que le résultat change toujours là où C est vraie. Un montant suivi de `always` est prouvé de la même façon.
   - `(examples: other inputs may change in other ways)` : aucune condition n'a été trouvée, ou aucune n'a été prouvée.
 
-  Une condition est faite de trois comparaisons au plus, prises dans les deux contrats. `in the old file` et `in the new file` disent de quelle définition il s'agit quand elle n'est pas la même dans les deux.
+  Une condition est faite de trois comparaisons au plus, prises dans les deux contrats. Quand aucune comparaison ne sépare les entrées, la définition réécrite est nommée : `cap(o.goods) is not the same`. `in the old file` et `in the new file` disent de quelle définition il s'agit quand elle n'est pas la même dans les deux.
 - **nothing changes** : le contrat et les définitions qu'il utilise sont les mêmes, ou z3 a prouvé que les deux contrats donnent le même résultat pour toute entrée que les deux acceptent, et acceptent les mêmes entrées.
 - **not decided** : aucune entrée trouvée, et rien n'est prouvé.
 - **not compared** : la signature n'est pas la même, le contrat est `loose`, ou la fonction utilise une capacité.
@@ -708,7 +708,7 @@ Ce sont les contrats qui sont comparés : une boucle écrite autrement n'est pas
 **`quod diff rules.quod`, sans ancien fichier, compare le programme avec la règle qu'une personne a scellée** : les contrats et les définitions sont relus dans `contracts.lock` (ou `--lock FICHIER`). Chaque fonction scellée est dite, avec ce qui a changé dans le texte :
 
 ```
-price: sealed, and the result changes only when is_over(o) in the sealed rule (proved)
+price: sealed, and the result changes when is_over(o) in the sealed rule and cap(o.goods) is not the same, and only then (proved)
     the definition of `cap`, which the contract calls, changed
     ...
 
