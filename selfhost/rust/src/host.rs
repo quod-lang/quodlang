@@ -69,7 +69,7 @@ pub extern "C" fn check(timeout_ms: i64) -> i32 {
     }
     let src = check::Sources { path: chars("main.quod"), text: chars(fields[0]), local, library };
     let settings = check::Settings { timeout: Int::from(timeout_ms), budget: Int::from(0), require_contracts: false, only: option::Option__string::None,
-        cache: option::Option__string::None, version: Seq::new(), windows: false, skip_proofs: false, z3_missing: false, lock: option::Option__check__Lock::None };
+        cache: option::Option__string::None, version: Seq::new(), windows: false, skip_proofs: false, skip_runs: false, z3_missing: false, lock: option::Option__check__Lock::None };
     // WebAssembly has no clock: no time passes there, so no budget
     let still = clock::Clock::with(Rc::new(|| 0), Rc::new(|| 0));
     let r = check::whole(&programs(), &still, &files::Files::unrooted(), &src, &settings).3;
