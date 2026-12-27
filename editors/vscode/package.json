@@ -1,0 +1,48 @@
+{
+  "name": "quodlang",
+  "displayName": "Quodlang",
+  "description": "Rules proved for every input, in your editor: what breaks a contract, what a contract leaves open, and which results change when you change a rule. Quod and Z3 are included.",
+  "version": "0.1.0",
+  "publisher": "quod-lang",
+  "license": "Apache-2.0",
+  "icon": "icon.png",
+  "homepage": "https://quod-lang.github.io/quodlang/",
+  "repository": { "type": "git", "url": "https://github.com/quod-lang/quodlang.git", "directory": "editors/vscode" },
+  "bugs": { "url": "https://github.com/quod-lang/quodlang/issues" },
+  "categories": ["Programming Languages", "Linters"],
+  "keywords": ["quod", "quodlang", "verification", "proofs", "contracts"],
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./extension.js",
+  "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": "limited", "description": "Programs are checked; the comparison with Git waits until you trust the folder.", "restrictedConfigurations": ["quod.compareWith"] },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "configurationDefaults": { "files.exclude": { "**/.quod-cache": true } },
+    "languages": [{ "id": "quod", "aliases": ["Quod", "Quodlang"], "extensions": [".quod"], "configuration": "./language-configuration.json" }],
+    "grammars": [{ "language": "quod", "scopeName": "source.quod", "path": "./syntaxes/quod.tmLanguage.json" }],
+    "commands": [
+      { "command": "quod.check", "title": "Check This File", "category": "Quod" },
+      { "command": "quod.stop", "title": "Stop the Check", "category": "Quod" },
+      { "command": "quod.showChanges", "title": "Show Which Results Change", "category": "Quod" },
+      { "command": "quod.showExamples", "title": "Show Examples of a Contract", "category": "Quod" }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "quod.check", "when": "editorLangId == quod" },
+        { "command": "quod.stop", "when": "editorLangId == quod" },
+        { "command": "quod.showChanges", "when": "editorLangId == quod" },
+        { "command": "quod.showExamples", "when": "false" }
+      ]
+    },
+    "configuration": {
+      "title": "Quodlang",
+      "properties": {
+        "quod.checkOnSave": { "type": "boolean", "default": true, "description": "Prove a program when it is opened and each time it is saved." },
+        "quod.compareWith": { "type": "string", "default": "HEAD", "description": "The version in Git that the results are compared with: HEAD (the last commit), a branch such as main, a tag or a commit." },
+        "quod.path": { "type": "string", "default": "", "scope": "machine", "markdownDescription": "The full path of another `quod` program to use. Empty: the one that comes with the extension." }
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "Quod",
+  "scopeName": "source.quod",
+  "patterns": [
+    { "name": "comment.line.double-slash.quod", "match": "//.*$" },
+    { "name": "string.quoted.double.quod", "begin": "\"", "end": "\"|$", "patterns": [{ "name": "constant.character.escape.quod", "match": "\\\\(?:u\\{[0-9A-Fa-f]+\\}|.)" }] },
+    { "name": "string.quoted.single.quod", "match": "'(?:\\\\u\\{[0-9A-Fa-f]+\\}|\\\\.|[^'\\\\])'" },
+    { "match": "\\b(import)\\s+([\\w.]+)", "captures": { "1": { "name": "keyword.control.import.quod" }, "2": { "name": "entity.name.namespace.quod" } } },
+    { "match": "\\b(fn|lemma|law)\\s+(\\w+)", "captures": { "1": { "name": "storage.type.function.quod" }, "2": { "name": "entity.name.function.quod" } } },
+    { "match": "\\b(struct|enum|interface)\\s+(\\w+)", "captures": { "1": { "name": "storage.type.quod" }, "2": { "name": "entity.name.type.quod" } } },
+    { "name": "keyword.other.contract.quod", "match": "\\b(requires|ensures|property|loose|decreases|invariant|assert)\\b" },
+    { "name": "keyword.control.quod", "match": "\\b(if|else|while|for|match|return|forall|exists|in|with)\\b" },
+    { "name": "storage.modifier.quod", "match": "\\b(let|mut|const|spec|open|implement|test)\\b" },
+    { "name": "constant.language.boolean.quod", "match": "\\b(true|false)\\b" },
+    { "name": "variable.language.result.quod", "match": "\\bresult\\b" },
+    { "name": "support.type.primitive.quod", "match": "\\b(int|nat|bool|string|char|seq|map)\\b" },
+    { "name": "constant.numeric.quod", "match": "\\b\\d[\\d_]*\\b" },
+    { "name": "entity.name.function.call.quod", "match": "\\b[a-z_]\\w*(?=\\()" },
+    { "name": "entity.name.type.quod", "match": "\\b[A-Z]\\w*\\b" },
+    { "name": "keyword.operator.quod", "match": "<==>|==>|->|=>|==|!=|<=|>=|&&|\\|\\||\\.\\.|[-+*/%<>=!]" }
+  ]
+}

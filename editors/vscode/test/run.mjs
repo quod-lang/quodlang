@@ -1,0 +1,24 @@
+// The extension in a real VS Code, with a profile of its own: nothing of the settings of the person is read or changed.
+//
+//   node test/run.mjs CODE      CODE: the program of VS Code (Code.exe); what follows it is given to it. bin/ must hold quod and z3 (package.mjs).
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url)), top = mkdtempSync(join(tmpdir(), "qv-")), shop = join(top, "shop");
+mkdirSync(shop);
+const text = /```\n(enum[^`]*)```/.exec(readFileSync(join(here, "../README.md"), "utf8").replace(/\r/g, ""))[1];
+writeFileSync(join(shop, "price.quod"), text);
+cpSync(join(here, "../../../examples/quote/quote.quod"), join(shop, "quote.quod"));
+for (const a of [["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first"]]) spawnSync("git", a, { cwd: shop });
+const report = join(top, "report.txt"), env = { ...process.env, QUOD_REPORT: report };
+delete env.ELECTRON_RUN_AS_NODE;
+for (const k of Object.keys(env)) if (k.startsWith("VSCODE_")) delete env[k];
+const r = spawnSync(process.argv[2], [shop, "--user-data-dir", join(top, "user"), "--extensions-dir", join(top, "ext"), "--extensionDevelopmentPath=" + join(here, ".."),
+  "--extensionTestsPath=" + join(here, "suite.js"), "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--disable-telemetry", ...process.argv.slice(3)], { env, timeout: 240000 });
+const said = existsSync(report) ? readFileSync(report, "utf8") : "no report\n" + r.stdout + r.stderr;
+console.log(said);
+try { rmSync(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch { console.log("left: " + top); }
+process.exit(/\nOK\n$/.test(said) ? 0 : 1);
