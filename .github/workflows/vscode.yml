@@ -48,6 +48,7 @@ jobs:
           cd editors/vscode
           node package.mjs ${{ matrix.target }} "$QUOD_DIR"
           node test/lib.test.js bin/quod*
+          node test/cursor.test.js
 
       # Python drops the right to run the programs, as a package made elsewhere does: the extension has to give it back
       - name: Try it in VS Code

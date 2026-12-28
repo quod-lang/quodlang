@@ -73,7 +73,8 @@ async function compared(base, file, run) {
   if (isExample(file)) {
     const old = "before/" + base, j = await quod(["diff", old, base, "--json"], file, run), items = lib.answer(j.out);
     if (!items) return lib.nothing(j.err || "quod gave no answer");
-    if (state(file).run !== run || items.every(f => f.status === "same")) return lib.changes([], "");
+    if (state(file).run !== run) return lib.changes([], "");
+    if (items.every(f => f.status === "same")) return lib.nothing("No result changes. The command “Quod: Reset the Example” brings back the change that it opened on.");
     return lib.changes([{ status: "changes", functions: items }], (await quod(["diff", old, base], file, run)).out);
   }
   const V = setting("compareWith");
@@ -191,25 +192,36 @@ async function showExamples(file, name) {
 }
 
 // An example that needs neither Git nor a folder: what is written in it stays from one time to the next.
-async function openExample() {
+async function openExample(reset = false) {
   const file = exampleFile(), from = path.join(context.extensionPath, "example");
   fs.mkdirSync(path.join(path.dirname(file), "before"), { recursive: true });
   for (const f of ["price.quod", "before/price.quod"]) {
     const to = path.join(path.dirname(file), f);
-    if (!fs.existsSync(to)) fs.copyFileSync(path.join(from, f), to);
+    if (reset || !fs.existsSync(to)) fs.copyFileSync(path.join(from, f), to);
   }
   await vscode.window.showTextDocument(vscode.Uri.file(file), { viewColumn: vscode.ViewColumn.One, preview: false });
+  if (reset) {
+    await vscode.commands.executeCommand("workbench.action.files.revert"); // what is on the screen, by what was just written
+    await check(active());
+  }
   showChanges();
 }
 
 // The tools of quod for the agent of the editor: the same program, as an MCP server. A contracts.lock beside a program is
 // read by it, and it has no tool to write one.
 function agentTools() {
-  const command = quodPath(), args = ["mcp"], cursor = vscode.cursor && vscode.cursor.mcp;
+  const args = ["mcp"], cursor = vscode.cursor && vscode.cursor.mcp;
   if (cursor && cursor.registerServer) {
-    if (!setting("agentTools") || !vscode.workspace.isTrusted) return [];
-    cursor.registerServer({ name: "quod", server: { command, args, env: {} } });
-    return [{ dispose: () => cursor.unregisterServer("quod") }];
+    let on = false;
+    const set = want => {
+      if (on) cursor.unregisterServer("quod");
+      if (want) cursor.registerServer({ name: "quod", server: { command: quodPath(), args, env: {} } });
+      on = want;
+    };
+    const follow = () => set(setting("agentTools") && vscode.workspace.isTrusted);
+    follow();
+    return [vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration("quod.agentTools") || e.affectsConfiguration("quod.path")) follow(); }),
+      vscode.workspace.onDidGrantWorkspaceTrust(follow), { dispose: () => set(false) }];
   }
   if (!vscode.lm || !vscode.lm.registerMcpServerDefinitionProvider) return []; // an editor that is too old for it
   const changed = new vscode.EventEmitter();
@@ -250,7 +262,8 @@ function activate(c) {
     },
     "quod.showChanges": showChanges,
     "quod.showExamples": showExamples,
-    "quod.openExample": openExample,
+    "quod.openExample": () => openExample(),
+    "quod.resetExample": () => openExample(true),
   };
   c.subscriptions.push(...agentTools(),
     // vscode://quod-lang.quodlang/example, the button of the site: it opens the example, and nothing else
@@ -283,4 +296,4 @@ function activate(c) {
 
 function deactivate() { for (const s of programs.values()) stop(s); }
 
-module.exports = { activate, deactivate };
+module.exports = { activate, deactivate, agentTools }; // agentTools for test/cursor.test.js

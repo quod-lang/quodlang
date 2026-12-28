@@ -63,7 +63,8 @@ same tools; we have not tried it there yet, [tell us](https://github.com/quod-la
 
 A contract that you approved is recorded in `contracts.lock`, with a command that you run in a terminal. Quod then refuses a program
 that no longer keeps it. The agent has no tool to write that file, and VS Code asks you before an agent edits a `.lock` file, unless
-you changed that setting.
+you changed that setting. Other editors may not ask: in a team, give `contracts.lock` a CODEOWNERS rule, so that a change of it needs
+the approval of a person.
 
 ## Good to know
 

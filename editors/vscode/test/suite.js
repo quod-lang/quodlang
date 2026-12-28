@@ -64,6 +64,10 @@ exports.run = async () => {
     await until("example again", () => e().changes && !e().run && e().version === eg.version);
     assert(panel().includes("No result changes"), panel());
 
+    await vscode.commands.executeCommand("quod.resetExample");
+    assert(vscode.window.activeTextEditor.document.getText().includes("=> 15"));
+    await until("example reset", () => panel().includes("−5"));
+
     // the tools for the agent
     const tools = () => vscode.lm.tools.filter(t => /quod/i.test(t.name)).map(t => t.name);
     await vscode.commands.executeCommand("workbench.mcp.startServer", "*", { autoTrustChanges: true });
