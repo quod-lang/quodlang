@@ -725,7 +725,7 @@ Each function with an `ensures` is told, then each definition that was rewritten
 - **not decided**: no input was found, and nothing is proved.
 - **not compared**: the signature is not the same, the contract is `loose`, or the function uses a capability.
 
-It is the contracts that are compared, so a loop written in another way is no difficulty. That the code of each file keeps its contracts is for `quod check` to say: an answer holds for two files that it verifies. The two files must have no interface. The seal is not looked at: the new file may have a contract that `quod check` refuses because it is no longer the sealed one.
+When the code of a version does not keep its contract, the results shown are read in the clauses (`result == ...`), not in the code. It is the contracts that are compared, so a loop written in another way is no difficulty. That the code of each file keeps its contracts is for `quod check` to say: an answer holds for two files that it verifies. The two files must have no interface. The seal is not looked at: the new file may have a contract that `quod check` refuses because it is no longer the sealed one.
 
 **When a type changes**, the two versions are compared on what they have in common. Here a `Premium` client is added, and the rate is written `Loyal => 3, _ => 12`, which takes the partners too:
 

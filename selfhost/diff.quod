@@ -654,9 +654,55 @@ fn result_of(r: eval.R) -> option.Option<eval.Value> {
   match r { Ok(v, _) => option.Some(v), _ => option.None }
 }
 
-// A result that its contract accepts: the code is not proved here. And what this costs.
-fn kept_by(cx: eval.Cx, f: typed.TFn, env: map<string, eval.Value>, v: option.Option<eval.Value>) -> (option.Option<eval.Value>, nat) {
-  match v { None => (v, 0), Some(x) => kept_or_none(v, concrete.requires_true(cx, f.post, 0, put(env, "result", x), eval.fresh())) }
+// The values that a clause gives to the result: each E of a `result == E`, whatever the conditions around it
+fn stated(e: typed.TExpr, acc: seq<typed.TExpr>) -> seq<typed.TExpr>
+  decreases e
+{
+  match e.kind {
+    KEq(a, b) => stated_side(a, b, acc),
+    KLogic(op, a, b) => if op == "<==>" { stated_side(a, b, acc) } else { stated(b, stated(a, acc)) },
+    KIf(_, a, b) => stated(b, stated(a, acc)),
+    _ => acc,
+  }
+}
+
+fn stated_side(a: typed.TExpr, b: typed.TExpr, acc: seq<typed.TExpr>) -> seq<typed.TExpr> {
+  if a.kind == typed.KResult { acc + [b] } else if b.kind == typed.KResult { acc + [a] } else { acc }
+}
+
+fn stated_all(es: seq<typed.TExpr>, k: nat, acc: seq<typed.TExpr>) -> seq<typed.TExpr>
+  decreases len(es) - k
+{
+  if k >= len(es) { acc } else { stated_all(es, k + 1, stated(es[k], acc)) }
+}
+
+// The first of these values that the whole contract accepts
+fn by_contract(cx: eval.Cx, f: typed.TFn, env: map<string, eval.Value>, es: seq<typed.TExpr>, k: nat, spent: nat) -> (option.Option<eval.Value>, nat)
+  decreases len(es) - k
+{
+  if k >= len(es) { (option.None, spent) }
+  else {
+    let r = eval.expr(cx, 1000000000, es[k], env, eval.fresh());
+    let h = accepted_by(cx, f, env, result_of(r));
+    if option.is_some(h.0) { (h.0, spent + eval.ev_of(r).steps + h.1) } else { by_contract(cx, f, env, es, k + 1, spent + eval.ev_of(r).steps + h.1) }
+  }
+}
+
+fn accepted_by(cx: eval.Cx, f: typed.TFn, env: map<string, eval.Value>, v: option.Option<eval.Value>) -> (option.Option<eval.Value>, nat) {
+  match v {
+    None => (v, 0),
+    Some(x) => if eval.fits(cx.data, values.deep(), f.ret, x) { kept_or_none(v, concrete.requires_true(cx, f.post, 0, put(env, "result", x), eval.fresh())) } else { (option.None, 0) },
+  }
+}
+
+// A result that its contract accepts, and what this costs. The code is not proved here: when it breaks its contract (a rule
+// was changed, and the code did not follow), the result is the one that the contract states. A run that is too long is left.
+fn kept_by(cx: eval.Cx, f: typed.TFn, env: map<string, eval.Value>, r: eval.R) -> (option.Option<eval.Value>, nat) {
+  match r {
+    Ok(v, _) => accepted_by(cx, f, env, option.Some(v)),
+    Broken(_, _, _, _) => by_contract(cx, f, env, stated_all(f.post, 0, []), 0, 0),
+    _ => (option.None, 0),
+  }
 }
 
 fn kept_or_none(v: option.Option<eval.Value>, h: concrete.Held) -> (option.Option<eval.Value>, nat) {
@@ -680,8 +726,8 @@ fn tried_in(d: Duel, args: seq<eval.Value>, env: map<string, eval.Value>, look: 
     let cx = d.cx;
     let x = eval.run(cx, 1000000000, d.old, args, eval.fresh());
     let y = eval.run(cx, 1000000000, d.new, args, eval.fresh());
-    let u = kept_by(d.cx, d.old, env, result_of(x));
-    let v = kept_by(d.cx, d.new, env, result_of(y));
+    let u = kept_by(d.cx, d.old, env, x);
+    let v = kept_by(d.cx, d.new, env, y);
     compared(d, args, look, env, u.0, v.0, spent with { work: spent.work - 3 * (eval.ev_of(x).steps + eval.ev_of(y).steps + u.1 + v.1), kept: spent.kept + 1 })
   }
 }

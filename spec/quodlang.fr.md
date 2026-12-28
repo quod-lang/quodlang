@@ -703,7 +703,7 @@ Chaque fonction qui a un `ensures` est dite, puis chaque définition réécrite.
 - **not decided** : aucune entrée trouvée, et rien n'est prouvé.
 - **not compared** : la signature n'est pas la même, le contrat est `loose`, ou la fonction utilise une capacité.
 
-Ce sont les contrats qui sont comparés : une boucle écrite autrement n'est pas une difficulté. Que le code de chaque fichier respecte ses contrats, c'est à `quod check` de le dire : une réponse vaut pour deux fichiers qu'il vérifie. Les deux fichiers ne doivent avoir aucune interface. Le sceau n'est pas regardé : le nouveau fichier peut avoir un contrat que `quod check` refuse parce qu'il n'est plus celui qui est scellé.
+Quand le code d'une version ne tient pas son contrat, les résultats montrés sont lus dans les clauses (`result == ...`), pas dans le code. Ce sont les contrats qui sont comparés : une boucle écrite autrement n'est pas une difficulté. Que le code de chaque fichier respecte ses contrats, c'est à `quod check` de le dire : une réponse vaut pour deux fichiers qu'il vérifie. Les deux fichiers ne doivent avoir aucune interface. Le sceau n'est pas regardé : le nouveau fichier peut avoir un contrat que `quod check` refuse parce qu'il n'est plus celui qui est scellé.
 
 **Quand un type change**, les deux versions sont comparées sur ce qu'elles ont en commun. Ici un client `Premium` est ajouté, et le taux est écrit `Loyal => 3, _ => 12`, qui prend aussi les partenaires :
 
