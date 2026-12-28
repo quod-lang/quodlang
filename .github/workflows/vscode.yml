@@ -55,6 +55,12 @@ jobs:
           python3 -m zipfile -e editors/vscode/quodlang-*.vsix unpacked || python -m zipfile -e editors/vscode/quodlang-*.vsix unpacked
           mkdir tool && cd tool && npm install --silent --no-save @vscode/test-electron@2
           code=$(node -e 'require("@vscode/test-electron").downloadAndUnzipVSCode("stable").then(p => require("fs").writeFileSync("path", p))' > /dev/null && cat path)
+          # the tool gives an older name of the program on macOS: the application says the one it has
+          if [ "$RUNNER_OS" = macOS ]; then
+            app="${code%%/Contents/*}"
+            code="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          fi
+          echo "$code"
           cd ..
           export QUOD_EXTENSION=unpacked/extension
           if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a node editors/vscode/test/run.mjs "$code" --no-sandbox
