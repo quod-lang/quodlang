@@ -15,7 +15,7 @@ demande qui le contredit plus tard s'arrête là.*
 > **État : Quod 1.11.0, un langage jeune, qui avance.**
 > [Le télécharger](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS ; z3 est inclus), ou
 > [l'essayer dans le navigateur](https://quod-lang.github.io/quodlang/playground/).
-> Sous Windows, l'[extension VS Code](https://marketplace.visualstudio.com/items?itemName=quod-lang.quodlang) contient Quod et z3 : rien d'autre à installer.
+> L'[extension VS Code](https://marketplace.visualstudio.com/items?itemName=quod-lang.quodlang) contient Quod et z3, et un exemple en un clic : rien d'autre à installer.
 > Première visite ? [Votre première règle](docs/first-rule.fr.md) prend dix minutes, et commence dans le navigateur.
 > **Les retours et les rapports de bogues sont ce qui l'aide le plus.**
 
