@@ -19,7 +19,10 @@ delete env.ELECTRON_RUN_AS_NODE;
 for (const k of Object.keys(env)) if (k.startsWith("VSCODE_")) delete env[k];
 const r = spawnSync(process.argv[2], [shop, "--user-data-dir", join(top, "user"), "--extensions-dir", join(top, "ext"), "--extensionDevelopmentPath=" + resolve(process.env.QUOD_EXTENSION || join(here, "..")),
   "--extensionTestsPath=" + join(here, "suite.js"), "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--disable-telemetry", ...process.argv.slice(3)], { env, timeout: 240000 });
-const said = existsSync(report) ? readFileSync(report, "utf8") : "no report\n" + r.stdout + r.stderr;
+const said = existsSync(report) ? readFileSync(report, "utf8") : `no report: ${r.error || ""} exit ${r.status} ${r.signal || ""}\n${r.stdout}${r.stderr}`;
 console.log(said);
 try { rmSync(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch { console.log("left: " + top); }
-process.exit(/\nOK\n$/.test(said) ? 0 : 1);
+const ok = /\nOK\n$/.test(said);
+// on GitHub, said on the page of the run too: its log is only for those who signed in
+if (!ok && process.env.GITHUB_ACTIONS) console.log("::error::" + said.slice(-3000).replace(/%/g, "%25").replace(/\r/g, "").replace(/\n/g, "%0A"));
+process.exit(ok ? 0 : 1);
