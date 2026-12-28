@@ -21,7 +21,10 @@ const setting = k => vscode.workspace.getConfiguration("quod").get(k);
 const isQuod = d => !!d && d.languageId === "quod" && d.uri.scheme === "file";
 const active = () => vscode.window.activeTextEditor && vscode.window.activeTextEditor.document;
 const isFresh = (s, doc) => !!s.items && !doc.isDirty && s.version === doc.version;
-const since = () => setting("compareWith") === "HEAD" ? "the last commit" : setting("compareWith");
+const since = file => isExample(file) ? "the old rule" : setting("compareWith") === "HEAD" ? "the last commit" : setting("compareWith");
+// The example is a copy, in the folder that VS Code gives to the extension, with the old version of its rule beside it.
+const exampleFile = () => path.join(context.globalStorageUri.fsPath, "example", "price.quod");
+const isExample = file => file === vscode.Uri.file(exampleFile()).fsPath;
 
 function quodPath() {
   return setting("path") || path.join(context.extensionPath, "bin", process.platform === "win32" ? "quod.exe" : "quod");
@@ -67,6 +70,12 @@ async function check(doc) {
 }
 
 async function compared(base, file, run) {
+  if (isExample(file)) {
+    const old = "before/" + base, j = await quod(["diff", old, base, "--json"], file, run), items = lib.answer(j.out);
+    if (!items) return lib.nothing(j.err || "quod gave no answer");
+    if (state(file).run !== run || items.every(f => f.status === "same")) return lib.changes([], "");
+    return lib.changes([{ status: "changes", functions: items }], (await quod(["diff", old, base], file, run)).out);
+  }
   const V = setting("compareWith");
   if (!vscode.workspace.isTrusted) return lib.nothing("Trust this folder to compare its programs with their versions in Git.");
   if (!lib.isVersion(V)) return lib.nothing("The setting quod.compareWith is not the name of a version.");
@@ -136,7 +145,7 @@ const lenses = {
       else {
         say(lib.lens(f, s.items, path.basename(file)));
         say("Show examples", "quod.showExamples", [file, f.name]);
-        if (s.changes && s.changes.names.includes(f.name)) say("Results change since " + since(), "quod.showChanges");
+        if (s.changes && s.changes.names.includes(f.name)) say("Results change since " + since(file), "quod.showChanges");
       }
     }
     return out;
@@ -167,7 +176,7 @@ function paint() {
   const old = !!doc && !!s.changes && !isFresh(s, doc);
   const body = s.changes ? s.changes.html : s.run ? "<p>Comparing…</p>" : "<p>Save the program to compare it.</p>";
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>${STYLE}</style></head><body>
-<h1>${lib.esc(path.basename(panelFor))}: what changes since ${lib.esc(since())}</h1>
+<h1>${lib.esc(path.basename(panelFor))}: what changes since ${lib.esc(since(panelFor))}</h1>
 ${old ? '<p class="muted">The text changed: save it to compare again.</p>' : ""}<div${old ? ' class="old"' : ""}>${body}</div>
 <p class="muted">The contracts are compared; the check says whether the code keeps them.</p></body></html>`;
   if (panel.webview.html !== html) panel.webview.html = html;
@@ -179,6 +188,42 @@ async function showExamples(file, name) {
   examples.set(uri.toString(), (r.out.trim() || r.err) + "\n");
   examplesChanged.fire(uri);
   await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { viewColumn: vscode.ViewColumn.Beside, preview: true, preserveFocus: true });
+}
+
+// An example that needs neither Git nor a folder: what is written in it stays from one time to the next.
+async function openExample() {
+  const file = exampleFile(), from = path.join(context.extensionPath, "example");
+  fs.mkdirSync(path.join(path.dirname(file), "before"), { recursive: true });
+  for (const f of ["price.quod", "before/price.quod"]) {
+    const to = path.join(path.dirname(file), f);
+    if (!fs.existsSync(to)) fs.copyFileSync(path.join(from, f), to);
+  }
+  await vscode.window.showTextDocument(vscode.Uri.file(file), { viewColumn: vscode.ViewColumn.One, preview: false });
+  showChanges();
+}
+
+// The tools of quod for the agent of the editor: the same program, as an MCP server. A contracts.lock beside a program is
+// read by it, and it has no tool to write one.
+function agentTools() {
+  const command = quodPath(), args = ["mcp"], cursor = vscode.cursor && vscode.cursor.mcp;
+  if (cursor && cursor.registerServer) {
+    if (!setting("agentTools") || !vscode.workspace.isTrusted) return [];
+    cursor.registerServer({ name: "quod", server: { command, args, env: {} } });
+    return [{ dispose: () => cursor.unregisterServer("quod") }];
+  }
+  if (!vscode.lm || !vscode.lm.registerMcpServerDefinitionProvider) return []; // an editor that is too old for it
+  const changed = new vscode.EventEmitter();
+  return [changed, vscode.lm.registerMcpServerDefinitionProvider("quod", {
+    onDidChangeMcpServerDefinitions: changed.event,
+    provideMcpServerDefinitions() {
+      if (!setting("agentTools") || !vscode.workspace.isTrusted) return [];
+      const d = new vscode.McpStdioServerDefinition("Quodlang", quodPath(), args, {}, context.extension.packageJSON.version);
+      const folder = (vscode.workspace.workspaceFolders || []).find(f => f.uri.scheme === "file");
+      if (folder) d.cwd = folder.uri;
+      return [d];
+    },
+  }), vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration("quod")) changed.fire(); }),
+  vscode.workspace.onDidGrantWorkspaceTrust(() => changed.fire())];
 }
 
 // --- start -------------------------------------------------------------------------------------
@@ -205,8 +250,11 @@ function activate(c) {
     },
     "quod.showChanges": showChanges,
     "quod.showExamples": showExamples,
+    "quod.openExample": openExample,
   };
-  c.subscriptions.push(diagnostics, status, lensChanged, examplesChanged,
+  c.subscriptions.push(...agentTools(),
+    // vscode://quod-lang.quodlang/example, the button of the site: it opens the example, and nothing else
+    vscode.window.registerUriHandler({ handleUri: u => { if (u.path === "/example") return openExample(); } }), diagnostics, status, lensChanged, examplesChanged,
     ...Object.entries(commands).map(([k, f]) => vscode.commands.registerCommand(k, f)),
     vscode.languages.registerCodeLensProvider({ language: "quod", scheme: "file" }, lenses),
     vscode.workspace.registerTextDocumentContentProvider("quod-examples", { onDidChange: examplesChanged.event, provideTextDocumentContent: u => examples.get(u.toString()) || "" }),

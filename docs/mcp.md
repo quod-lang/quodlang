@@ -59,7 +59,8 @@ a project `.mcp.json`):
 }
 ```
 
-**VS Code**, with GitHub Copilot (`.mcp.json` at the root of the project, the format that its
+**VS Code**: the [extension](https://marketplace.visualstudio.com/items?itemName=quod-lang.quodlang), from its version 0.2, starts the server by itself. Without it,
+with GitHub Copilot (`.mcp.json` at the root of the project, the format that its
 [documentation](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) gives since it replaced `.vscode/mcp.json`):
 
 ```json

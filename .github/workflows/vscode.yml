@@ -1,0 +1,67 @@
+# The packages of the VS Code extension, one for each system, with the quod and the z3 of the latest release inside. Each one
+# is unpacked and tried in a real VS Code on its system. The packages are kept with the run; a person puts them on the Marketplace.
+name: VS Code extension
+
+on:
+  push:
+    branches: [main]
+    paths: ["editors/vscode/**", ".github/workflows/vscode.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: linux-x64, asset: linux-x64.tar.gz }
+          - { os: macos-15, target: darwin-arm64, asset: osx-arm64.tar.gz }
+          - { os: windows-latest, target: win32-x64, asset: win-x64.zip }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+
+      - name: The quod of the latest release
+        run: |
+          tag=$(curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/quod-lang/quodlang/releases/latest | sed 's#.*/tag/##')
+          file="quod-${tag#v}-${{ matrix.asset }}"
+          curl -fsSL -o "$file" "https://github.com/quod-lang/quodlang/releases/download/$tag/$file"
+          mkdir pkg
+          case "$file" in
+            *.zip) 7z x "$file" -opkg > /dev/null ;;
+            *) tar -xzf "$file" -C pkg ;;
+          esac
+          dir=$(find pkg -maxdepth 2 \( -name quod -o -name quod.exe \) -type f | head -1 | xargs dirname)
+          echo "QUOD_DIR=$PWD/$dir" >> "$GITHUB_ENV"
+
+      - name: Package
+        run: |
+          cd editors/vscode
+          node package.mjs ${{ matrix.target }} "$QUOD_DIR"
+          node test/lib.test.js bin/quod*
+
+      # Python drops the right to run the programs, as a package made elsewhere does: the extension has to give it back
+      - name: Try it in VS Code
+        run: |
+          python3 -m zipfile -e editors/vscode/quodlang-*.vsix unpacked || python -m zipfile -e editors/vscode/quodlang-*.vsix unpacked
+          mkdir tool && cd tool && npm install --silent --no-save @vscode/test-electron@2
+          code=$(node -e 'require("@vscode/test-electron").downloadAndUnzipVSCode("stable").then(p => require("fs").writeFileSync("path", p))' > /dev/null && cat path)
+          cd ..
+          export QUOD_EXTENSION=unpacked/extension
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a node editors/vscode/test/run.mjs "$code" --no-sandbox
+          else node editors/vscode/test/run.mjs "$code"; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quodlang-${{ matrix.target }}
+          path: editors/vscode/quodlang-*.vsix
+          if-no-files-found: error

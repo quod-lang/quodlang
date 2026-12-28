@@ -2,7 +2,7 @@
   "name": "quodlang",
   "displayName": "Quodlang",
   "description": "Rules proved for every input, in your editor: what breaks a contract, what a contract leaves open, and which results change when you change a rule. Quod and Z3 are included.",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "publisher": "quod-lang",
   "license": "Apache-2.0",
   "icon": "icon.png",
@@ -10,10 +10,10 @@
   "repository": { "type": "git", "url": "https://github.com/quod-lang/quodlang.git", "directory": "editors/vscode" },
   "bugs": { "url": "https://github.com/quod-lang/quodlang/issues" },
   "categories": ["Programming Languages", "Linters"],
-  "keywords": ["quod", "quodlang", "verification", "proofs", "contracts", "formal verification", "business rules", "ai agents", "code review", "z3"],
+  "keywords": ["quod", "quodlang", "verification", "proofs", "contracts", "formal verification", "business rules", "ai agents", "code review", "mcp", "z3"],
   "engines": { "vscode": "^1.90.0" },
   "main": "./extension.js",
-  "activationEvents": [],
+  "activationEvents": ["onUri"],
   "capabilities": {
     "untrustedWorkspaces": { "supported": "limited", "description": "Programs are checked; the comparison with Git waits until you trust the folder.", "restrictedConfigurations": ["quod.compareWith"] },
     "virtualWorkspaces": false
@@ -22,7 +22,17 @@
     "configurationDefaults": { "files.exclude": { "**/.quod-cache": true } },
     "languages": [{ "id": "quod", "aliases": ["Quod", "Quodlang"], "extensions": [".quod"], "configuration": "./language-configuration.json" }],
     "grammars": [{ "language": "quod", "scopeName": "source.quod", "path": "./syntaxes/quod.tmLanguage.json" }],
+    "mcpServerDefinitionProviders": [{ "id": "quod", "label": "Quodlang" }],
+    "walkthroughs": [{
+      "id": "start", "title": "Get started with Quodlang", "description": "Rules proved for every input, and who is concerned when one changes.",
+      "steps": [
+        { "id": "example", "title": "You change a discount. Who pays more?", "description": "Partners go from 10 to 15 percent, and one order costs more. See which one, change a number, and save.\n[Open the example](command:quod.openExample)", "media": { "image": "images/change.gif", "altText": "The panel shows that an order of 55 now costs 53 instead of 50" }, "completionEvents": ["onCommand:quod.openExample"] },
+        { "id": "rule", "title": "Write your own rule", "description": "Ten minutes, from a promise that says too little to a proved function.\n[Your first rule](https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md)", "media": { "image": "images/error.png", "altText": "A line that breaks the contract is underlined, with an input on which it fails" } },
+        { "id": "agent", "title": "Let the agent write it", "description": "The agent of the editor has the tools of Quod: it writes a function and its proof, and reads the counterexamples. Ask it, for example: *With Quod, write and prove the price of a parcel: 5 up to 2 kg, then 1 for each kg more.* You read what the function promises.", "media": { "image": "images/change.gif", "altText": "Which results change, before and after" } }
+      ]
+    }],
     "commands": [
+      { "command": "quod.openExample", "title": "Open the Example", "category": "Quod" },
       { "command": "quod.check", "title": "Check This File", "category": "Quod" },
       { "command": "quod.stop", "title": "Stop the Check", "category": "Quod" },
       { "command": "quod.showChanges", "title": "Show Which Results Change", "category": "Quod" },
@@ -41,6 +51,7 @@
       "properties": {
         "quod.checkOnSave": { "type": "boolean", "default": true, "description": "Prove a program when it is opened and each time it is saved." },
         "quod.compareWith": { "type": "string", "default": "HEAD", "description": "The version in Git that the results are compared with: HEAD (the last commit), a branch such as main, a tag or a commit." },
+        "quod.agentTools": { "type": "boolean", "default": true, "description": "Give the tools of Quod (check, build, run, examples, diff) to the agent of the editor, as an MCP server." },
         "quod.path": { "type": "string", "default": "", "scope": "machine", "markdownDescription": "The full path of another `quod` program to use. Empty: the one that comes with the extension." }
       }
     }

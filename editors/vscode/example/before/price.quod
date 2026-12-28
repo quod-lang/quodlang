@@ -1,0 +1,23 @@
+enum Client { Standard, Loyal, Partner }
+
+// in percent
+fn discount(client: Client) -> int {
+  match client { Standard => 0, Loyal => 5, Partner => 10 }
+}
+
+fn left(client: Client, amount: int) -> int {
+  amount - amount * discount(client) / 100
+}
+
+fn shipping(left: int) -> int {
+  if left >= 50 { 0 } else { 6 }
+}
+
+fn price(client: Client, amount: int) -> int
+  requires amount >= 0
+  ensures result == left(client, amount)
+                  + shipping(left(client, amount))
+{
+  let rest = left(client, amount);
+  return rest + shipping(rest);
+}

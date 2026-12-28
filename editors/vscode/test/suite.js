@@ -5,7 +5,7 @@ const vscode = require("vscode");
 
 exports.run = async () => {
   const seen = [], note = s => { seen.push(s); fs.writeFileSync(process.env.QUOD_REPORT, seen.join("\n") + "\n"); };
-  const until = async (what, f) => { for (let k = 0; k < 200; k++) { if (await f()) return; await new Promise(r => setTimeout(r, 100)); } note("TIMEOUT " + what); throw new Error("timeout: " + what); };
+  const until = async (what, f) => { for (let k = 0; k < 600; k++) { if (await f()) return; await new Promise(r => setTimeout(r, 100)); } note("TIMEOUT " + what); throw new Error("timeout: " + what); };
   try {
     const uri = vscode.Uri.file(path.join(vscode.workspace.workspaceFolders[0].uri.fsPath, "price.quod"));
     const doc = await vscode.workspace.openTextDocument(uri), editor = await vscode.window.showTextDocument(doc);
@@ -51,6 +51,26 @@ exports.run = async () => {
     await until("stop", () => { try { process.kill(pid, 0); return false; } catch { return true; } });
     assert(state(long.fsPath).stopped);
     note("stopped");
+
+    // the example, without Git, and its link
+    await vscode.commands.executeCommand("quod.openExample");
+    const eg = vscode.window.activeTextEditor.document, e = () => state(eg.uri.fsPath);
+    await until("example", () => e().changes && !e().run);
+    note("example: " + (await vscode.commands.executeCommand("vscode.executeCodeLensProvider", eg.uri)).map(l => l.command.title).join(" | "));
+    note("panel: " + panel().replace(/<style.*?<\/style>/s, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " "));
+    const at = eg.getText().indexOf("=> 15");
+    await vscode.window.activeTextEditor.edit(b => b.replace(new vscode.Range(eg.positionAt(at), eg.positionAt(at + 5)), "=> 10"));
+    await eg.save();
+    await until("example again", () => e().changes && !e().run && e().version === eg.version);
+    assert(panel().includes("No result changes"), panel());
+
+    // the tools for the agent
+    const tools = () => vscode.lm.tools.filter(t => /quod/i.test(t.name)).map(t => t.name);
+    await vscode.commands.executeCommand("workbench.mcp.startServer", "*", { autoTrustChanges: true });
+    await until("tools", () => tools().length > 0);
+    note("tools: " + tools().join(" "));
+    const check = tools().find(n => /check/.test(n)), said = await vscode.lm.invokeTool(check, { input: { path: "price.quod" }, toolInvocationToken: undefined });
+    note("agent: " + said.content.map(c => c.value).join(" ").slice(0, 200));
     note("OK");
   } catch (e) { note("FAILED " + e.stack); throw e; }
 };

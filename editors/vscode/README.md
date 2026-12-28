@@ -22,7 +22,10 @@ keeps the promise, for every input. Quod and the solver, Z3, come with the exten
 
 ## An example
 
-Save this as `price.quod`:
+Run **Quod: Open the Example** from the command palette: it opens a rule that has just changed, with the panel beside it. Change a
+number and save. Nothing to prepare, not even Git.
+
+This is the rule as it was. To follow one of yours, save it as `price.quod`:
 
 ```
 enum Client { Standard, Loyal, Partner }
@@ -52,14 +55,24 @@ fn price(client: Client, amount: int) -> int
 
 Commit it with Git, change 10 to 15, save, and click *Results change since the last commit*, above `price`.
 
+## With an agent
+
+The agent of VS Code gets the tools of Quod with the extension: it writes a function, has it proved, reads the counterexamples and
+builds the Python, C# or Rust. You read what the function promises, and what a change moves. In Cursor the extension registers the
+same tools; we have not tried it there yet, [tell us](https://github.com/quod-lang/quodlang/issues) how it goes.
+
+A contract that you approved is recorded in `contracts.lock`, with a command that you run in a terminal. Quod then refuses a program
+that no longer keeps it. The agent has no tool to write that file, and VS Code asks you before an agent edits a `.lock` file, unless
+you changed that setting.
+
 ## Good to know
 
 - A program is proved when it is opened and each time it is saved. A small one takes less than a second, a large one can take
   minutes: click *proving* in the status bar to stop.
-- Settings: `quod.compareWith` (the last commit by default; a branch such as `main` works too), `quod.checkOnSave`, and `quod.path`
-  to use another `quod`.
+- Settings: `quod.compareWith` (the last commit by default; a branch such as `main` works too), `quod.checkOnSave`, `quod.agentTools`
+  (turn it off if the agent already has a `quod` server), and `quod.path` to use another `quod`.
 - The comparison reads the history with `git`, which has to be installed.
-- Your programs stay on your computer.
+- Quod works on your computer, and the extension sends your programs nowhere. What the agent of the editor sends is up to that agent.
 
 [Your first rule](https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md) takes ten minutes. The
 [reference](https://github.com/quod-lang/quodlang/blob/main/spec/quodlang.md) has the whole language.
