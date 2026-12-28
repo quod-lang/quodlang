@@ -85,6 +85,8 @@ install. Save the program of step 2 as `delivery.quod` in that folder, open a te
 ./quod build delivery.quod --target python
 ```
 
+In VS Code on Windows, the [extension](https://marketplace.visualstudio.com/items?itemName=quod-lang.quodlang) checks the program each time you save it, with nothing else to install.
+
 In PowerShell, write `.\quod` instead of `./quod`. On macOS, first run `xattr -d com.apple.quarantine quod z3`.
 
 `examples` shows the rule as results, which is the easiest way to see whether it is the one you wanted:

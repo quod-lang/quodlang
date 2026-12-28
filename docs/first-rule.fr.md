@@ -86,6 +86,8 @@ terminal, et lancez :
 ./quod build delivery.quod --target python
 ```
 
+Dans VS Code, sous Windows, l'[extension](https://marketplace.visualstudio.com/items?itemName=quod-lang.quodlang) vérifie le programme à chaque enregistrement, sans rien d'autre à installer.
+
 Dans PowerShell, écrivez `.\quod` au lieu de `./quod`. Sous macOS, lancez d'abord `xattr -d com.apple.quarantine quod z3`.
 
 `examples` montre la règle sous forme de résultats : c'est le plus simple pour voir si c'est bien celle que vous vouliez.

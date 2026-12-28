@@ -1,7 +1,13 @@
 # Quodlang
 
-Write the rules that must be right in every case (prices, refunds, rights, quotas), and see in the editor whether they are.
-A program in [Quod](https://quod-lang.github.io/quodlang/) says what each function promises, and a solver proves that the code
+**You change a discount. Who pays more?**
+
+![A partner discount goes from 10 to 15 percent: the panel shows that an order of 55 now costs 53 instead of 50](https://raw.githubusercontent.com/quod-lang/quodlang/main/editors/vscode/images/change.gif)
+
+The better discount takes an order of 55 below the free shipping limit: that customer pays 53 instead of 50. The editor says
+it when you save, and proves that nobody but partners is concerned.
+
+Quodlang is a language for the rules that must be right in every case: prices, refunds, rights, quotas. A program in [Quod](https://quod-lang.github.io/quodlang/) says what each function promises, and a solver proves that the code
 keeps the promise, for every input. Quod and the solver, Z3, come with the extension: there is nothing else to install.
 
 ## What you see
@@ -9,8 +15,10 @@ keeps the promise, for every input. Quod and the solver, Z3, come with the exten
 - **The code breaks its promise.** The line is underlined, with the input on which it fails.
 - **The promise says too little.** Quod refuses a contract that accepts two different results for the same input, and shows both.
 - **You changed a rule.** Above the function, *Results change since the last commit* opens a panel: which results change, for which
-  inputs, and what is proved about it. A better discount can make someone pay more; the panel shows who.
+  inputs, and what is proved about it.
 - **Examples.** *Show examples* gives results of a contract at its edges, with their calculation.
+
+![The code forgets the shipping: the line is underlined, with an input on which it fails](https://raw.githubusercontent.com/quod-lang/quodlang/main/editors/vscode/images/error.png)
 
 ## An example
 
@@ -42,7 +50,7 @@ fn price(client: Client, amount: int) -> int
 }
 ```
 
-Commit it, change 10 to 15, and save.
+Commit it with Git, change 10 to 15, save, and click *Results change since the last commit*, above `price`.
 
 ## Good to know
 

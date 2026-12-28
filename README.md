@@ -16,6 +16,7 @@ contradicts it stops there.*
 > [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS; z3 is included), or
 > [try it in the browser](https://quod-lang.github.io/quodlang/playground/): write a rule, or
 > [change one and see who pays more](https://quod-lang.github.io/quodlang/diff/).
+> On Windows, the [VS Code extension](https://marketplace.visualstudio.com/items?itemName=quod-lang.quodlang) has Quod and z3 inside: nothing else to install.
 > New here? [Your first rule](docs/first-rule.md) takes ten minutes, and starts in the browser.
 > **Feedback and bug reports are what helps it most.**
 
