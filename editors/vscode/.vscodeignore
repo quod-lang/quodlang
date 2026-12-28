@@ -1,5 +1,6 @@
 test/**
 package.mjs
+open-vsx.ps1
 .gitignore
 .vscodeignore
 *.vsix
