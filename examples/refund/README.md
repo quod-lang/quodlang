@@ -4,6 +4,8 @@ A support agent can refund a customer. It should be able to: that is its job. It
 
 [Be the agent in your browser](https://quod-lang.github.io/quodlang/agent/): try to get more than you should.
 
+The scenario was inspired by Atul Kumar's article, [Your AI Agent Has Permission to Act. But Who Gave It That Authority?](https://dev.to/katul1512/your-ai-agent-has-permission-to-act-but-who-gave-it-that-authority-3m41), which looks at the wider question of approvals and authority.
+
 So the agent never decides. It asks, and a rule outside of the model answers *yes*, *no*, or *ask a person*. The rule is proved ([refund.quod](refund.quod)): not for the requests that we thought of, but for every request, in any order.
 
 ```
