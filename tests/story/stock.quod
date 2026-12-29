@@ -1,0 +1,23 @@
+struct Stock { on_hand: int, reserved: int }
+
+fn delivery(count: int) -> Stock
+  requires count >= 0
+  ensures result == Stock(count, 0)
+{ return Stock(count, 0); }
+
+fn reserve(s: Stock, count: int) -> Stock
+  requires s.on_hand >= 0 && count > 0
+  ensures result == (if s.on_hand - s.reserved >= count { s with { reserved: s.reserved + count } } else { s })
+{
+  if s.on_hand - s.reserved >= count { return s with { reserved: s.reserved + count }; }
+  return s;
+}
+
+fn ship(s: Stock, count: int) -> Stock
+  requires s.on_hand >= 0 && count > 0
+  ensures result.on_hand >= 0
+  loose (a, b) => true
+{
+  if s.reserved >= count { return Stock(s.on_hand - count, s.reserved - count); }
+  return s;
+}

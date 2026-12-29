@@ -1,0 +1,39 @@
+struct Shop { balance: int, seen: seq<int> }
+
+enum Event { Look(till: int), Pay(till: int, amount: int) }
+
+fn step(s: Shop, e: Event) -> Shop
+  requires s.balance >= 0
+  ensures result.balance >= 0
+  loose (a, b) => true
+{
+  match e {
+    Look(t) => {
+      if t < 0 || t >= len(s.seen) { return s; }
+      return s with { seen: s.seen[..t] + [s.balance] + s.seen[t + 1..] };
+    }
+    Pay(t, amount) => {
+      if t < 0 || t >= len(s.seen) || amount < 0 { return s; }
+      if s.seen[t] >= amount { return s with { balance: s.balance - amount }; }
+      return s;
+    }
+  }
+}
+
+fn play(start: Shop, events: seq<Event>) -> Shop
+  requires start.balance >= 0
+  ensures result.balance >= 0
+  loose (a, b) => true
+{
+  let mut s = start;
+  let mut i = 0;
+  while i < len(events)
+    invariant 0 <= i && i <= len(events)
+    invariant s.balance >= 0
+    decreases len(events) - i
+  {
+    s = step(s, events[i]);
+    i = i + 1;
+  }
+  return s;
+}

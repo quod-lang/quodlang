@@ -1,0 +1,428 @@
+// The story of a refused function: how the program itself reaches a state that breaks the contract. The state is the
+// struct that the function takes and gives back; a story starts with a function that makes one without being given one, goes
+// on with functions that take one and give one back, and ends with the refused function. The shortest first, with the
+// values at the limits of the program: a story that is not found is not a proof that there is none.
+import concrete
+import eval
+import examples
+import option
+import smt
+import strings
+import style
+import typecheck
+import typed
+
+// The calls, and what each changes; or a remark, when there is no story to tell
+struct Story {
+  steps: seq<(string, string)>,
+  remark: string,
+}
+
+// A function to call: the place of the state among its parameters (-1: it takes none), and the other arguments to try
+struct Move {
+  f: typed.TFn,
+  at: int,
+  args: seq<seq<eval.Value>>,
+}
+
+// A state that is reached: from which one (its place, -1 for a start), and by which call
+struct Node {
+  state: eval.Value,
+  before: int,
+  call: string,
+}
+
+// The end of a story: the state before it, the last call, the arguments, and the place that breaks
+struct Hit {
+  from: nat,
+  move: Move,
+  args: seq<eval.Value>,
+  start: nat,
+  stop: nat,
+}
+
+struct Search {
+  nodes: seq<Node>,
+  seen: set<string>,
+  // the states reached from the one being explored, apart: they join the others once it is done
+  fresh: seq<Node>,
+  fresh_seen: set<string>,
+  // the evaluation steps that are left
+  work: int,
+  hit: option.Option<Hit>,
+}
+
+fn no_story() -> Story {
+  Story([], "")
+}
+
+// The most states kept, and the most evaluation steps
+fn most_states() -> nat {
+  5000
+}
+
+fn most_work() -> nat {
+  500000
+}
+
+// --- the functions of a story --------------------------------------------------------------------
+
+// The places of the parameters of type t, from k on
+fn places(ps: seq<typed.TParam>, t: typed.Ty, k: nat) -> seq<int>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { (if ps[k].ty == t { [k] } else { [] }) + places(ps, t, k + 1) }
+}
+
+// Is t the type of a state: a struct of the program, not a capability?
+fn is_state(data: map<string, typed.Data>, t: typed.Ty) -> bool {
+  match t {
+    TData(n) => n in data && data[n].is_struct && len(eval.capability_fields(n)) == 0,
+    _ => false,
+  }
+}
+
+fn is_ordinary(f: typed.TFn) -> bool {
+  !f.is_lemma && !f.is_spec && !f.is_private && typed.dollars(f.name, 0) == 0 && !examples.uses_capability(f.params, 0)
+}
+
+// A function that makes a state without being given one
+fn makes(f: typed.TFn, t: typed.Ty) -> bool {
+  is_ordinary(f) && f.ret == t && len(places(f.params, t, 0)) == 0
+}
+
+// A function that takes one state and gives one back. An expression without a contract is a definition that the
+// contracts use, not something that happens.
+fn changes(f: typed.TFn, t: typed.Ty) -> bool {
+  is_ordinary(f) && f.ret == t && len(places(f.params, t, 0)) == 1 && (!f.is_expr_fn || len(f.post) + len(f.props) > 0)
+}
+
+fn starts(fs: seq<typed.TFn>, t: typed.Ty, k: nat) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { (if makes(fs[k], t) { [fs[k]] } else { [] }) + starts(fs, t, k + 1) }
+}
+
+fn events(fs: seq<typed.TFn>, t: typed.Ty, k: nat) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { (if changes(fs[k], t) { [fs[k]] } else { [] }) + events(fs, t, k + 1) }
+}
+
+fn names_of(fs: seq<typed.TFn>, k: nat) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { set_of([]) } else { add(names_of(fs, k + 1), fs[k].name) }
+}
+
+fn has_loop(ss: seq<typed.TStmt>, k: nat) -> bool
+  decreases len(ss) - k
+{
+  k < len(ss) && (is_loop(ss[k]) || has_loop(ss, k + 1))
+}
+
+fn is_loop(s: typed.TStmt) -> bool
+  decreases s, 1
+{
+  match s.kind {
+    TWhile(_, _, _, _) => true,
+    TIf(_, _, _) => loop_inside(s, 0, 0) || loop_inside(s, 1, 0),
+    _ => false,
+  }
+}
+
+fn loop_inside(s: typed.TStmt, which: nat, k: nat) -> bool
+  decreases s, 0, eval.block_len(s, which) - k
+{
+  k < eval.block_len(s, which) && (is_loop(eval.block_at(s, which, k)) || loop_inside(s, which, k + 1))
+}
+
+fn repeats(f: typed.TFn) -> bool {
+  len(f.cycle) > 0 || option.is_some(f.run_by) || (match f.body { TStmtBody(ss) => has_loop(ss, 0), _ => false })
+}
+
+fn calls_any(calls: seq<string>, those: set<string>, but: string, k: nat) -> bool
+  decreases len(calls) - k
+{
+  k < len(calls) && ((calls[k] != but && calls[k] in those) || calls_any(calls, those, but, k + 1))
+}
+
+// Without the functions that play a whole list of the others, unless one of them is the refused one: a story tells one
+// thing at a time
+fn single(fs: seq<typed.TFn>, those: set<string>, refused: string, k: nat) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else { (if fs[k].name != refused && repeats(fs[k]) && calls_any(style.uses(fs[k]), those, fs[k].name, 0) { [] } else { [fs[k]] }) + single(fs, those, refused, k + 1) }
+}
+
+// --- the values to try ---------------------------------------------------------------------------
+
+// The numbers written in these functions with their neighbours, and the smallest ones; those below 0 come last
+fn numbers(fs: seq<typed.TFn>) -> seq<int> {
+  let all = sorted(examples.around(sorted(concrete.fn_ints(fs, 0, set_of([]))), 0, set_of([0, 1, 2])));
+  let some = if len(all) > 16 { sorted(concrete.fn_ints(fs, 0, set_of([0, 1, 2]))) } else { all };
+  at_least(some, 0, 0) + below_zero(some, 0)
+}
+
+fn at_least(ns: seq<int>, low: int, k: nat) -> seq<int>
+  decreases len(ns) - k
+{
+  if k >= len(ns) { [] } else { (if ns[k] >= low { [ns[k]] } else { [] }) + at_least(ns, low, k + 1) }
+}
+
+fn below_zero(ns: seq<int>, k: nat) -> seq<int>
+  decreases len(ns) - k
+{
+  if k >= len(ns) { [] } else { (if ns[k] < 0 { [ns[k]] } else { [] }) + below_zero(ns, k + 1) }
+}
+
+fn first_ints(ns: seq<int>, n: nat) -> seq<int> {
+  if len(ns) > n { ns[..n] } else { ns }
+}
+
+// The values of type t to try: every number of the program, every case of an enum with such numbers
+fn choices(data: map<string, typed.Data>, fuel: nat, ns: seq<int>, t: typed.Ty) -> seq<eval.Value>
+  decreases fuel, 2, 0
+{
+  if fuel == 0 { [] }
+  else {
+    match t {
+      TInt => concrete.ints_of(first_ints(ns, 20), 0),
+      TNat => concrete.ints_of(first_ints(at_least(ns, 0, 0), 20), 0),
+      TI32 => fitting(data, t, concrete.ints_of(first_ints(ns, 20), 0), 0),
+      TI64 => fitting(data, t, concrete.ints_of(first_ints(ns, 20), 0), 0),
+      TData(n) => if n in data { cases(data, fuel - 1, ns, data[n].cases, 0) } else { [] },
+      TTuple(ts) => concrete.tuples_of(combined(data, fuel - 1, ns, ts, 0, [[]])),
+      _ => concrete.small_values(data, 100, 1, t),
+    }
+  }
+}
+
+fn fitting(data: map<string, typed.Data>, t: typed.Ty, vs: seq<eval.Value>, k: nat) -> seq<eval.Value>
+  decreases len(vs) - k
+{
+  if k >= len(vs) { [] } else { (if eval.fits(data, 100, t, vs[k]) { [vs[k]] } else { [] }) + fitting(data, t, vs, k + 1) }
+}
+
+fn cases(data: map<string, typed.Data>, fuel: nat, ns: seq<int>, cs: seq<typed.DCase>, k: nat) -> seq<eval.Value>
+  decreases fuel, 3, len(cs) - k
+{
+  if k >= len(cs) { [] }
+  else { concrete.datas_of(cs[k].name, combined(data, fuel, ns, eval.field_tys(cs[k].fields, 0), 0, [[]]), 0) + cases(data, fuel, ns, cs, k + 1) }
+}
+
+// The combinations of a value of each type, at most 200
+fn combined(data: map<string, typed.Data>, fuel: nat, ns: seq<int>, ts: seq<typed.Ty>, k: nat, acc: seq<seq<eval.Value>>) -> seq<seq<eval.Value>>
+  decreases fuel, 2, len(ts) - k
+{
+  if k >= len(ts) || fuel == 0 { acc } else { combined(data, fuel, ns, ts, k + 1, concrete.extended(acc, choices(data, fuel - 1, ns, ts[k]), 200, 0)) }
+}
+
+fn types_without(ps: seq<typed.TParam>, t: typed.Ty, k: nat) -> seq<typed.Ty>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] } else { (if ps[k].ty == t { [] } else { [ps[k].ty] }) + types_without(ps, t, k + 1) }
+}
+
+fn moves(data: map<string, typed.Data>, ns: seq<int>, t: typed.Ty, fs: seq<typed.TFn>, k: nat) -> seq<Move>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else {
+    let ps = places(fs[k].params, t, 0);
+    [Move(fs[k], if len(ps) == 1 { ps[0] } else { -1 }, combined(data, 100, ns, types_without(fs[k].params, t, 0), 0, [[]]))] + moves(data, ns, t, fs, k + 1)
+  }
+}
+
+// --- the search ----------------------------------------------------------------------------------
+
+// The arguments of a call, the state at its place
+fn all_args(m: Move, state: eval.Value, args: seq<eval.Value>) -> seq<eval.Value> {
+  if m.at < 0 || m.at > len(args) { args } else { args[..m.at] + [state] + args[m.at..] }
+}
+
+fn call_text(data: map<string, typed.Data>, m: Move, args: seq<eval.Value>, k: nat) -> seq<string>
+  decreases len(m.f.params) - k
+{
+  if k >= len(m.f.params) || k >= len(args) { [] }
+  else { (if k == m.at { [] } else { [examples.shown_value(data, 100, m.f.params[k].ty, args[k])] }) + call_text(data, m, args, k + 1) }
+}
+
+fn called(data: map<string, typed.Data>, m: Move, args: seq<eval.Value>) -> string {
+  typed.shown(m.f.name) + "(" + strings.join(call_text(data, m, args, 0), ", ") + ")"
+}
+
+// One call, from the state at the place `from` (a start: any value there, and before is -1)
+fn tried(cx: eval.Cx, wanted: smt.Diag, m: Move, state: eval.Value, before: int, few: seq<eval.Value>, st: Search) -> Search {
+  let args = all_args(m, state, few);
+  let held = concrete.requires_true(cx with { checking: false }, m.f.pre, 0, eval.param_env(m.f.params, args, 0, map_of([])), eval.fresh());
+  if !held.holds { st with { work: st.work - held.ev.steps - 1 } }
+  else {
+    let r = eval.run(cx, 1000000000, m.f, args, eval.fresh());
+    let after = st with { work: st.work - held.ev.steps - eval.ev_of(r).steps - 1 };
+    match r {
+      Ok(v, _) =>
+        if eval.text(v) in st.seen || eval.text(v) in st.fresh_seen { after }
+        else { after with { fresh: st.fresh + [Node(v, before, called(cx.data, m, args))], fresh_seen: add(st.fresh_seen, eval.text(v)) } },
+      Broken(label, start, stop, _) =>
+        if m.f.name == wanted.fn_name && label == wanted.label && before >= 0 { after with { hit: option.Some(Hit(before, m, args, start, stop)) } } else { after },
+      _ => after,
+    }
+  }
+}
+
+fn is_over(st: Search) -> bool {
+  option.is_some(st.hit) || st.work <= 0 || len(st.nodes) + len(st.fresh) >= most_states()
+}
+
+// All the calls of a move
+fn all_tried(cx: eval.Cx, wanted: smt.Diag, m: Move, state: eval.Value, before: int, k: nat, st: Search) -> Search
+  decreases len(m.args) - k
+{
+  if k >= len(m.args) || is_over(st) { st } else { all_tried(cx, wanted, m, state, before, k + 1, tried(cx, wanted, m, state, before, m.args[k], st)) }
+}
+
+fn all_moves(cx: eval.Cx, wanted: smt.Diag, ms: seq<Move>, state: eval.Value, before: int, k: nat, st: Search) -> Search
+  decreases len(ms) - k
+{
+  if k >= len(ms) || is_over(st) { st } else { all_moves(cx, wanted, ms, state, before, k + 1, all_tried(cx, wanted, ms[k], state, before, 0, st)) }
+}
+
+fn all_added(nodes: seq<Node>, k: nat, acc: set<string>) -> set<string>
+  decreases len(nodes) - k
+{
+  if k >= len(nodes) { acc } else { all_added(nodes, k + 1, add(acc, eval.text(nodes[k].state))) }
+}
+
+fn joined(st: Search) -> Search {
+  if len(st.fresh) == 0 { st } else { st with { nodes: st.nodes + st.fresh, seen: all_added(st.fresh, 0, st.seen), fresh: [], fresh_seen: set_of([]) } }
+}
+
+// From each state in the order they are reached: the first story found is the shortest
+fn explored(cx: eval.Cx, wanted: smt.Diag, ms: seq<Move>, k: nat, st: Search) -> Search
+  decreases most_states() - k
+{
+  if k >= len(st.nodes) || k >= most_states() || is_over(st) { st }
+  else { explored(cx, wanted, ms, k + 1, joined(all_moves(cx, wanted, ms, st.nodes[k].state, k, 0, st))) }
+}
+
+// --- what is told --------------------------------------------------------------------------------
+
+fn field_changes(data: map<string, typed.Data>, fs: seq<typed.DField>, xs: seq<eval.Value>, ys: seq<eval.Value>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) || k >= len(xs) || k >= len(ys) { [] }
+  else {
+    (if xs[k] == ys[k] { [] } else { [fs[k].name + ": " + examples.shown_value(data, 100, fs[k].ty, xs[k]) + " -> " + examples.shown_value(data, 100, fs[k].ty, ys[k])] })
+      + field_changes(data, fs, xs, ys, k + 1)
+  }
+}
+
+// What a call changes of the state, field by field
+fn change(data: map<string, typed.Data>, t: typed.Ty, a: eval.Value, b: eval.Value) -> string {
+  match t {
+    TData(n) =>
+      if n in data && len(data[n].cases) == 1 { strings.join(field_changes(data, data[n].cases[0].fields, eval.items_of(a), eval.items_of(b), 0), ", ") }
+      else { "" },
+    _ => "",
+  }
+}
+
+// The calls that lead to the node k, the first one first
+fn path(data: map<string, typed.Data>, t: typed.Ty, nodes: seq<Node>, k: nat) -> seq<(string, string)>
+  decreases k
+{
+  if k >= len(nodes) { [] }
+  else {
+    let b = nodes[k].before;
+    if 0 <= b && b < k { path(data, t, nodes, b) + [(nodes[k].call, change(data, t, nodes[b].state, nodes[k].state))] }
+    else { [(nodes[k].call, examples.shown_value(data, 100, t, nodes[k].state))] }
+  }
+}
+
+// What the last call gives, when it gives something that the contract refuses
+fn last_change(cx: eval.Cx, t: typed.Ty, nodes: seq<Node>, h: Hit) -> string {
+  match eval.run(cx with { checking: false }, 1000000000, h.move.f, h.args, eval.fresh()) {
+    Ok(v, _) => if h.from < len(nodes) { change(cx.data, t, nodes[h.from].state, v) } else { "" },
+    _ => "",
+  }
+}
+
+fn names(fs: seq<typed.TFn>, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] } else { [typed.shown(fs[k].name)] + names(fs, k + 1) }
+}
+
+fn not_found(f: typed.TFn, t: string, first: seq<typed.TFn>, count: nat) -> string {
+  "no story leads there: " + strings.int_to_string(count) + (if count == 1 { " state" } else { " states" }) + " tried, starting from " + strings.join(names(first, 0), ", ")
+    + "\nif the program never makes such a " + t + ", say so in the 'requires' of " + typed.shown(f.name) + ", and in the 'ensures' of the functions that return a " + t
+}
+
+// The story of a counterexample of f, and the place where it ends (that of the counterexample when there is none)
+fn told(cx: eval.Cx, fs: seq<typed.TFn>, f: typed.TFn, d: smt.Diag) -> (Story, nat, nat) {
+  let first = starts(fs, f.ret, 0);
+  let next = single(events(fs, f.ret, 0), names_of(events(fs, f.ret, 0), 0), f.name, 0);
+  let t = typed.shown(typecheck.ty_text(f.ret));
+  if len(first) == 0 { (Story([], "no function here makes a " + t + " without being given one: a story needs a start"), d.start, d.stop) }
+  else {
+    let ns = numbers([f] + first + next);
+    let begun = joined(all_moves(cx, d, moves(cx.data, ns, f.ret, first, 0), eval.VInt(0), -1, 0, Search([], set_of([]), [], set_of([]), most_work(), option.None)));
+    let st = explored(cx, d, moves(cx.data, ns, f.ret, next, 0), 0, begun);
+    match st.hit {
+      Some(h) => (Story(path(cx.data, f.ret, st.nodes, h.from) + [(called(cx.data, h.move, h.args), last_change(cx, f.ret, st.nodes, h))], ""), h.start, h.stop),
+      None => (Story([], not_found(f, t, first, len(st.nodes))), d.start, d.stop),
+    }
+  }
+}
+
+// --- of a whole check ----------------------------------------------------------------------------
+
+// The function that d refuses with an input that breaks it, when it changes a state
+fn subject(cx: eval.Cx, d: smt.Diag) -> option.Option<typed.TFn> {
+  if d.status == "refuted" && d.evidence == "run" && d.fn_name in cx.fns {
+    let f = cx.fns[d.fn_name];
+    if is_state(cx.data, f.ret) && changes(f with { is_expr_fn: false }, f.ret) { option.Some(f) } else { option.None }
+  }
+  else { option.None }
+}
+
+fn is_same(a: smt.Diag, b: smt.Diag) -> bool {
+  a.fn_name == b.fn_name && a.label == b.label
+}
+
+// Is a diagnostic before k about the same clause of the same function?
+fn is_told(ds: seq<smt.Diag>, d: smt.Diag, k: nat, stop: nat) -> bool
+  decreases len(ds) - k
+{
+  k < len(ds) && k < stop && (is_same(ds[k], d) || is_told(ds, d, k + 1, stop))
+}
+
+// The diagnostic that a story ends with: the one of its place, else the first of that clause
+fn place_of(ds: seq<smt.Diag>, d: smt.Diag, start: nat, stop: nat, k: nat, first: nat) -> nat
+  decreases len(ds) - k
+{
+  if k >= len(ds) { first } else if is_same(ds[k], d) && ds[k].start == start && ds[k].stop == stop { k } else { place_of(ds, d, start, stop, k + 1, first) }
+}
+
+fn with_story(ds: seq<smt.Diag>, k: nat, s: (Story, nat, nat), acc: map<int, Story>) -> map<int, Story>
+  requires k < len(ds)
+{
+  put(acc, place_of(ds, ds[k], s.1, s.2, 0, k), s.0)
+}
+
+// The stories of these diagnostics, by their places: one for each clause refused, of three clauses at most
+fn stories(cx: eval.Cx, fs: seq<typed.TFn>, ds: seq<smt.Diag>, k: nat, left: nat, acc: map<int, Story>) -> map<int, Story>
+  decreases len(ds) - k
+{
+  if k >= len(ds) || left == 0 { acc }
+  else {
+    match subject(cx, ds[k]) {
+      None => stories(cx, fs, ds, k + 1, left, acc),
+      Some(f) =>
+        if is_told(ds, ds[k], 0, k) { stories(cx, fs, ds, k + 1, left, acc) }
+        else { stories(cx, fs, ds, k + 1, left - 1, with_story(ds, k, told(cx, fs, f, ds[k]), acc)) },
+    }
+  }
+}

@@ -338,7 +338,7 @@ fn line_habits(t: string, a: Around) -> seq<Found> {
 
 // An error found before the proofs, at a place of a file
 fn early(file: string, fn_name: string, at: Place, stop: Place, kind: string, status: string, message: string) -> report.Diagnostic {
-  report.Diagnostic(file, fn_name, at.line, at.col, kind, status, "error", "", [], false, "", message, "", stop.line, stop.col, true, "")
+  report.Diagnostic(file, fn_name, at.line, at.col, kind, status, "error", "", [], false, "", message, "", stop.line, stop.col, true, "", [], "")
 }
 
 // The line, and a mark under its column (from 1); a long line is not shown

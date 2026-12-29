@@ -890,6 +890,7 @@ Human-readable by default, JSON with `--json`. One entry per finding:
 
 - `counterexample` (a proof obligation): the inputs that break it. `witness` (completeness): the
   input and the two different results the contract accepts (the input alone when it is `contradictory`).
+- `story`, or `noStory` (*new in 1.12*): how the program itself reaches such a counterexample, see below.
 - `evidence`, with a counterexample: `run` (the function was run on these inputs and the
   obligation broke: certain), `unconfirmed`, `solver`. A model the solver finds is run too: if the
   obligation breaks, the evidence is `run`; if the run breaks nothing, the model is a state the code
@@ -910,6 +911,28 @@ Human-readable by default, JSON with `--json`. One entry per finding:
   `restating the body` (the `ensures` repeats the code: the proof shows little), `missing (no ensures)`, `promised by
   lemmas only`. It is a guide for a review, not a verdict.
 - An error of syntax or type shows its line, with a mark under the place, in text mode (*new in 1.9*).
+
+### The story of a counterexample
+
+*New in 1.12.* A function that takes a struct and gives one back can be refused on a value that the program may never make. `quod check` then looks for the calls that lead to a failure:
+
+```
+card.quod(31,7): error: in pay: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below
+    counterexample: s = Shop(49, -5, 51, true, false), t = B, amount = 50
+    it can happen, in 4 steps:
+      new_card()     Shop(balance: 50, seen_a: 0, seen_b: 0, paid_a: false, paid_b: false)
+      1. look(A)     seen_a: 0 -> 50
+      2. look(B)     seen_b: 0 -> 50
+      3. pay(A, 1)   balance: 50 -> 49, paid_a: false -> true
+      4. pay(B, 50)  balance: 49 -> -1, paid_b: false -> true
+```
+
+- **Where it starts and what may happen are read in the program.** A story starts with a function that returns the struct without receiving one (`new_card`), goes on with functions that receive one and return one (`look`, `pay`), and ends with the refused function. A single `fn step(s: Shop, e: Event) -> Shop` with an enum of events works too. Every call keeps its `requires`.
+- **A story means that the code, or a `requires` along the way, is to be corrected.** It ends where the same clause breaks, maybe on other values than the counterexample above it.
+- **`no story leads there` means that the contract may be too weak.** If the program never makes such a value, say so: in the `requires` of the function, and in the `ensures` of those that return one. It is not a proof that there is no story: the search tries the numbers written in the program, their neighbours and the small ones, the shortest stories first, and stops at a fixed amount of work. The verdict does not change: the function is refused until it is proved.
+- **The functions that count** take no capability, are not lemmas nor `spec fn`, and return the struct itself, not an `Option` or a tuple of it. An expression function without a contract can start a story but is not one of its steps. Neither is a function that plays a whole list of events.
+- **The order of events is proved, not concurrency.** Each call happens as a whole: the program around it (a transaction, a lock) has to guarantee that.
+- With `--json`, `story` lists the calls: `{ "call": "new_card()", "state": "..." }`, then `{ "call": "look(A)", "change": "seen_a: 0 -> 50" }`.
 
 ## Command line
 

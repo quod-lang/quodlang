@@ -868,6 +868,7 @@ Lisibles par un humain par défaut, en JSON avec `--json`. Une entrée par const
 
 - `counterexample` (une obligation de preuve) : les entrées qui la violent. `witness` (complétude) :
   l'entrée et les deux résultats différents que le contrat accepte (l'entrée seule quand il est `contradictory`).
+- `story`, ou `noStory` (*nouveau en 1.12*) : comment le programme arrive lui-même à un tel contre-exemple, voir plus bas.
 - `evidence`, avec un contre-exemple : `run` (la fonction a été exécutée sur ces entrées et
   l'obligation a été violée : c'est certain), `unconfirmed`, `solver`. Un modèle trouvé par le
   solveur est exécuté lui aussi : si l'obligation est violée, l'`evidence` est `run` ; si
@@ -889,6 +890,28 @@ Lisibles par un humain par défaut, en JSON avec `--json`. Une entrée par const
   plus simple), `restating the body` (l'`ensures` répète le code : la preuve montre peu), `missing (no ensures)`,
   `promised by lemmas only`. C'est un guide de relecture, pas un verdict.
 - Une erreur de syntaxe ou de type montre sa ligne, avec une marque sous l'endroit, en mode texte (*nouveau en 1.9*).
+
+### L'histoire d'un contre-exemple
+
+*Nouveau en 1.12.* Une fonction qui reçoit un struct et en rend un peut être refusée sur une valeur que le programme ne fabrique peut-être jamais. `quod check` cherche alors les appels qui mènent à un échec :
+
+```
+card.quod(31,7): error: in pay: cannot prove: postcondition (ensures #1): it fails when the function runs on the inputs below
+    counterexample: s = Shop(49, -5, 51, true, false), t = B, amount = 50
+    it can happen, in 4 steps:
+      new_card()     Shop(balance: 50, seen_a: 0, seen_b: 0, paid_a: false, paid_b: false)
+      1. look(A)     seen_a: 0 -> 50
+      2. look(B)     seen_b: 0 -> 50
+      3. pay(A, 1)   balance: 50 -> 49, paid_a: false -> true
+      4. pay(B, 50)  balance: 49 -> -1, paid_b: false -> true
+```
+
+- **Le départ et les événements se lisent dans le programme.** Une histoire commence par une fonction qui rend le struct sans en recevoir (`new_card`), continue avec des fonctions qui en reçoivent un et en rendent un (`look`, `pay`), et finit par la fonction refusée. Une seule fonction `fn step(s: Shop, e: Event) -> Shop`, avec un enum d'événements, convient aussi. Chaque appel respecte ses `requires`.
+- **Une histoire veut dire que le code, ou un `requires` en chemin, est à corriger.** Elle finit là où la même clause est violée, peut-être sur d'autres valeurs que le contre-exemple du dessus.
+- **`no story leads there` veut dire que le contrat est peut-être trop faible.** Si le programme ne fabrique jamais une telle valeur, il faut le dire : dans le `requires` de la fonction, et dans l'`ensures` de celles qui en rendent une. Ce n'est pas la preuve qu'il n'y a pas d'histoire : la recherche essaie les nombres écrits dans le programme, leurs voisins et les petits, les histoires les plus courtes d'abord, et s'arrête à une quantité de travail fixe. Le verdict ne change pas : la fonction est refusée tant qu'elle n'est pas prouvée.
+- **Les fonctions qui comptent** ne prennent pas de capacité, ne sont ni des lemmes ni des `spec fn`, et rendent le struct lui-même, pas un `Option` ni un tuple. Une fonction expression sans contrat peut commencer une histoire, mais n'en est pas une étape. Une fonction qui rejoue toute une liste d'événements n'en est pas une non plus.
+- **C'est l'ordre des événements qui est prouvé, pas la concurrence.** Chaque appel se fait d'un seul bloc : c'est au programme autour (une transaction, un verrou) de le garantir.
+- Avec `--json`, `story` donne les appels : `{ "call": "new_card()", "state": "..." }`, puis `{ "call": "look(A)", "change": "seen_a: 0 -> 50" }`.
 
 ## Ligne de commande
 

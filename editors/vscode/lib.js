@@ -17,6 +17,8 @@ function problems(items) {
   return items.filter(matters).map(d => {
     let message = d.message;
     if (d.counterexample && Object.keys(d.counterexample).length) message += "\n" + values(d.counterexample);
+    if (d.story) message += "\nit can happen:" + d.story.map((s, i) => "\n" + (i ? i + ". " : "") + s.call + "  " + (s.change || s.state || "")).join("");
+    if (d.noStory) message += "\n" + d.noStory;
     if (d.witness) {
       const { result_a, result_b, ...args } = d.witness, given = values(args);
       message += "\n" + given + (result_a === undefined ? "" : (given ? ": " : "") + result_a + " or " + result_b);

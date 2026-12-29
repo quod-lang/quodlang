@@ -20,6 +20,7 @@ import seal
 import smt
 import specs
 import store
+import story
 import strings
 import style
 import tree
@@ -220,7 +221,7 @@ fn about(ts: Texts, name: string, start: nat, stop: nat, kind: string, status: s
   let f = file_of(ts, name);
   let a = habits.place_of(f.1, start);
   let b = habits.place_of(f.1, stop);
-  report.Diagnostic(f.0, typed.shown(name), a.line, a.col, kind, status, severity, "", [], false, "", typed.shown(message), "", b.line, b.col, false, "")
+  report.Diagnostic(f.0, typed.shown(name), a.line, a.col, kind, status, severity, "", [], false, "", typed.shown(message), "", b.line, b.col, false, "", [], "")
 }
 
 fn of_note(ts: Texts, n: style.Note) -> report.Diagnostic {
@@ -1136,10 +1137,34 @@ fn all_of_interfaces(fs: seq<typed.TFn>, ds: seq<smt.Diag>, k: nat, acc: seq<smt
   if k >= len(ds) { acc } else { all_of_interfaces(fs, ds, k + 1, acc + of_interfaces(fs, ds[k])) }
 }
 
+fn is_own(library: set<string>, f: typed.TFn) -> bool {
+  !(module_of(f.name) in library)
+}
+
+fn own_fns(library: set<string>, fs: seq<typed.TFn>, k: nat, acc: seq<typed.TFn>) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc } else { own_fns(library, fs, k + 1, if is_own(library, fs[k]) { acc + [fs[k]] } else { acc }) }
+}
+
+// The stories (story.quod) beside the counterexamples they are about; ds are the first of these diagnostics, in this order
+fn with_stories(ds: seq<report.Diagnostic>, stories: map<int, story.Story>, k: nat, acc: seq<report.Diagnostic>) -> seq<report.Diagnostic>
+  decreases len(ds) - k
+{
+  if k >= len(ds) { acc }
+  else { with_stories(ds, stories, k + 1, acc + [if k in stories { ds[k] with { steps: stories[k].steps, remark: stories[k].remark } } else { ds[k] }]) }
+}
+
+fn proofs_said(j: Job) -> seq<report.Diagnostic> {
+  let ds = all_of_interfaces(j.base.prog.fns, j.r.diags, 0, []);
+  let cx = eval.Cx(j.r.data, j.r.fns, true, 0, [], 100000);
+  with_stories(of_proofs(j.base.loaded.texts, ds, 0, []), story.stories(cx, own_fns(j.base.loaded.library, j.base.prog.fns, 0, []), ds, 0, 3, map_of([])), 0, [])
+}
+
 fn all_said(j: Job) -> seq<report.Diagnostic> {
   let ts = j.base.loaded.texts;
   let one: seq<report.Diagnostic> = match j.base.settings.only { None => [], Some(only) => partial(j, only) };
-  settled(ts, j.base.sealing, of_notes(ts, contract_notes(j), 0, of_proofs(ts, all_of_interfaces(j.base.prog.fns, j.r.diags, 0, []), 0, []) + one))
+  settled(ts, j.base.sealing, of_notes(ts, contract_notes(j), 0, proofs_said(j) + one))
 }
 
 fn checked(j: Job) -> Checked {

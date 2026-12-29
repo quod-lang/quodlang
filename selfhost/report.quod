@@ -28,6 +28,9 @@ struct Diagnostic {
   early: bool,
   // the line of the source with a mark under the place, for an error found before the proofs; else ""
   excerpt: string,
+  // how the program reaches a counterexample (story.quod): the calls, and what each changes; or a remark when it tells none
+  steps: seq<(string, string)>,
+  remark: string,
 }
 
 struct Report {
@@ -67,7 +70,43 @@ fn reason_said(d: Diagnostic) -> string {
 }
 
 fn body(d: Diagnostic) -> string {
-  (if d.fn_name == "" { "" } else { "in " + d.fn_name + ": " }) + d.message + values_said(d) + reason_said(d)
+  (if d.fn_name == "" { "" } else { "in " + d.fn_name + ": " }) + d.message + values_said(d) + story_said(d) + reason_said(d)
+}
+
+fn longest_call(steps: seq<(string, string)>, k: nat, most: nat) -> nat
+  decreases len(steps) - k
+{
+  if k >= len(steps) { most } else { longest_call(steps, k + 1, if len(steps[k].0) > most { len(steps[k].0) } else { most }) }
+}
+
+fn spaces(n: int) -> string
+  decreases n
+{
+  if n <= 0 { "" } else { " " + spaces(n - 1) }
+}
+
+// The calls of a story one under the other, numbered after the one that starts it
+fn step_lines(steps: seq<(string, string)>, width: nat, k: nat) -> string
+  decreases len(steps) - k
+{
+  if k >= len(steps) { "" }
+  else {
+    let call = (if k == 0 { "" } else { strings.int_to_string(k) + ". " }) + steps[k].0;
+    "\n      " + call + (if steps[k].1 == "" { "" } else { spaces(width - len(call)) + "  " + steps[k].1 }) + step_lines(steps, width, k + 1)
+  }
+}
+
+fn story_said(d: Diagnostic) -> string {
+  if len(d.steps) > 0 {
+    "\n    it can happen, in " + strings.int_to_string(len(d.steps) - 1) + (if len(d.steps) == 2 { " step:" } else { " steps:" })
+      + step_lines(d.steps, at_most(longest_call(d.steps, 0, 0) + 3, 50), 0)
+  }
+  else if d.remark == "" { "" }
+  else { "\n    " + strings.join(strings.split(d.remark, char_of(10)), "\n    ") }
+}
+
+fn at_most(n: nat, m: nat) -> nat {
+  if n > m { m } else { n }
 }
 
 fn text(d: Diagnostic) -> string {
@@ -121,12 +160,22 @@ fn diagnostic_json(d: Diagnostic) -> json.Json {
        ("kind", json.JStr(if d.kind == "parse" { "syntax" } else { d.kind })),
        ("status", json.JStr(if d.early && d.status == "" { "error" } else { d.status })),
        ("severity", json.JStr(if d.severity == "info" { "note" } else { d.severity }))]
-    + filled("property", d.property_text) + values_json(d)
+    + filled("property", d.property_text) + values_json(d) + story_json(d)
     + filled("evidence", d.evidence) + filled("reason", d.reason) + [("message", json.JStr(d.message))])
 }
 
 fn values_json(d: Diagnostic) -> seq<(string, json.Json)> {
   if len(d.pairs) == 0 { [] } else { [(if d.kind == "completeness" { "witness" } else { "counterexample" }, json.JObj(pairs_json(d.pairs, 0)))] }
+}
+
+fn steps_json(steps: seq<(string, string)>, k: nat) -> seq<json.Json>
+  decreases len(steps) - k
+{
+  if k >= len(steps) { [] } else { [json.JObj([("call", json.JStr(steps[k].0)), (if k == 0 { "state" } else { "change" }, json.JStr(steps[k].1))])] + steps_json(steps, k + 1) }
+}
+
+fn story_json(d: Diagnostic) -> seq<(string, json.Json)> {
+  if len(d.steps) > 0 { [("story", json.JArr(steps_json(d.steps, 0)))] } else { filled("noStory", d.remark) }
 }
 
 // --- what is shown -----------------------------------------------------------------------------

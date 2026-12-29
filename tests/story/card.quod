@@ -1,0 +1,34 @@
+enum Till { A, B }
+
+struct Shop { balance: int, seen_a: int, seen_b: int, paid_a: bool, paid_b: bool }
+
+fn new_card() -> Shop
+  ensures result == Shop(50, 0, 0, false, false)
+{ return Shop(50, 0, 0, false, false); }
+
+fn look(s: Shop, t: Till) -> Shop
+  requires s.balance >= 0
+  ensures result == (match t { A => s with { seen_a: s.balance }, B => s with { seen_b: s.balance } })
+{
+  match t {
+    A => { return s with { seen_a: s.balance }; }
+    B => { return s with { seen_b: s.balance }; }
+  }
+}
+
+fn pay(s: Shop, t: Till, amount: int) -> Shop
+  requires s.balance >= 0 && amount >= 0
+  ensures result.balance >= 0
+  loose (a, b) => true
+{
+  match t {
+    A => {
+      if s.paid_a || s.seen_a < amount { return s; }
+      return s with { balance: s.balance - amount, paid_a: true };
+    }
+    B => {
+      if s.paid_b || s.seen_b < amount { return s; }
+      return s with { balance: s.balance - amount, paid_b: true };
+    }
+  }
+}
