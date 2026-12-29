@@ -397,7 +397,7 @@ fn told(rs: seq<Rule>, xs: seq<diff.Result>, k: nat) -> seq<diff.Result>
   if k >= len(rs) { others(rs, xs, 0) }
   else {
     let why = if len(rs[k].why) > 0 { rs[k].why } else { "it was not found in both" };
-    [if len(rs[k].why) > 0 && len(rs[k].notes) == 0 { diff.Result(rs[k].name, diff.Same("the contract is the same"), []) } else { option.value_or(if len(rs[k].why) > 0 { option.None } else { result_of(xs, rs[k].name, 0) }, diff.Result(rs[k].name, diff.Not_compared(why), [])) }] + told(rs, xs, k + 1)
+    [if len(rs[k].why) > 0 && len(rs[k].notes) == 0 { diff.Result(rs[k].name, diff.Same("the contract is the same"), [], []) } else { option.value_or(if len(rs[k].why) > 0 { option.None } else { result_of(xs, rs[k].name, 0) }, diff.Result(rs[k].name, diff.Not_compared(why), [], [])) }] + told(rs, xs, k + 1)
   }
 }
 

@@ -699,6 +699,7 @@ Chaque fonction qui a un `ensures` est dite, puis chaque définition réécrite.
   - `(examples: other inputs may change in other ways)` : aucune condition n'a été trouvée, ou aucune n'a été prouvée.
 
   Une condition est faite de trois comparaisons au plus, prises dans les deux contrats. Quand aucune comparaison ne sépare les entrées, la définition réécrite est nommée : `cap(o.goods) is not the same`. `in the old file` et `in the new file` disent de quelle définition il s'agit quand elle n'est pas la même dans les deux.
+  *Nouveau en 1.12.* Quand le texte de la fonction n'a pas bougé, la réponse dit d'où vient le changement : `this comes from left or shipping, or several of them: price itself is as before`. Ce sont les définitions réécrites dont elle dépend, sans celles dont il est prouvé qu'elles donnent le même résultat ; avec `--json`, `comes_from`. Une fonction dont le texte a lui-même changé n'a pas cette ligne, et il n'y en a pas non plus quand un type a changé.
 - **nothing changes** : le contrat et les définitions qu'il utilise sont les mêmes, ou z3 a prouvé que les deux contrats donnent le même résultat pour toute entrée que les deux acceptent, et acceptent les mêmes entrées. Une fonction dont le texte est le même se déduit des définitions qu'elle utilise : quand chacune de celles qui ont été réécrites est prouvée donner le même résultat, la fonction aussi.
 - **not decided** : aucune entrée trouvée, et rien n'est prouvé.
 - **not compared** : la signature n'est pas la même, le contrat est `loose`, ou la fonction utilise une capacité.

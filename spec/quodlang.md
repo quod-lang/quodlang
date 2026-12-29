@@ -721,6 +721,7 @@ Each function with an `ensures` is told, then each definition that was rewritten
   - `(examples: other inputs may change in other ways)`: no condition was found, or none was proved.
 
   A condition is made of up to three comparisons that the two contracts make. When no comparison tells the inputs apart, the rewritten definition itself is named: `cap(o.goods) is not the same`. `in the old file` and `in the new file` say which definition is meant when the two are not the same.
+  *New in 1.12.* When the text of the function is as before, the answer says where the change comes from: `this comes from left or shipping, or several of them: price itself is as before`. These are the definitions under it that were rewritten, without those proved to give the same result; with `--json`, `comes_from`. A function whose own text changed has no such line, and there is none when a type changed too.
 - **nothing changes**: the contract and the definitions that it uses are the same, or z3 proved that the two contracts give the same result for every input that both accept, and accept the same inputs. A function whose text is the same is settled by the definitions under it: when each one that was rewritten is proved to give the same result, so does the function.
 - **not decided**: no input was found, and nothing is proved.
 - **not compared**: the signature is not the same, the contract is `loose`, or the function uses a capability.

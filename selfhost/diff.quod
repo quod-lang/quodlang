@@ -340,6 +340,8 @@ struct Joined {
   is_one: bool,
   // for each pair, the rewritten functions that its result depends on; None when it is rewritten itself
   through: seq<option.Option<set<string>>>,
+  // for each pair, the rewritten functions that it calls, directly or through those that have the same text
+  below: seq<set<string>>,
   // for each pair, the tests of its two contracts
   tests: seq<seq<Test>>,
   // what changes in the types, and what of each pair is new
@@ -400,7 +402,7 @@ fn joined_in(w: grown.World, why: map<string, string>, old: check.Loaded, before
   let fns = all_with_facts(ps, new.program.fns + old_fns(old, renamed, all_names(new.program.fns, 0, set_of([])), 0, []), 0, []) + known_fns(ps, w, 0);
   let both = new.program with { types: new.program.types + without_broken(w, gone_types(old.program.types, new.program.types, 0), 0), fns: fns };
   let tests = all_tests(Names(seal.by_name(fns, 0, map_of([])), with_ending(sorted(renamed), 0, set_of([])), renamed, said, diff(inter(old_own, new_own), as_before), false, set_of([])), ps, 0);
-  Joined(both with { fns: fns + questions(ps, 0) }, both with { fns: fns + all_test_fns(ps, tests, 0) }, ps, len(more), is_one(name), all_through(now, own, as_before, ps, 0), tests, w, all_news(w, now, ps, 0))
+  Joined(both with { fns: fns + questions(ps, 0) }, both with { fns: fns + all_test_fns(ps, tests, 0) }, ps, len(more), is_one(name), all_through(now, own, as_before, ps, 0), all_below(now, own, as_before, ps, 0), tests, w, all_news(w, now, ps, 0))
 }
 
 // The functions with another text in the two versions that a function reaches, through those that have the same. When
@@ -424,6 +426,24 @@ fn all_through(now: map<string, tree.FnDecl>, own: set<string>, same: set<string
   decreases len(ps) - k
 {
   if k >= len(ps) { [] } else { [depends_on(now, own, same, ps[k].name)] + all_through(now, own, same, ps, k + 1) }
+}
+
+fn all_below(now: map<string, tree.FnDecl>, own: set<string>, same: set<string>, ps: seq<Pair>, k: nat) -> seq<set<string>>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { [] }
+  else { [if ps[k].name in now { rewritten_under(now, own, same, seal.calls_of_fn(now[ps[k].name]), 100000, set_of([]), set_of([])) } else { set_of([]) }] + all_below(now, own, same, ps, k + 1) }
+}
+
+fn those_in(xs: seq<string>, among: set<string>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { (if xs[k] in among { [xs[k]] } else { [] }) + those_in(xs, among, k + 1) }
+}
+
+// The definitions that the k-th pair uses and that are known to change. The others say nothing of it.
+fn changing_below(j: Joined, rs: seq<Result>, k: nat) -> seq<string> {
+  if k >= len(j.below) { [] } else { those_in(differing(rs, 0), j.below[k], 0) }
 }
 
 // Not a loose contract: it is the same, and the code may give another result
@@ -1925,6 +1945,53 @@ struct Result {
   finding: Finding,
   // what of it is new, and so is compared with nothing (grown.news)
   news: seq<string>,
+  // for a change in a function whose own text is as before: the rewritten functions it can come from
+  comes_from: seq<string>,
+}
+
+// Is the function among those that were compared?
+fn is_told(rs: seq<Result>, name: string, k: nat) -> bool
+  decreases len(rs) - k
+{
+  k < len(rs) && (rs[k].name == name || is_told(rs, name, k + 1))
+}
+
+// Those that are not known to give the same result. None when one of them was not compared: it would be left out in silence.
+fn origins(rs: seq<Result>, names: seq<string>, k: nat) -> option.Option<seq<string>>
+  decreases len(names) - k
+{
+  if k >= len(names) { option.Some([]) }
+  else if !is_told(rs, names[k], 0) { option.None }
+  else {
+    match origins(rs, names, k + 1) { None => option.None, Some(rest) => option.Some((if is_settled(rs, names[k], 0) { [] } else { [names[k]] }) + rest) }
+  }
+}
+
+// A type that changed can move a result too: nothing is said then
+fn origin(j: Joined, rs: seq<Result>, k: nat) -> seq<string> {
+  if k >= len(j.through) || k >= len(rs) || len(j.world.all) > 0 { [] }
+  else {
+    match rs[k].finding {
+      Differs(_, _, _, _, _) => (match j.through[k] { None => [], Some(names) => option.value_or(origins(rs, sorted(names), 0), []) }),
+      _ => [],
+    }
+  }
+}
+
+fn with_origins(j: Joined, rs: seq<Result>, k: nat) -> seq<Result>
+  decreases len(rs) - k
+{
+  if k >= len(rs) { [] } else { [rs[k] with { comes_from: origin(j, rs, k) }] + with_origins(j, rs, k + 1) }
+}
+
+// "a", "a or b", "a, b or c"
+fn one_among(xs: seq<string>) -> string {
+  if len(xs) < 2 { strings.join(xs, "") } else { strings.join(xs[..len(xs) - 1], ", ") + " or " + xs[len(xs) - 1] }
+}
+
+fn origin_lines(r: Result) -> seq<string> {
+  if len(r.comes_from) == 0 { [] }
+  else { ["    this comes from " + one_among(r.comes_from) + (if len(r.comes_from) > 1 { ", or several of them" } else { "" }) + ": " + r.name + " itself is as before"] }
 }
 
 fn widest(ds: seq<Delta>, k: nat, a: nat, b: nat) -> (nat, nat)
@@ -1991,7 +2058,7 @@ fn result_lines(cx: eval.Cx, r: Result) -> seq<string> {
     Differs(xs, sides, refused, accepted, w) =>
       [r.name + (if len(xs) > 0 { ": the result changes" + where_text(w) } else { ": the inputs it accepts change" })] + both_lines(cx.data, ps, xs, 0)
         + accepted_lines(cx.data, ps, refused, "accepted  ->  refused by its requires") + accepted_lines(cx.data, ps, accepted, "refused by its requires  ->  accepted")
-        + side_lines(sides, 0) + steady_lines(w, w.steady, 0) + (if w.only || (w.is_everywhere && w.always) { [] } else { ["    (examples: other inputs may change in other ways)"] }) + indented(r.news, 0),
+        + side_lines(sides, 0) + steady_lines(w, w.steady, 0) + (if w.only || (w.is_everywhere && w.always) { [] } else { ["    (examples: other inputs may change in other ways)"] }) + origin_lines(r) + indented(r.news, 0),
     Open_question => [r.name + ": not decided"],
     Undecided(why) => [r.name + ": not decided: " + why],
     Not_compared(why) => [r.name + ": not compared: " + why],
@@ -2053,7 +2120,7 @@ fn results_json(cx: eval.Cx, rs: seq<Result>, k: nat) -> seq<json.Json>
     [json.JObj(match rs[k].finding {
        Same(why) => head + [("status", json.JStr("same")), ("why", json.JStr(if len(rs[k].news) == 0 { why } else if why == "proved for every input" { "proved " + for_old(rs[k].news) } else { why + ", " + for_old(rs[k].news) }))],
        Differs(xs, sides, refused, accepted, w) =>
-         head + [("status", json.JStr("changes")), ("examples", json.JArr(boths_json(ps, xs, 0))), ("both_ways", json.JArr(examples.strs(sides, 0)))] + where_json(w) + args_json(ps, "no_longer_accepted", refused) + args_json(ps, "now_accepted", accepted),
+         head + [("status", json.JStr("changes")), ("examples", json.JArr(boths_json(ps, xs, 0))), ("both_ways", json.JArr(examples.strs(sides, 0)))] + (if len(rs[k].comes_from) == 0 { [] } else { [("comes_from", json.JArr(examples.strs(rs[k].comes_from, 0)))] }) + where_json(w) + args_json(ps, "no_longer_accepted", refused) + args_json(ps, "now_accepted", accepted),
        Open_question => head + [("status", json.JStr("undecided"))],
        Undecided(why) => head + [("status", json.JStr("undecided")), ("why", json.JStr(why))],
        Not_compared(why) => head + [("status", json.JStr("not_compared")), ("why", json.JStr(why))],

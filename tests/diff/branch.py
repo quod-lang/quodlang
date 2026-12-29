@@ -81,7 +81,7 @@ def main():
         expect("what my branch changes", b, 1,
                ["rules/bill.quod\n", "rules/mid.quod (the modules", "rules/shop.quod\n", "rules/été.quod\n", "rules/draft.quod: new", "rules/leaves.quod: only in the old version",
                 "rules/renamed.quod (was rules/alone.quod): nothing changes (1 function)", "2  ->  3", "7 programs touched, 2 not; compared with", "where this branch left main"],
-               ["other.quod", "far.quod", "shop.rate"])
+               ["other.quod", "far.quod", "\nshop.rate"])
         expect("what is not committed", got["head"], 1, ["rules/bill.quod\n", "rules/draft.quod: new", "HEAD ("], ["shop.quod\n", "rules/été", "2  ->  3"])
         expect("two versions, not the disk", got["two"], 1, ["rules/bill.quod (the module shop changed)", "where mine left main", "1 other function: nothing changes"], ["draft", "other.quod"])
         expect("A...B is A..B", got["three"], got["two"][0], [got["two"][1]])

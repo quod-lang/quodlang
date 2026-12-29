@@ -181,7 +181,7 @@
  ],
  "diff tests/diff/old.quod tests/diff/cap.quod": [
   1,
-  "price: the result changes when is_over(o) in the old file and cap(o.goods) is not the same, and only then (proved)\n    o = Order(client: Loyal, code: Coded(Amount(100), 11), goods: 23, day: 2)\n        code_off  4   ->  5\n        left      19  ->  18\n        total     34  ->  33\n    o = Order(client: Loyal, code: Coded(Amount(66), 11), goods: 375, day: 2)\n        fate      Capped  ->  Applied\n        code_off  64      ->  66\n        left      300     ->  298\n        shipping  0       ->  15\n        total     300     ->  313\n    total is lower for some inputs and higher for others\n\ncap: the result changes\n    goods = 100\n        result  20  ->  25\n    (examples: other inputs may change in other ways)\n\n(the contracts are compared: quod check, on each file, says whether the code keeps them)\n"
+  "price: the result changes when is_over(o) in the old file and cap(o.goods) is not the same, and only then (proved)\n    o = Order(client: Loyal, code: Coded(Amount(100), 11), goods: 23, day: 2)\n        code_off  4   ->  5\n        left      19  ->  18\n        total     34  ->  33\n    o = Order(client: Loyal, code: Coded(Amount(66), 11), goods: 375, day: 2)\n        fate      Capped  ->  Applied\n        code_off  64      ->  66\n        left      300     ->  298\n        shipping  0       ->  15\n        total     300     ->  313\n    total is lower for some inputs and higher for others\n    this comes from cap: price itself is as before\n\ncap: the result changes\n    goods = 100\n        result  20  ->  25\n    (examples: other inputs may change in other ways)\n\n(the contracts are compared: quod check, on each file, says whether the code keeps them)\n"
  ],
  "diff tests/diff/old.quod tests/diff/rewrite.quod": [
   0,
@@ -189,11 +189,11 @@
  ],
  "diff tests/diff/old.quod tests/diff/ship.quod": [
   1,
-  "price: the result changes when 250 <= left_of(o) < 300, and only then (proved)\n    o = Order(client: Standard, code: NoCode, goods: 299, day: 2)\n        shipping  15   ->  0\n        total     314  ->  299\n    shipping is 15 lower there, always (proved)\n    total is 15 lower there, always (proved)\n\nshipping_on: the result changes when 250 <= goods < 300, and only then (proved)\n    goods = 299\n        result  15  ->  0\n    the result is 15 lower there, always (proved)\n\n(the contracts are compared: quod check, on each file, says whether the code keeps them)\n"
+  "price: the result changes when 250 <= left_of(o) < 300, and only then (proved)\n    o = Order(client: Standard, code: NoCode, goods: 299, day: 2)\n        shipping  15   ->  0\n        total     314  ->  299\n    shipping is 15 lower there, always (proved)\n    total is 15 lower there, always (proved)\n    this comes from shipping_on: price itself is as before\n\nshipping_on: the result changes when 250 <= goods < 300, and only then (proved)\n    goods = 299\n        result  15  ->  0\n    the result is 15 lower there, always (proved)\n\n(the contracts are compared: quod check, on each file, says whether the code keeps them)\n"
  ],
  "diff tests/diff/old.quod tests/diff/slip.quod": [
   1,
-  "price: the result changes when o.day == last where o.code is Coded(_, last), and only then (proved)\n    o = Order(client: Standard, code: Coded(Amount(2), 300), goods: 300, day: 300)\n        fate      Applied  ->  Expired\n        code_off  2        ->  0\n        left      298      ->  300\n        shipping  15       ->  0\n        total     313      ->  300\n    o = Order(client: Partner, code: Coded(Percent(100), 15), goods: 16, day: 15)\n        fate      Capped  ->  Expired\n        code_off  2       ->  0\n        left      13      ->  15\n        total     28      ->  30\n    total is lower for some inputs and higher for others\n\nis_late: the result changes when day == last where c is Coded(_, last), and only then (proved)\n    c = Coded(Percent(100), 100)\n    day = 100\n        result  false  ->  true\n\n(the contracts are compared: quod check, on each file, says whether the code keeps them)\n"
+  "price: the result changes when o.day == last where o.code is Coded(_, last), and only then (proved)\n    o = Order(client: Standard, code: Coded(Amount(2), 300), goods: 300, day: 300)\n        fate      Applied  ->  Expired\n        code_off  2        ->  0\n        left      298      ->  300\n        shipping  15       ->  0\n        total     313      ->  300\n    o = Order(client: Partner, code: Coded(Percent(100), 15), goods: 16, day: 15)\n        fate      Capped  ->  Expired\n        code_off  2       ->  0\n        left      13      ->  15\n        total     28      ->  30\n    total is lower for some inputs and higher for others\n    this comes from is_late: price itself is as before\n\nis_late: the result changes when day == last where c is Coded(_, last), and only then (proved)\n    c = Coded(Percent(100), 100)\n    day = 100\n        result  false  ->  true\n\n(the contracts are compared: quod check, on each file, says whether the code keeps them)\n"
  ],
  "examples tests/examples/booking.quod": [
   0,
@@ -250,6 +250,10 @@
  "examples/files/backup.quod": [
   0,
   "verified: 46 proof obligation(s) proved; 1 of 1 contract(s) determine their result; how the contracts are stated: 1 by properties; loose: console.ready, files.try_read, files.try_write, files.try_delete (f = files.Files(files={}), path = \"0b\ud83d\ude00\u03b1\": (files.Files(files={}), false) or (files.Files(files={}), true)); to review with the contracts: console.written (main), console.pending (main), files.contents (main)\n"
+ ],
+ "examples/giftcard/card.quod": [
+  0,
+  "verified: 10 proof obligation(s) proved; 0 of 0 contract(s) determine their result\n"
  ],
  "examples/net/fetch.quod": [
   0,

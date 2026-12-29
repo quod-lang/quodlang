@@ -1236,7 +1236,7 @@ fn settled(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.
   {
     let x = diff.found(cx, j.world, j.pairs[k], if k < len(j.tests) { j.tests[k] } else { [] }, most);
     let mut said = x;
-    let known: seq<string> = if k >= j.definitions && !j.is_one { diff.differing(out, 0) } else { [] };
+    let known: seq<string> = if k >= j.definitions && !j.is_one { diff.changing_below(j, out, k) } else { [] };
     if x == diff.Open_question && diff.follows(j, k, out) { said = diff.Same("proved for every input"); }
     else if x == diff.Open_question && len(known) > 0 { said = diff.Undecided(diff.unlikely(known)); }
     else if x == diff.Open_question {
@@ -1262,9 +1262,10 @@ fn settled(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.
     q = w.0;
     d = w.1;
     g = w.2;
-    out = out + [diff.Result(j.pairs[k].name, diff.with_where(said, w.3), if k < len(j.news) { j.news[k] } else { [] })];
+    out = out + [diff.Result(j.pairs[k].name, diff.with_where(said, w.3), if k < len(j.news) { j.news[k] } else { [] }, [])];
     k = k + 1;
   }
+  out = diff.with_origins(j, out, 0);
   return (q, d, g, if j.is_one { if j.definitions <= len(out) { out[j.definitions..] } else { [] } } else { diff.told_last(out, j.definitions) });
 }
 
