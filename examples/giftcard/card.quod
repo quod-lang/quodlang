@@ -1,0 +1,36 @@
+// A gift card. The amounts are in cents.
+struct Card { balance: int, spent: int }
+
+// what is true of a card at any time
+fn is_card(c: Card) -> bool { c.balance >= 0 && c.spent >= 0 }
+
+// what was put on it, the day it was sold
+fn loaded(c: Card) -> int { c.balance + c.spent }
+
+fn new_card(amount: int) -> Card
+  requires amount > 0
+  property is_card(result) && loaded(result) == amount
+{
+  Card(amount, 0)
+}
+
+fn accepts(c: Card, amount: int) -> bool { 0 < amount && amount <= c.balance }
+
+// A payment that the card does not accept changes nothing.
+fn pay(c: Card, amount: int) -> Card
+  requires is_card(c)
+  property is_card(result) && loaded(result) == loaded(c)
+  property accepts(c, amount) ==> result.balance == c.balance - amount
+  property !accepts(c, amount) ==> result == c
+{
+  if accepts(c, amount) { Card(c.balance - amount, c.spent + amount) } else { c }
+}
+
+// The card after payments made one after the other, however many, in whatever order: never overdrawn, never a cent lost.
+fn after(c: Card, amounts: seq<int>) -> Card
+  requires is_card(c)
+  property is_card(result) && loaded(result) == loaded(c)
+  decreases len(amounts)
+{
+  if len(amounts) == 0 { c } else { pay(after(c, amounts[..len(amounts) - 1]), amounts[len(amounts) - 1]) }
+}
