@@ -33,8 +33,11 @@ jobs:
       - name: Make the wheels
         run: |
           set -euo pipefail
-          version="${TAG#v}"
+          version="$(echo "$TAG" | tr -d '[:space:]')"
+          version="${version#[vV]}"
+          PACKAGE="$(echo "$PACKAGE" | tr -d '[:space:]')"
           mkdir dl
+          gh release view "v$version" > /dev/null || { echo "::error::cannot read the release v$version"; exit 1; }
           gh release download "v$version" --dir dl --pattern "quod-$version-*.zip" --pattern "quod-$version-*.tar.gz"
           python3 packaging/wheel.py dl dist "$version" ${PACKAGE:+"$PACKAGE"}
       - name: Check what PyPI will show
