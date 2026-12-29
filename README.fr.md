@@ -12,7 +12,7 @@ et **vérifié par la machine**. Le programme arrive avec sa démonstration.
 *Une vraie session, 2 min 18, en anglais : l'agent écrit le code et sa preuve, une personne scelle le contrat, et une
 demande qui le contredit plus tard s'arrête là.*
 
-> **État : Quod 1.11.0, un langage jeune, qui avance.**
+> **État : Quod 1.12.0, un langage jeune, qui avance.**
 > `pip install quodlang`, ou [le télécharger](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS ; z3 est inclus), ou
 > [l'essayer dans le navigateur](https://quod-lang.github.io/quodlang/playground/).
 > L'[extension VS Code](https://marketplace.visualstudio.com/items?itemName=quod-lang.quodlang) contient Quod et z3, et un exemple en un clic : rien d'autre à installer.
@@ -71,9 +71,9 @@ le code et le contrat**, et qu'une personne doit pouvoir se fier au résultat sa
   écrit des programmes vérifiés de 300 lignes à partir de ce seul document.
 - **Une source, trois cibles.** Les mêmes fonctions prouvées se compilent en Python, en C# (avec un
   paquet MSBuild pour les projets .NET) et en Rust.
-- **Le compilateur est écrit en Quod, et vérifié par Quod.** Environ 45 000 lignes en 46 modules,
-  de la ligne de commande à la vérification et aux trois générateurs. Dans la version 1.11.0, ses
-  4 414 fonctions sont toutes prouvées comme tout programme Quod : chaque indice est dans les bornes, aucune
+- **Le compilateur est écrit en Quod, et vérifié par Quod.** Environ 46 000 lignes en 47 modules,
+  de la ligne de commande à la vérification et aux trois générateurs. Dans la version 1.12.0, ses
+  4 489 fonctions sont toutes prouvées comme tout programme Quod : chaque indice est dans les bornes, aucune
   division n'est par zéro, chaque appel respecte les préconditions de ce qu'il appelle, et chaque boucle et
   chaque récursion se termine. Environ 290 d'entre elles, surtout dans le lexer et le parser, énoncent
   aussi un fait sur leur résultat (`ensures` ou `property`), prouvé lui aussi. Le `quod` que vous téléchargez est ce compilateur,
@@ -354,6 +354,7 @@ dotnet src/Quod/bin/Release/net10.0/quod.dll check examples/binary_search.quod
    **Quod 1.9** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.9.0)) : `quod examples` dit d'où vient chaque résultat (la clause qui décide, le calcul, l'entrée la plus proche qui le change) ; un contrat dont le résultat contient plusieurs listes est tranché champ par champ ; une erreur de syntaxe ou de type montre sa ligne.
    **Quod 1.10** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.10.0)) : `quod examples` montre un choix qui ne change rien au bout du compte, comme une remise perdue sous un plafond ; une vérification dont les essais tournent beaucoup en boucle prend environ un tiers du temps.
    **Quod 1.11** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.11.0)) : `quod diff` dit quels résultats changent entre deux versions d'une règle, pour quelles entrées, et le prouve : entre deux fichiers, avec la règle scellée, ou depuis une version dans Git ; `quod seal` le montre avant de remplacer une règle.
+   **Quod 1.12** ([publié](https://github.com/quod-lang/quodlang/releases/tag/v1.12.0)) : `quod check` raconte comment un programme peut arriver à un contre-exemple, étape par étape ; `quod diff` dit d'où vient un changement ; `pip install quodlang` ; [une carte cadeau sur une base de données](examples/giftcard/), deux caisses à la fois.
 11. **Ensuite** : les interfaces qui en contiennent d'autres.
 
 Le développement se fait en public. Si vous écrivez du Dafny, ou laissez des agents écrire du code

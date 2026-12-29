@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Never overdrawn!</title>
+<style>*{margin:0;padding:0}html,body{width:1000px;height:420px;overflow:hidden;background:#0b1020}svg{display:block}
+.s{font-family:"Segoe UI",system-ui,sans-serif}.m{font-family:"Cascadia Mono",Consolas,monospace}</style></head><body>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420">
+<defs>
+ <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d2748"/><stop offset="1" stop-color="#2b3862"/></linearGradient>
+ <linearGradient id="beam" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff3c4" stop-opacity=".34"/><stop offset="1" stop-color="#fff3c4" stop-opacity=".02"/></linearGradient>
+ <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe28a"/><stop offset="1" stop-color="#e0a526"/></linearGradient>
+ <linearGradient id="card" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff6f61"/><stop offset="1" stop-color="#b3204a"/></linearGradient>
+ <linearGradient id="db" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#9fb6e8"/><stop offset=".45" stop-color="#6d8bd0"/><stop offset="1" stop-color="#3b5599"/></linearGradient>
+ <radialGradient id="red" cx=".36" cy=".5" r=".75"><stop offset="0" stop-color="#ff5c66"/><stop offset=".6" stop-color="#cf2338"/><stop offset="1" stop-color="#8d1026"/></radialGradient>
+ <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7a5a3c"/><stop offset="1" stop-color="#523a26"/></linearGradient>
+</defs>
+<rect width="1000" height="420" fill="url(#wall)"/>
+<g stroke="#18213f" stroke-width="2" opacity=".55"><path d="M0 60H1000M0 120H1000M0 180H1000M0 240H1000M0 300H1000"/><path d="M80 0V60M240 0V60M400 0V60M560 0V60M720 0V60M880 0V60M160 60V120M320 60V120M480 60V120M640 60V120M800 60V120M960 60V120M80 120V180M240 120V180M400 120V180M560 120V180M720 120V180M880 120V180M160 180V240M320 180V240M480 180V240M640 180V240M800 180V240M960 180V240M80 240V300M240 240V300M400 240V300M560 240V300M720 240V300M880 240V300"/></g>
+<path d="M590 0H650L760 350H480Z" fill="url(#beam)"/>
+<rect y="346" width="1000" height="74" fill="url(#floor)"/><path d="M0 346H1000" stroke="#a37c55" stroke-width="3"/>
+
+<!-- the poster of the last fight: Blood, who won it -->
+<g transform="translate(-42 0) rotate(-4 545 90)"><rect x="482" y="20" width="126" height="152" fill="#efe3c4"/><rect x="482" y="20" width="126" height="25" fill="#c93a4b"/>
+ <text class="s" x="545" y="39" text-anchor="middle" font-size="16" font-weight="800" fill="#fff">LAST FIGHT</text>
+ <g transform="translate(-9 0)">
+  <path d="M545 50C551 66 575 80 575 103A30 30 0 0 1 515 103C515 80 539 66 545 50Z" fill="url(#red)"/>
+  <g fill="#fff"><circle cx="536" cy="95" r="7"/><circle cx="554" cy="95" r="7"/></g><g fill="#0d1428"><circle cx="537" cy="96" r="3.300"/><circle cx="555" cy="96" r="3.300"/></g>
+  <path d="M528 85L540 86M549 84Q555 80 562 84" stroke="#6d0a1c" stroke-width="2.600" stroke-linecap="round" fill="none"/>
+  <path d="M535 112Q546 119 557 109" stroke="#6d0a1c" stroke-width="3" stroke-linecap="round" fill="none"/>
+  <path d="M572 112L588 98" stroke="#b01a30" stroke-width="7" stroke-linecap="round"/><circle cx="591" cy="88" r="10.500" fill="url(#gold)" stroke="#9c5f0e" stroke-width="1.500"/><path d="M583 98l12 4" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+ </g>
+ <text class="m" x="545" y="163" text-anchor="middle" font-size="30" font-weight="700" fill="#0b1020">48-47</text>
+ <circle cx="545" cy="23" r="4" fill="#0b1020"/></g>
+
+<!-- the punching bag: a gift card -->
+<g transform="rotate(9 660 0)">
+ <path d="M660 -10V108" stroke="#c9d1d9" stroke-width="5" stroke-dasharray="9 5"/>
+ <rect x="592" y="106" width="136" height="186" rx="18" fill="url(#card)" stroke="#7c1233" stroke-width="3"/>
+ <path d="M592 148H728" stroke="#ffd76a" stroke-width="9"/><path d="M660 106V148" stroke="#ffd76a" stroke-width="9"/>
+ <path d="M660 146 C634 116 622 142 660 146 C698 116 700 142 660 146" fill="none" stroke="#ffd76a" stroke-width="7"/>
+ <text class="s" x="660" y="188" text-anchor="middle" font-size="22" font-weight="800" fill="#fff" letter-spacing="1">GIFT CARD</text>
+ <text class="s" x="660" y="240" text-anchor="middle" font-size="50" font-weight="800" fill="#fff">50 €</text>
+ <text class="s" x="660" y="271" text-anchor="middle" font-size="20" font-weight="600" fill="#ffd9dd">10 € left</text>
+</g>
+
+<!-- the champion -->
+<g transform="translate(-238 -28) scale(1.22)">
+ <ellipse cx="566" cy="330" rx="66" ry="8" fill="#0b1020" opacity=".4"/>
+ <path d="M545 300 L528 326M572 300 L590 326" stroke="#2c8a40" stroke-width="10" stroke-linecap="round"/>
+ <path d="M518 328h14M586 328h14" stroke="#e9f1ff" stroke-width="9" stroke-linecap="round"/>
+ <path d="M526 264 L500 282 L486 258" stroke="#2c8a40" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+ <path d="M588 262 L616 262 L630 236" stroke="#2c8a40" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+ <rect x="521" y="228" width="68" height="78" rx="19" fill="#3fb950"/>
+ <circle cx="548" cy="250" r="9" fill="#fff"/><circle cx="574" cy="250" r="9" fill="#fff"/>
+ <circle cx="551.500" cy="247.500" r="4.200" fill="#0b1020"/><circle cx="577.500" cy="247.500" r="4.200" fill="#0b1020"/>
+ <path d="M536 236 L555 243M586 236 L567 243" stroke="#14532d" stroke-width="4.500" stroke-linecap="round"/>
+ <path d="M549 265 Q562 261 574 265 Q574 274 562 274 Q549 274 549 265Z" fill="#14532d"/><path d="M552 266.500h19" stroke="#fff" stroke-width="3"/>
+ <rect x="521" y="282" width="68" height="24" rx="9" fill="#2f5fc4"/><rect x="521" y="279" width="68" height="7" fill="url(#gold)"/>
+ <text class="m" x="555" y="301" text-anchor="middle" font-size="13.500" font-weight="700" fill="#fff">PROVED</text>
+ <g transform="rotate(-10 484 246)"><circle cx="484" cy="246" r="17" fill="#4f7bd9"/><circle cx="496" cy="252" r="7" fill="#2f5fc4"/><rect x="475" y="260" width="19" height="7" rx="3" fill="#fff"/></g>
+ <g transform="rotate(16 634 222)"><circle cx="634" cy="222" r="17" fill="#4f7bd9"/><circle cx="622" cy="229" r="7" fill="#2f5fc4"/><rect x="624" y="236" width="19" height="7" rx="3" fill="#fff"/></g>
+ <g transform="rotate(14 560 222)"><path d="M530 230 L526 199 L542 213 L555 193 L568 213 L584 199 L580 230Z" fill="url(#gold)" stroke="#8a5a12" stroke-width="1.500"/><circle cx="555" cy="221" r="4" fill="#c93a4b"/></g>
+ <!-- bouncing -->
+ <path d="M506 306q-8 6 -4 14M612 306q8 6 4 14" stroke="#fff" stroke-width="3" stroke-linecap="round" fill="none" opacity=".6"/>
+
+ <path d="M514 214q-9 -3 -10 -12M508 226q-11 1 -15 -6" stroke="#8fd3ff" stroke-width="4" stroke-linecap="round" fill="none"/>
+</g>
+
+<!-- the database, who has the receipts -->
+<g>
+ <ellipse cx="866" cy="392" rx="120" ry="12" fill="#0b1020" opacity=".4"/>
+ <path d="M832 356V384M902 356V384" stroke="#2c4079" stroke-width="28" stroke-linecap="round"/>
+ <path d="M768 86V336Q768 370 868 370Q968 370 968 336V86Z" fill="url(#db)"/>
+ <ellipse cx="868" cy="86" rx="100" ry="32" fill="#c3d2f5"/><ellipse cx="868" cy="86" rx="100" ry="32" fill="none" stroke="#3b5599" stroke-width="3"/>
+ <text class="s" x="868" y="95" text-anchor="middle" font-size="28" font-weight="800" fill="#1e2f63" letter-spacing="1">DATABASE</text>
+ <path d="M771 184Q780 208 868 208Q956 208 965 184M771 266Q780 292 868 292Q956 292 965 266" fill="none" stroke="#33498a" stroke-width="5"/>
+ <g transform="translate(0 16)">
+ <g fill="#fff"><circle cx="836" cy="148" r="22"/><circle cx="902" cy="148" r="22"/></g>
+ <g fill="#0d1428"><circle cx="827" cy="153" r="10.500"/><circle cx="893" cy="153" r="10.500"/></g><g fill="#fff"><circle cx="823" cy="149" r="3.400"/><circle cx="889" cy="149" r="3.400"/></g>
+ <path d="M812 122L856 126" stroke="#1e2f63" stroke-width="8" stroke-linecap="round"/><path d="M880 114Q904 100 926 114" stroke="#1e2f63" stroke-width="8" stroke-linecap="round" fill="none"/>
+ <path d="M848 212Q874 220 896 202" stroke="#1e2f63" stroke-width="7" stroke-linecap="round" fill="none"/>
+ </g>
+ <path d="M964 236Q996 262 960 286" stroke="#3b5599" stroke-width="24" stroke-linecap="round" fill="none"/>
+ <!-- the receipt -->
+ <path d="M804 252H944V382L932 374L920 382L908 374L896 382L884 374L872 382L860 374L848 382L836 374L824 382L812 374L804 382Z" fill="#fffdf4"/>
+ <g class="m" font-size="18.500" fill="#0b1020"><text x="813" y="282">till A</text><text x="922" y="282" text-anchor="end">40</text><text x="813" y="308">till B</text><text x="922" y="308" text-anchor="end">40</text></g>
+ <path d="M813 318H922" stroke="#0b1020" stroke-width="2.500"/>
+ <text class="m" x="922" y="356" text-anchor="end" font-size="36" font-weight="700" fill="#c93a4b">80 €</text>
+ <circle cx="952" cy="296" r="16" fill="#9fb6e8" stroke="#3b5599" stroke-width="3"/>
+</g>
+
+<!-- speech bubble -->
+<path d="M50 40H400Q424 40 424 64V166Q424 190 400 190H392L414 226L336 190H50Q26 190 26 166V64Q26 40 50 40Z" fill="#f0f6fc"/>
+<text class="s" x="225" y="105" text-anchor="middle" font-size="58" font-weight="800" fill="#0b1020" letter-spacing="-1">Never</text>
+<text class="s" x="225" y="165" text-anchor="middle" font-size="58" font-weight="800" fill="#2c8a40" letter-spacing="-1">overdrawn!</text>
+<text class="s" x="32" y="236" font-size="25" fill="#c9d1d9">(he is right, too)</text>
+<text class="s" x="32" y="398" font-size="29" font-weight="800" fill="#fff" letter-spacing="1">BACK TO <tspan fill="#f2cc60">THE GYM</tspan></text>
+</svg></body></html>
