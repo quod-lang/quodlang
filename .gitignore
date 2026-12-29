@@ -66,6 +66,8 @@ site/playground/
 site/tetris/tetris.wasm
 # the rules of the quote, built by examples/quote/web/build.sh (pages.yml)
 site/quote/quote.wasm
+# the rule of the gift card, built by examples/giftcard/web/build.sh (pages.yml)
+site/two-payments/card.wasm
 
 # tools/runtime.py --keep
 tests/runtime/out/

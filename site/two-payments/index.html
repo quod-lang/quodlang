@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Two payments at the same time: a race condition you can play. Quodlang</title>
+<meta name="description" content="Two tills read the same gift card before either writes. Choose the order yourself, watch a correct rule overspend, then put the read and the write in one transaction.">
+<link rel="canonical" href="https://quod-lang.github.io/quodlang/two-payments/">
+<link rel="stylesheet" href="../style.css">
+<style>
+  main, header, footer { max-width: 60rem; }
+  h1 { margin-top: 1.4rem; }
+  .bar { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1.1rem 0; align-items: center; }
+  .bar button, .till button { font: inherit; font-size: .95rem; border: 1px solid var(--accent); border-radius: 6px; padding: .4rem .8rem; background: var(--bg); color: var(--fg); cursor: pointer; }
+  .bar button[aria-pressed=true], .till button.next { background: var(--accent); color: var(--bg); }
+  button:disabled { opacity: .5; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+  .counter { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 1rem; align-items: stretch; }
+  .till, .card { border: 1px solid var(--border); border-radius: 8px; padding: .9rem 1rem; }
+  .card { background: var(--code-bg); order: 0; }
+  .till h2, .card h2 { border: 0; margin: 0 0 .5rem; padding: 0; font-size: 1.05rem; }
+  .till button { display: block; width: 100%; margin: .5rem 0; text-align: left; }
+  .big { font-size: 2rem; line-height: 1.1; font-variant-numeric: tabular-nums; margin: .2rem 0; }
+  .small { color: var(--muted); font-size: .92rem; margin: .2rem 0; }
+  .note { min-height: 3.2em; font-size: .95rem; margin: .5rem 0 0; }
+  .total { border-left: 3px solid var(--border); padding: .4rem 0 .4rem 1rem; margin: 1.2rem 0; min-height: 5.4em; }
+  .total.bad { border-color: var(--bad); color: inherit; } .total.good { border-color: var(--ok); }
+  .total p { margin: .2rem 0; }
+  .orders { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; }
+  .orders button { font: .88rem system-ui, sans-serif; text-align: left; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); padding: .5rem .7rem; cursor: pointer; }
+  .orders b { display: block; font-weight: 600; }
+  .bad { color: var(--bad); } .good { color: var(--ok); }
+  @media (max-width: 700px) { .counter { grid-template-columns: 1fr 1fr; } .card { grid-column: 1 / -1; order: -1; } .orders { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <a class="name" href="../">Quodlang</a>
+  <nav>
+    <a href="../#install">Install</a>
+    <a href="../playground/">Playground</a>
+    <a href="../diff/">Compare two rules</a>
+    <a href="../quote/">Quote</a>
+    <a href="../compare.html">How it differs</a>
+    <a href="https://github.com/quod-lang/quodlang/tree/main/examples/giftcard">Source of this example</a>
+    <a href="https://github.com/quod-lang/quodlang">GitHub</a>
+  </nav>
+</header>
+<main>
+<h1>Two payments at the same time</h1>
+<p class="lead">One gift card with 50 euros on it. Two tills, a purchase of 40 at each. You decide who moves first.</p>
+
+<div class="bar" role="group" aria-label="How a till pays">
+  <button type="button" data-mode="pieces" aria-pressed="true">Read, then write</button>
+  <button type="button" data-mode="whole" aria-pressed="false">In one transaction</button>
+  <button type="button" id="again">Start again</button>
+</div>
+
+<div class="counter">
+  <section class="till" data-till="A"><h2>Till A: 40 euros</h2><button type="button" data-step="0">1. Read the card</button><button type="button" data-step="1">2. Apply the rule, write</button><p class="note"></p></section>
+  <section class="card"><h2>The card, in the database</h2><p class="big" id="balance"></p><p class="small">left on it</p><p class="big" id="spent"></p><p class="small">spent, says the card</p></section>
+  <section class="till" data-till="B"><h2>Till B: 40 euros</h2><button type="button" data-step="0">1. Read the card</button><button type="button" data-step="1">2. Apply the rule, write</button><p class="note"></p></section>
+</div>
+<div class="total" id="total" role="status"></div>
+
+<h2>Every possible order</h2>
+<p id="summary"></p>
+<div class="orders" id="orders"></div>
+<noscript><p>This page needs JavaScript. When both tills read the card before one of them writes, both see 50 euros and both accept: the shop
+sells 80 euros on a card of 50, and the card says 10 euros left. That is 4 of the 6 possible orders. In one transaction, the second till has
+to wait, sees 10 euros, and refuses.</p></noscript>
+
+<h2>The rule is right. That is the trouble</h2>
+<pre><code>fn pay(c: Card, amount: int) -> Card
+  requires is_card(c)
+  property is_card(result) &amp;&amp; loaded(result) == loaded(c)
+  property accepts(c, amount) ==&gt; result.balance == c.balance - amount
+  property !accepts(c, amount) ==&gt; result == c</code></pre>
+<p>This rule is proved, for every card and every amount: a payment never overdraws the card and never loses a cent. In the bad orders it is
+still not broken. Each till applies it correctly, to the card that it read. The card has changed since.</p>
+<p>So nothing looks wrong afterwards: 10 euros left is a perfectly good balance, and a <code>CHECK (balance &gt;= 0)</code> has nothing to say.
+Only the receipts tell.</p>
+
+<h2>In your database</h2>
+<table>
+<tr><th>SQLite</th><td><code>BEGIN IMMEDIATE</code>, then read, apply the rule, write, <code>COMMIT</code></td></tr>
+<tr><th>PostgreSQL, MySQL</th><td><code>SELECT ... FOR UPDATE</code> in the transaction. At the usual isolation levels, a transaction alone lets two tills read the same card.</td></tr>
+</table>
+<p>The proof says that each payment is right. The database makes each one happen as a whole. Putting the two in the same transaction is yours to do:
+<a href="https://github.com/quod-lang/quodlang/tree/main/examples/giftcard">a complete example</a>, in Python with SQLite.</p>
+
+<h2>What runs on this page</h2>
+<p>The rule is the proved one: <a href="https://github.com/quod-lang/quodlang/blob/main/examples/giftcard/card.quod">card.quod</a>, which Quodlang builds to Rust, and Rust to 14 KB of
+WebAssembly. The two tills, the order of their moves and the transaction are a few lines of JavaScript that imitate a database; they are tested,
+not proved. Everything runs in your browser. Visits are counted with GoatCounter, without cookies, and so is the fact that somebody played.</p>
+<p>To write a rule of your own: <a href="https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md">your first rule</a> takes ten minutes, and starts in the browser.
+<a href="../diff/">Change a rule and see who pays more</a> is the other half of the story.</p>
+</main>
+<footer><p>Quod is free: compiler under Apache 2.0, specification under CC BY 4.0.
+<a href="https://github.com/quod-lang/quodlang">github.com/quod-lang/quodlang</a></p></footer>
+<script type="module">
+import { ORDERS, can, fresh, move, play, rule, waits } from "./tills.js";
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)], euros = n => n + "\u00a0€";
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; e.textContent = text; return e; };
+let whole = false, s = fresh(), quod = null, counted = false;
+
+function played() {
+  if (counted) return;
+  counted = true;
+  try { window.goatcounter.count({ path: "two-payments: played", title: "Two payments, played to the end", event: true }); } catch { }
+}
+
+const words = order => { const n = { A: 0, B: 0 }; return [...order].map(t => t + (n[t]++ ? " writes" : " reads")).join(", "); };
+
+function note(t) {
+  if (waits(s, t, whole)) return "Waits: till " + s.lock + " has the card until it is done.";
+  if (s.steps[t] === 0) return "Has not looked yet.";
+  const saw = "It saw " + euros(s.seen[t].balance);
+  return s.steps[t] === 1 ? saw + " on the card." : saw + (s.accepted[t] ? ". Accepted." : ". Refused: not enough.");
+}
+
+function draw() {
+  $("#balance").textContent = euros(s.card.balance);
+  $("#spent").textContent = euros(s.card.spent);
+  for (const till of $$(".till")) {
+    const t = till.dataset.till;
+    till.querySelectorAll("button").forEach((b, i) => { b.disabled = s.steps[t] !== i || !can(s, t, whole); b.classList.toggle("next", !b.disabled); });
+    till.querySelector(".note").textContent = note(t);
+  }
+  const over = s.receipts > 50, end = s.steps.A + s.steps.B === 4, first = el("p", "", ", on a card of 50 €.");
+  first.prepend(el("b", "", "The receipts: " + euros(s.receipts)));
+  $("#total").className = "total" + (over ? " bad" : end ? " good" : "");
+  $("#total").replaceChildren(first, el("p", "", over ? "The shop gave 30 € away. The card says 10 € left and 40 € spent, and looks fine."
+    : end ? "The card and the receipts agree. One customer pays another way." : "The receipts and the card agree so far."));
+  $$("[data-mode]").forEach(b => b.setAttribute("aria-pressed", String((b.dataset.mode === "whole") === whole)));
+
+  const results = ORDERS.map(o => play(quod, o, whole)), bad = results.filter(r => r && r.receipts > 50).length;
+  $("#summary").textContent = whole ? "Two orders are left, and both are right: the others cannot happen any more."
+    : bad + " of the " + ORDERS.length + " orders sell 80 € on a card of 50. Click one to play it.";
+  $("#orders").replaceChildren(...ORDERS.map((o, i) => {
+    const r = results[i], b = el("button", "", "");
+    b.type = "button";
+    b.disabled = !r;
+    b.append(el("b", "", words(o)), el("span", r ? (r.receipts > 50 ? "bad" : "good") : "", r ? euros(r.receipts) + " sold" : "cannot happen"));
+    b.onclick = () => { s = play(quod, o, whole); played(); draw(); $(".counter").scrollIntoView({ block: "center" }); };
+    return b;
+  }));
+}
+
+try {
+  const answer = await fetch("card.wasm");
+  if (!answer.ok) throw new Error("the rule did not load (" + answer.status + ")");
+  quod = await rule(await answer.arrayBuffer());
+  $$(".till button").forEach(b => b.onclick = () => {
+    move(quod, s, b.closest(".till").dataset.till, whole);
+    if (s.steps.A + s.steps.B === 4) played();
+    draw();
+  });
+  $$("[data-mode]").forEach(b => b.onclick = () => { whole = b.dataset.mode === "whole"; s = fresh(); draw(); });
+  $("#again").onclick = () => { s = fresh(); draw(); };
+  draw();
+} catch (e) {
+  $("#total").textContent = "This page could not start: " + e.message;
+}
+</script>
+<script data-goatcounter="https://quodlang.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</body>
+</html>

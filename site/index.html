@@ -37,6 +37,7 @@
     <a href="diff/">Compare two rules</a>
     <a href="tetris/">Tetris</a>
     <a href="quote/">Quote</a>
+    <a href="two-payments/">Two payments</a>
     <a href="https://github.com/quod-lang/quodlang/blob/main/spec/quodlang.md">Reference</a>
     <a href="https://github.com/quod-lang/quodlang">GitHub</a>
   </nav>
@@ -56,6 +57,7 @@ Next: interfaces that contain others.</p>
   <a href="diff/">Change a rule, see who pays more</a>
   <a href="tetris/">Play the proved Tetris</a>
   <a href="quote/">Price a proved quote</a>
+  <a href="two-payments/">Two payments at the same time</a>
   <a href="https://github.com/quod-lang/quodlang">Source on GitHub</a>
 </div>
 
@@ -115,7 +117,9 @@ is just <code>x</code>:</p>
 </ul>
 
 <h2 id="install">Install</h2>
-<p><a href="https://github.com/quod-lang/quodlang/releases/latest">Download the package</a> for your
+<p>With Python on your machine:</p>
+<pre><code>pip install quodlang</code></pre>
+<p>You get the <code>quod</code> command, with z3 inside. Without Python: <a href="https://github.com/quod-lang/quodlang/releases/latest">download the package</a> for your
 system (Windows x64, Linux x64, macOS on Apple silicon), unpack it and run <code>quod</code> from that folder.</p>
 <pre><code>./quod check examples/binary_search.quod
 ./quod build examples/prefix_sums.quod --target python
@@ -126,7 +130,7 @@ On macOS, run <code>xattr -d com.apple.quarantine quod z3</code> in the folder f
 <p>Then write one of your own: <a href="https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md">your first rule</a> takes ten minutes, and starts in the browser.</p>
 
 <h2 id="agents">For AI agents</h2>
-<p><code>quod mcp</code> is an MCP server: an agent writes Quod, checks it, reads the counterexamples and builds
+<p><code>quod mcp</code> is an MCP server (<code>uvx quodlang mcp</code> starts it with nothing installed first): an agent writes Quod, checks it, reads the counterexamples and builds
 the result without a shell. It works with any agent that can start a local MCP server: Claude Code has a
 <a href="https://github.com/quod-lang/quodlang/blob/main/plugins/quod/README.md">plugin</a>, and the MCP guide has the
 <a href="https://github.com/quod-lang/quodlang/blob/main/docs/mcp.md#other-agents">configuration for Codex CLI, Cursor, VS Code and Gemini CLI</a>, with a section to copy into

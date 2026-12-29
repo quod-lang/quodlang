@@ -1,5 +1,7 @@
 # A gift card, two tills and a database
 
+[Play it in your browser](https://quod-lang.github.io/quodlang/two-payments/): you decide which till moves first.
+
 One gift card with 50 euros on it. Two tills, a purchase of 40 at each, at the same time. The rule of the card is proved ([card.quod](card.quod), 36 lines). Is that enough?
 
 ```
