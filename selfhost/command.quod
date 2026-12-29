@@ -361,7 +361,8 @@ fn check_command(p: process.Process, c: clock.Clock, f: files.Files, w: World, o
 fn checked(w: World, o: cli.Opts, r: check.Checked) -> Out {
   let ok = is_verified(r);
   let out = shown(w, o, r.report.diags, if ok { 0 } else { 1 });
-  let line = report.noted((if ok { "verified: " } else { "rejected: " }) + report.summary(r.report), r.seal_note);
+  let line = report.noted(report.verdict(r.report), r.seal_note)
+    + (if ok && report.unpromised(r.report) { "\n" + report.how_to_promise() + "\nquod start writes a small example." } else { "" });
   if option.is_some(r.failure) { failed("error: " + option.value_or(r.failure, ""), 2) }
   else if !r.loaded || o.json { out }
   else if ok { with_line(out, line) }
@@ -809,6 +810,77 @@ fn reference_command(w: World, title: string) -> Out {
     Ok(t) => Out(whole_text(t), [], 0),
     Err(why) => failed(why, 2),
   }
+}
+
+// --- start -------------------------------------------------------------------------------------
+
+// The program of the first example. `edge` is the comparison of its code: ">=" keeps the rule, ">" is the mistake to find.
+// tests/start plays what start_text says to do, line numbers included.
+fn start_program(edge: string) -> string {
+  strings.join([
+    "enum Client { Standard, Partner }",
+    "",
+    "// in percent",
+    "fn discount(client: Client) -> int {",
+    "  match client { Standard => 0, Partner => 10 }",
+    "}",
+    "",
+    "fn left(client: Client, amount: int) -> int {",
+    "  amount - amount * discount(client) / 100",
+    "}",
+    "",
+    "// shipping is free from 50",
+    "fn shipping(left: int) -> int {",
+    "  if left >= 50 { 0 } else { 6 }",
+    "}",
+    "",
+    "fn price(client: Client, amount: int) -> int",
+    "  requires amount >= 0",
+    "  ensures result == left(client, amount) + shipping(left(client, amount))",
+    "{",
+    "  let rest = left(client, amount);",
+    "  if rest " + edge + " 50 { return rest; }",
+    "  return rest + 6;",
+    "}",
+    ""
+  ], "\n")
+}
+
+fn start_text(windows: bool) -> string {
+  strings.join([
+    "In the folder quod-start:",
+    "  price.quod     the price of an order, with a mistake in it",
+    "  before.quod    the same rule, to compare with later",
+    "",
+    "1. Find the mistake:",
+    "     cd quod-start",
+    "     quod check price.quod",
+    "   It shows an order that breaks the rule. Line 22 says > 50, the rule says 50 or more:",
+    "   write >= and check again.",
+    "",
+    "2. Change the rule: partners get 15 percent instead of 10 (line 5). Who pays more?",
+    "     quod diff before.quod price.quod",
+    "",
+    "3. Use it from Python:",
+    "     quod build price.quod",
+    "     " + (if windows { "python" } else { "python3" }) + " -c \"import price; print(price.price(price.Partner(), 55))\"",
+    "",
+    "Then write your own: https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md"
+  ], "\n")
+}
+
+// `quod start`: the example, in a folder of its own. It writes nothing where there are files already.
+fn start_command(f: files.Files, w: World) -> (files.Files, Out) {
+  let l = files.list_files(f, "quod-start");
+  if len(l.1) > 0 {
+    return (l.0, failed("error: the folder quod-start already has files: nothing was written. Start again from another folder", 2));
+  }
+  let a = files.try_write(l.0, "quod-start/price.quod", start_program(">"));
+  let b = files.try_write(a.0, "quod-start/before.quod", start_program(">="));
+  if !a.1 || !b.1 {
+    return (b.0, failed("error: the folder quod-start cannot be written here", 2));
+  }
+  return (b.0, Out([start_text(w.run.place.windows)], [], 0));
 }
 
 // --- run ---------------------------------------------------------------------------------------
@@ -1287,6 +1359,9 @@ fn out_of(p: process.Process, c: clock.Clock, f: files.Files, w: World, o: cli.O
       let r = with_file(p, c, f, w, o, old, new);
       return (r.2, compared_out(w, o, r.3));
     }
+    Start => { return start_command(f, w); }
+    Welcome => { return (f, Out([cli.welcome(w.version)], [], 0)); }
+    Help => { return (f, Out([cli.usage()], [], 0)); }
     Version => { return (f, Out(["quod " + w.version], [], 0)); }
     Refused(why, exit) => { return (f, failed(why, exit)); }
     _ => { return (f, failed(cli.usage(), 2)); }

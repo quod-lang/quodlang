@@ -91,14 +91,16 @@ fn describe(ts: seq<lexer.Token>, i: nat) -> string
   }
 }
 
-// Extra advice when the unexpected token looks like a habit of Dafny or Rust.
+// Extra advice when the unexpected token looks like a habit of another language.
 fn hint(ts: seq<lexer.Token>, i: nat) -> string {
   if sym(ts, i, ":") && sym(ts, i + 1, "=") { " (Quod uses '=' for assignment and 'let' for declarations, not ':=': 'let x = e;', 'let mut x = e;' for a local that changes, 'x = e;' to change it)" }
   else if sym(ts, i, ":") && sym(ts, i + 1, ":") { " (quantifiers are written 'forall i in lo..hi: P', not 'forall i :: P')" }
-  else if word(ts, i, "method") || word(ts, i, "function") || word(ts, i, "predicate") { " (every function is declared with 'fn')" }
+  else if word(ts, i, "method") || word(ts, i, "function") || word(ts, i, "predicate") || word(ts, i, "def") || word(ts, i, "func") || word(ts, i, "pub") { " (every function is declared with 'fn')" }
   else if word(ts, i, "var") { " (local variables are declared with 'let' or 'let mut')" }
   else if word(ts, i, "and") || word(ts, i, "or") || word(ts, i, "not") { " (use '&&', '||' and '!')" }
   else if kw(ts, i, "requires") || kw(ts, i, "ensures") || kw(ts, i, "decreases") { " (contract clauses go between the signature and the body, each without ';': 'fn f(x: int) -> int requires P ensures Q { ... }')" }
+  else if word(ts, i, "ensure") || word(ts, i, "require") { " (the clauses are written 'ensures' and 'requires', with an s)" }
+  else if word(ts, i, "elif") || word(ts, i, "elsif") { " (write 'else if')" }
   else if kw(ts, i, "invariant") { " (loop invariants go between 'while c' and the '{' of the loop, without ';')" }
   else if word(ts, i, "for") { " (Quod has no 'for': write a 'while' loop with 'invariant' and 'decreases'; in a contract, a quantifier 'forall i in lo..hi: P', or a helper function)" }
   else if kw(ts, i, "return") { " (in an ensures, the returned value is 'result')" }
@@ -111,6 +113,13 @@ fn here(ts: seq<lexer.Token>, i: nat, expected: string) -> string
   requires i < len(ts)
 {
   "expected " + expected + ", found " + describe(ts, i) + hint(ts, i)
+}
+
+// The same where a condition or a clause stands: '=' there is a '==' that lacks a sign
+fn compared(ts: seq<lexer.Token>, i: nat, expected: string) -> string
+  requires i < len(ts)
+{
+  here(ts, i, expected) + (if sym(ts, i, "=") { " ('==' compares; '=' only gives a value to a local)" } else { "" })
 }
 
 fn colon_equals() -> string {
@@ -691,12 +700,19 @@ fn number(ts: seq<lexer.Token>, i: nat) -> nat
   match ts[i].kind { Number(v) => v, _ => 0 }
 }
 
+fn is_plain_number(e: tree.Expr) -> bool {
+  match e.kind { EInt(_) => true, _ => false }
+}
+
 fn dot(ts: seq<lexer.Token>, j: nat, e: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && sym(ts, j, ".")
   property match result { Got(_, n) => j < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - j, 19
 {
-  if is_number(ts, j + 1) && number(ts, j + 1) < 1000 { Got(tree.Expr(tree.EProj(e, number(ts, j + 1)), s, end_at(ts, j + 2)), j + 2) }
+  if is_number(ts, j + 1) && is_plain_number(e) {
+    Stuck("Quod has no decimals: count in the smallest unit (cents, not euros), and write a rate as a fraction, 'x * 90 / 100' for 90 percent of x", s)
+  }
+  else if is_number(ts, j + 1) && number(ts, j + 1) < 1000 { Got(tree.Expr(tree.EProj(e, number(ts, j + 1)), s, end_at(ts, j + 2)), j + 2) }
   else if is_ident(ts, j + 1) && sym(ts, j + 2, "(") {
     // a call through an interface: what it is called on comes first
     match exprs(ts, j + 3, ")") {
@@ -854,7 +870,7 @@ fn if_expr(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
 {
   match expr(ts, i + 1) {
     Stuck(m, p) => Stuck(m, p),
-    Got(c, j) => if sym(ts, j, "{") { if_then(ts, j, c, at(ts, i)) } else { Stuck(here(ts, j, "'{'"), at(ts, j)) },
+    Got(c, j) => if sym(ts, j, "{") { if_then(ts, j, c, at(ts, i)) } else { Stuck(compared(ts, j, "'{'"), at(ts, j)) },
   }
 }
 
@@ -978,7 +994,11 @@ fn arrow(ts: seq<lexer.Token>, m: nat, name: string, bs: seq<string>) -> Parsed<
   requires ok(ts) && m < len(ts)
   property match result { Got(_, n) => m < n && n < len(ts), Stuck(_, _) => true }
 {
-  if sym(ts, m, "=>") { Got((name, bs), m + 1) } else { Stuck(here(ts, m, "'=>'"), at(ts, m)) }
+  if sym(ts, m, "=>") { Got((name, bs), m + 1) }
+  else if sym(ts, m, ".") && is_ident(ts, m + 1) && len(bs) == 0 {
+    Stuck("a case is written without the name of its enum: '" + ident(ts, m + 1) + "', not '" + name + "." + ident(ts, m + 1) + "'", at(ts, m))
+  }
+  else { Stuck(here(ts, m, "'=>'"), at(ts, m)) }
 }
 
 fn binders(ts: seq<lexer.Token>, k: nat, acc: seq<string>) -> Parsed<seq<string>>
@@ -1077,7 +1097,7 @@ fn block(ts: seq<lexer.Token>, i: nat) -> Parsed<seq<tree.Stmt>>
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 60
 {
-  if sym(ts, i, "{") { stmts_from(ts, i + 1, []) } else { Stuck(here(ts, i, "'{'"), at(ts, i)) }
+  if sym(ts, i, "{") { stmts_from(ts, i + 1, []) } else { Stuck(compared(ts, i, "'{'"), at(ts, i)) }
 }
 
 fn is_end(ts: seq<lexer.Token>, k: nat) -> bool
@@ -1113,9 +1133,25 @@ fn stmt_next(ts: seq<lexer.Token>, n: nat, s: tree.Stmt, acc: seq<tree.Stmt>) ->
 {
   if is_final(s) && !sym(ts, n, "}") {
     if hint(ts, n) != "" { Stuck(here(ts, n, "an operator or '}'"), at(ts, n)) }
+    else if sym(ts, n, "=") {
+      Stuck("a part of a value is not changed in place, the local gets a new value: 'xs = xs[..i] + [v] + xs[i + 1..];' for a sequence, 'p = p with { x: v };' for a struct, 'm = put(m, k, v);' for a map", at(ts, n))
+    }
     else { Stuck("an expression can only end a block; to compute a value, use 'let', or 'return' it", s.start) }
   }
   else { stmts_from(ts, n, acc + [s]) }
+}
+
+// `+=` and the like, and `++` or `--` before a ';', at i: the text, or ""
+fn in_place(ts: seq<lexer.Token>, i: nat) -> string
+  property len(result) == 0 || len(result) == 2
+{
+  if sym(ts, i, "+") && sym(ts, i + 1, "=") { "+=" }
+  else if sym(ts, i, "-") && sym(ts, i + 1, "=") { "-=" }
+  else if sym(ts, i, "*") && sym(ts, i + 1, "=") { "*=" }
+  else if sym(ts, i, "/") && sym(ts, i + 1, "=") { "/=" }
+  else if sym(ts, i, "+") && sym(ts, i + 1, "+") && sym(ts, i + 2, ";") { "++" }
+  else if sym(ts, i, "-") && sym(ts, i + 1, "-") && sym(ts, i + 2, ";") { "--" }
+  else { "" }
 }
 
 fn statement(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Stmt>
@@ -1129,6 +1165,10 @@ fn statement(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Stmt>
   else if kw(ts, i, "assert") || kw(ts, i, "return") { simple_stmt(ts, i) }
   else if word(ts, i, "var") && is_ident(ts, i + 1) {
     Stuck("Quod declares locals with 'let', and 'let mut' for one that changes: 'let mut m = xs[0];', not 'var m := xs[0];'", at(ts, i))
+  }
+  else if (word(ts, i, "elif") || word(ts, i, "elsif")) && !sym(ts, i + 1, "=") { Stuck("write 'else if', not '" + ident(ts, i) + "'", at(ts, i)) }
+  else if is_ident(ts, i) && in_place(ts, i + 1) != "" {
+    Stuck("Quod has no '" + in_place(ts, i + 1) + "': write '" + ident(ts, i) + " = " + ident(ts, i) + " " + in_place(ts, i + 1)[..1] + " ...;'", at(ts, i))
   }
   else if word(ts, i, "for") && is_ident(ts, i + 1) {
     Stuck("Quod has no 'for' loop: write 'let mut i = lo; while i < hi invariant lo <= i && i <= hi decreases hi - i { ...; i = i + 1; }'", at(ts, i))
@@ -1685,7 +1725,7 @@ fn fn_body(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<tree.FnD
     Got(tree.FnDecl(h.name, h.params, h.ret, c.pre, c.post, c.props, c.relax, c.measure, tree.ExprBody(tree.Expr(tree.EBool(true), h.start, h.start)),
                     false, c.run_by, [], false, false, h.start, if j > 0 { end_at(ts, j) } else { h.start }), j)
   }
-  else if !sym(ts, j, "{") { Stuck(here(ts, j, "a contract clause ('requires', 'ensures', 'property', 'loose', 'decreases') or the body '{'"), at(ts, j)) }
+  else if !sym(ts, j, "{") { Stuck(compared(ts, j, "a contract clause ('requires', 'ensures', 'property', 'loose', 'decreases') or the body '{'"), at(ts, j)) }
   else {
     match block(ts, j) {
       Stuck(m, p) => Stuck(m, p),

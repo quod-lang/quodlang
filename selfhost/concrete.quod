@@ -862,6 +862,110 @@ fn first_runs(data: map<string, typed.Data>, fns: map<string, typed.TFn>, consts
              1)
 }
 
+// --- inputs whose values agree --------------------------------------------------------------------
+
+// Drawn one by one, the number of an order and the one of a request are the same one time in thirteen, and what lies
+// behind `r.order == o.id && r.amount == a.amount` is hardly run. So a second series: two numbers of the input and their
+// sum (what is left and what is asked make the whole) take the place of nearly all the others, and a sequence that of
+// another one time in two.
+struct Parts {
+  ints: seq<int>,
+  seqs: seq<eval.Value>,
+}
+
+fn parts_of(vs: seq<eval.Value>, k: nat, fuel: nat, acc: Parts) -> Parts
+  decreases fuel, len(vs) - k
+{
+  if k >= len(vs) || fuel == 0 { acc }
+  else {
+    parts_of(vs, k + 1, fuel, match vs[k] {
+      VInt(n) => acc with { ints: acc.ints + [n] },
+      VSeq(xs) => parts_of(xs, 0, fuel - 1, acc with { seqs: acc.seqs + [vs[k]] }),
+      VData(_, xs) => parts_of(xs, 0, fuel - 1, acc),
+      VTuple(xs) => parts_of(xs, 0, fuel - 1, acc),
+      VMap(ks, _) => parts_of(ks, 0, fuel - 1, acc),
+      VSet(xs) => parts_of(xs, 0, fuel - 1, acc),
+      _ => acc,
+    })
+  }
+}
+
+// A map or a set keeps its entries: they are in order, each once.
+fn agreeing(vs: seq<eval.Value>, k: nat, fuel: nat, ps: Parts, r: Rnd, acc: seq<eval.Value>) -> RVs
+  decreases fuel, len(vs) - k
+{
+  if k >= len(vs) || fuel == 0 { RVs(acc + vs[if k <= len(vs) { k } else { len(vs) }..], r) }
+  else {
+    let d = match vs[k] {
+      VInt(n) => int_again(n, ps.ints, below(r, 10)),
+      VSeq(xs) => seq_again(agreeing(xs, 0, fuel - 1, ps, r, []), ps.seqs),
+      VData(name, xs) => data_again(name, agreeing(xs, 0, fuel - 1, ps, r, [])),
+      VTuple(xs) => tuple_drawn(agreeing(xs, 0, fuel - 1, ps, r, [])),
+      _ => RV(vs[k], r),
+    };
+    agreeing(vs, k + 1, fuel, ps, d.rnd, acc + [d.value])
+  }
+}
+
+// n may stand for a nat, whose value stays one
+fn int_again(n: int, ints: seq<int>, d: Drawn) -> RV {
+  if d.value == 0 || len(ints) == 0 { RV(eval.VInt(n), d.rnd) }
+  else {
+    let e = below(d.rnd, len(ints));
+    let m = ints[pool_index(e.value, len(ints))];
+    RV(eval.VInt(if n >= 0 && m < 0 { n } else { m }), e.rnd)
+  }
+}
+
+fn seq_again(vs: RVs, seqs: seq<eval.Value>) -> RV {
+  let d = below(vs.rnd, 2);
+  if d.value == 0 || len(seqs) == 0 { RV(eval.VSeq(vs.values), d.rnd) }
+  else {
+    let e = below(d.rnd, len(seqs));
+    RV(seqs[pool_index(e.value, len(seqs))], e.rnd)
+  }
+}
+
+fn data_again(name: string, vs: RVs) -> RV {
+  RV(eval.VData(name, vs.values), vs.rnd)
+}
+
+fn two_and_sum(ints: seq<int>, r: Rnd) -> (seq<int>, Rnd) {
+  if len(ints) == 0 { ([], r) }
+  else {
+    let d = below(r, len(ints));
+    let e = below(d.rnd, len(ints));
+    let a = ints[pool_index(d.value, len(ints))];
+    let b = ints[pool_index(e.value, len(ints))];
+    ([a, b, a + b], e.rnd)
+  }
+}
+
+fn agreeing_run(c: Ctx, st: Runs, d: RVs) -> Runs {
+  let ps = parts_of(d.values, 0, 100, Parts([], []));
+  let few = two_and_sum(ps.ints, d.rnd);
+  let a = agreeing(d.values, 0, 100, ps with { ints: few.0 }, few.1, []);
+  // a sequence may have taken the place of one of another type
+  if all_fit_params(c.data, c.f.params, a.values, 0) { run_input(c, st with { rnd: a.rnd }, a.values) }
+  else { st with { rnd: a.rnd } }
+}
+
+fn run_agreeing(c: Ctx, st: Runs, i: nat) -> Runs
+  decreases 1001 - i
+{
+  if i > 1000 || !more(st) { st }
+  else { run_agreeing(c, agreeing_run(c, st, inputs(c.data, st.rnd, c.consts, param_tys(c.f.params, 0), 0, 100, 0, [])), i + 1) }
+}
+
+// The second series, with its own count and its own work; both series are told together.
+fn agreeing_runs(data: map<string, typed.Data>, fns: map<string, typed.TFn>, consts: seq<int>, f: typed.TFn, st: Runs) -> Runs {
+  if len(f.params) == 0 { st }
+  else {
+    let after = run_agreeing(ctx_of(data, fns, consts, f), st with { tries: 0, runs: 0, other_work: 700000, is_const: false }, 1);
+    after with { tries: st.tries + after.tries, runs: st.runs + after.runs }
+  }
+}
+
 fn ctx_of(data: map<string, typed.Data>, fns: map<string, typed.TFn>, consts: seq<int>, f: typed.TFn) -> Ctx {
   Ctx(data, fns, f, defined(data, f), consts)
 }
@@ -917,7 +1021,7 @@ fn no_counterexample(st: Runs, untaken_ifs: seq<string>) -> string {
   }
   else {
     " (no counterexample in " + strings.int_to_string(st.runs) + " runs of the function on small inputs that satisfy its requires"
-    + (if st.runs < 200 { ", out of " + strings.int_to_string(st.tries) + " tried" } else { "" })
+    + (if st.runs < 400 { ", out of " + strings.int_to_string(st.tries) + " tried" } else { "" })
     + (if len(untaken_ifs) == 0 { "" } else { "; no run took " + strings.join(untaken_ifs, ", ") })
     + ": a bug may need other inputs; if the property holds, the proof needs a hint, an assert or a lemma; "
     + "in a long body, moving part of it into a function with a contract often helps more: see 'Hints and lemmas' in quod reference)"

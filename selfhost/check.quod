@@ -526,7 +526,7 @@ enum Opened {
 }
 
 fn refused(ds: seq<report.Diagnostic>) -> Checked {
-  Checked(false, report.Report(ds, 0, 0, 0, 0, 0, 0, 0, set_of([])), option.None, option.None, option.None)
+  Checked(false, report.Report(ds, 0, 0, 0, 0, 0, 0, 0, set_of([]), true), option.None, option.None, option.None)
 }
 
 fn impossible(why: string) -> Checked {
@@ -596,7 +596,7 @@ fn position(fs: seq<typed.TFn>, name: string, k: nat) -> int
 // load or type-check is told without it.
 fn ready(b: Base) -> Opened {
   let unknown = match b.settings.only { None => false, Some(name) => position(b.prog.fns, name, 0) < 0 };
-  if b.settings.skip_proofs { Over(ended(b, report.Report(settled(b.loaded.texts, b.sealing, []), 0, 0, 0, 0, 0, 0, 0, b.loaded.library))) }
+  if b.settings.skip_proofs { Over(ended(b, report.Report(settled(b.loaded.texts, b.sealing, []), 0, 0, 0, 0, 0, 0, 0, b.loaded.library, true))) }
   else if unknown {
     Over(impossible("--function: the program has no function '" + option.value_or(b.settings.only, "") + "' (a function of an imported module is named with its module: lib.f)"))
   }
@@ -1060,6 +1060,13 @@ fn contract_notes(j: Job) -> seq<style.Note> {
     + kept_notes(s, style.review(j.r.data, fs), false, 0, [])
 }
 
+// Whether a function that is not of the standard library says something of its result, in an ensures or a property
+fn promises(b: Base, fs: seq<typed.TFn>, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k < len(fs) && ((len(fs[k].post) + len(fs[k].props) > 0 && is_own(b.loaded.library, fs[k])) || promises(b, fs, k + 1))
+}
+
 // The lemmas of the proposals are the compiler's: not counted
 fn lemma_count(b: Base, fs: seq<typed.TFn>, k: nat) -> nat
   decreases len(fs) - k
@@ -1164,12 +1171,12 @@ fn proofs_said(j: Job) -> seq<report.Diagnostic> {
 fn all_said(j: Job) -> seq<report.Diagnostic> {
   let ts = j.base.loaded.texts;
   let one: seq<report.Diagnostic> = match j.base.settings.only { None => [], Some(only) => partial(j, only) };
-  settled(ts, j.base.sealing, of_notes(ts, contract_notes(j), 0, proofs_said(j) + one))
+  settled(ts, j.base.sealing, of_notes(ts, contract_notes(j), 0, habits.divisions(ts.root.0, strings.split(ts.root.1, '\n'), 0, []) + proofs_said(j) + one))
 }
 
 fn checked(j: Job) -> Checked {
   let earlier = recalled_count(j.recalled, 0);
-  ended(j.base, report.Report(all_said(j), j.r.proved + earlier, j.determined, j.freed, j.with_contract, lemma_count(j.base, j.base.prog.fns, 0), j.r.not_attempted, earlier, j.base.loaded.library))
+  ended(j.base, report.Report(all_said(j), j.r.proved + earlier, j.determined, j.freed, j.with_contract, lemma_count(j.base, j.base.prog.fns, 0), j.r.not_attempted, earlier, j.base.loaded.library, promises(j.base, j.base.prog.fns, 0)))
 }
 
 // The report of a job whose tasks are done. The modules proved now are remembered: the cache is only a speed-up, and a

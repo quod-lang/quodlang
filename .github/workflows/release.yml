@@ -132,6 +132,14 @@ jobs:
         # tests/runtime: each program built without proofs, run with python, dotnet and cargo
         run: QUOD="publish/quod$([ "$RUNNER_OS" = "Windows" ] && echo .exe || true)" python tools/runtime.py
 
+      - name: Play the first steps
+        # tests/start: what `quod start` tells a newcomer to do, and what follows the first mistakes
+        # and the mistakes brought from other languages
+        run: |
+          quod="publish/quod$([ "$RUNNER_OS" = "Windows" ] && echo .exe || true)"
+          python tests/start/start.py "$quod"
+          python tests/start/mistakes.py "$quod"
+
       - name: Package
         run: |
           version=$(sed -n 's/^let quodVersion = "\(.*\)"/\1/p' src/Quod/Diagnostics.fs)

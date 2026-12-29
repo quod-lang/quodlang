@@ -692,7 +692,27 @@ fn unknown_type(st: St, n: string) -> St {
   err_in(st, st.key_start, st.key_stop, st.key_owner, "unknown type '" + n + "'"
       + (if near_basic(n) != "" { ": did you mean '" + near_basic(n) + "'?" }
          else if near_type(st.g.decls, n, 0) != "" { ": did you mean '" + near_type(st.g.decls, n, 0) + "'?" }
-         else { "" }))
+         else { type_elsewhere(n) }))
+}
+
+fn one_of(xs: seq<string>, n: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (same_ignoring_case(xs[k], n, 0) || one_of(xs, n, k + 1))
+}
+
+// What a type of another language is called here
+fn type_elsewhere(n: string) -> string {
+  if one_of(["float", "double", "decimal", "number", "real", "f64", "f32", "money"], n, 0) {
+    ": Quod has no decimals. Use 'int' and count in the smallest unit (cents, not euros)"
+  }
+  else if one_of(["str", "text"], n, 0) { ": did you mean 'string'?" }
+  else if one_of(["boolean"], n, 0) { ": did you mean 'bool'?" }
+  else if one_of(["integer", "long", "bigint"], n, 0) { ": did you mean 'int'?" }
+  else if one_of(["uint", "u32", "u64", "usize", "natural"], n, 0) { ": did you mean 'nat'?" }
+  else if one_of(["list", "array", "vec", "sequence"], n, 0) { ": did you mean 'seq<T>'?" }
+  else if one_of(["dict", "dictionary", "hashmap"], n, 0) { ": did you mean 'map<K, V>'?" }
+  else { "" }
 }
 
 fn check_key(st: St, t: typed.Ty) -> St {
@@ -1106,7 +1126,22 @@ fn short_name(n: string) -> string {
 // In a program that was not flattened, a name with a dot is a module that was not imported.
 fn unknown_function(name: string) -> string {
   if dot_at(name, 0) < len(name) { "'" + name + "': add 'import " + name[..dot_at(name, 0)] + "' at the top of this file" }
-  else { "unknown function '" + name + "'" }
+  else {
+    "unknown function '" + name + "'"
+      + (if name == "max" || name == "min" { ": it is not built in, write 'if a " + (if name == "max" { ">" } else { "<" }) + "= b { a } else { b }'" }
+         else if name == "abs" { ": it is not built in, write 'if x >= 0 { x } else { -x }'" }
+         else { "" })
+  }
+}
+
+// `xs.len()`: xs is a local and not a module. The message, or ""
+fn on_a_value(st: St, name: string) -> string {
+  let m = name[..dot_at(name, 0)];
+  if dot_at(name, 0) < len(name) && option.is_some(find(st, m)) {
+    "'" + m + "' is a value, not a module: a function takes it as an argument, 'f(" + m + ")'"
+      + (if is_size(short_name(name)) { ". Its length is 'len(" + m + ")'" } else { "" })
+  }
+  else { "" }
 }
 
 // A constructor by its name here: in full, or by its short name inside its module ("" if none).
@@ -1214,6 +1249,15 @@ fn chars(e: tree.Expr, s: string, k: nat) -> seq<typed.TExpr>
   if k == len(s) { [] } else { [mk(e, typed.KInt(code(s[k])), typed.TChar)] + chars(e, s, k + 1) }
 }
 
+// What a value of another language is written here
+fn value_elsewhere(st: St, name: string) -> string {
+  if name == "True" || name == "TRUE" { ": did you mean 'true'?" }
+  else if name == "False" || name == "FALSE" { ": did you mean 'false'?" }
+  else if name == "null" || name == "nil" || name == "undefined" { ": Quod has no " + name + ". A value that may be missing is an 'option.Option<T>' ('import option')" }
+  else if name in st.g.data { ": '" + name + "' is a type. A case is written without it: 'A', not '" + name + ".A'" }
+  else { "" }
+}
+
 fn check_var(env: Env, st: St, ctx: Ctx, e: tree.Expr, name: string) -> R {
   match find(st, name) {
     Some(b) => R(mk(e, typed.KVar(name), b.ty), st),
@@ -1222,7 +1266,7 @@ fn check_var(env: Env, st: St, ctx: Ctx, e: tree.Expr, name: string) -> R {
       else if elsewhere(st.g.decls, name, 0, "", "") != "" {
         R(fail(e), errs(st, e, ctx, "unknown variable '" + name + "': a case of a type of another module is built by its full name, '" + elsewhere(st.g.decls, name, 0, "", "") + "'"))
       }
-      else { R(fail(e), errs(st, e, ctx, "unknown variable '" + name + "'")) },
+      else { R(fail(e), errs(st, e, ctx, "unknown variable '" + name + "'" + value_elsewhere(st, name))) },
   }
 }
 
@@ -1250,6 +1294,10 @@ fn check_field(env: Env, st: St, ctx: Ctx, e: tree.Expr) -> R
   }
 }
 
+fn is_size(name: string) -> bool {
+  one_of(["length", "len", "size", "count"], name, 0)
+}
+
 fn field_of(env: Env, st: St, ctx: Ctx, e: tree.Expr, ta: typed.TExpr, name: string) -> R {
   match ta.ty {
     TData(n) =>
@@ -1262,7 +1310,8 @@ fn field_of(env: Env, st: St, ctx: Ctx, e: tree.Expr, ta: typed.TExpr, name: str
       else if is_interface(st.g.data, n) { R(fail(e), errs(st, e, ctx, "'" + n + "' is an interface: it has functions, not fields; '." + name + "' is not one that is called")) }
       else { R(fail(e), errs(st, e, ctx, "'." + name + "' needs a struct, this is " + n + ": an enum is read with 'match'")) },
     TError => R(fail(e), st),
-    _ => R(fail(e), errs(st, e, ctx, "'." + name + "' needs a struct, this is " + ty_text(ta.ty))),
+    _ => R(fail(e), errs(st, e, ctx, "'." + name + "' needs a struct, this is " + ty_text(ta.ty)
+           + (if is_size(name) { " (its length is written 'len(...)')" } else { "" }))),
   }
 }
 
@@ -1713,7 +1762,7 @@ fn check_call(env: Env, st: St, ctx: Ctx, e: tree.Expr, expected: option.Option<
       else if (name == "union" || name == "inter" || name == "diff" || name == "subset") && len(args) == 2 { check_set_op(env, st, ctx, e, expected) }
       else if (name == "sorted" || name == "sorted_keys") && len(args) == 1 { check_sorted(env, st, ctx, e) }
       else if (name == "code" || name == "to_i32" || name == "to_i64" || name == "char_of") && len(args) == 1 { check_convert(env, st, ctx, e) }
-      else { R(fail(e), errs(st, e, ctx, unknown_function(name))) },
+      else { R(fail(e), errs(st, e, ctx, if on_a_value(st, name) != "" { on_a_value(st, name) } else { unknown_function(name) })) },
     _ => R(fail(e), st),
   }
 }

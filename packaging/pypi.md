@@ -4,9 +4,10 @@ A language for the rules that must be right in every case: prices, rights, dates
 
 ```
 pip install quodlang
+quod start
 ```
 
-Save this as `cart.quod`:
+`quod start` writes a small example in a folder of its own, and leads you through it. Or by hand: save this as `cart.quod`:
 
 ```
 enum Client { Standard, Partner }

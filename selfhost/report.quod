@@ -46,6 +46,8 @@ struct Report {
   from_cache: nat,
   // the modules of the standard library
   library: set<string>,
+  // whether a function, a method or a lemma outside of that library says anything of its result
+  promises: bool,
 }
 
 // --- a diagnostic ------------------------------------------------------------------------------
@@ -238,7 +240,17 @@ fn verified(ds: seq<Diagnostic>) -> bool
 }
 
 fn verdict(r: Report) -> string {
-  (if verified(r.diags) { "verified: " } else { "rejected: " }) + summary(r)
+  if unpromised(r) { "nothing is promised: no function says what its result must be" + counted(" (", r.proved, " proof obligation(s) proved: indexes, divisions, calls)") }
+  else { (if verified(r.diags) { "verified: " } else { "rejected: " }) + summary(r) }
+}
+
+// Nothing is wrong, and no contract says anything: the word "verified" would promise too much
+fn unpromised(r: Report) -> bool {
+  verified(r.diags) && !r.promises && alone(r.diags, 0) == ""
+}
+
+fn how_to_promise() -> string {
+  "Say it between the name of the function and its {, with ensures:\n    fn fee(amount: int) -> int\n      ensures result == ..."
 }
 
 // --- the summary -------------------------------------------------------------------------------

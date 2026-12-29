@@ -290,7 +290,14 @@ fn symbol_token(s: string, i: nat, k: nat) -> Step
   // no symbol is empty, but the prover does not see it in a list of 30 strings (see NOTES.md)
   if k < len(symbols()) && len(symbols()[k]) > 0 { Emit(Token(Symbol(symbols()[k]), i, i + len(symbols()[k]))) }
   else if s[i] == '|' { Stop(Token(Bad("unexpected character '|' (the length of a sequence is written len(s), not |s|)"), i, i + 1)) }
-  else { Stop(Token(Bad("unexpected character '" + [s[i]] + "'"), i, i + 1)) }
+  else { Stop(Token(Bad("unexpected character '" + [s[i]] + "'" + habit(s[i])), i, i + 1)) }
+}
+
+// What a character of another language is written here
+fn habit(c: char) -> string {
+  if c == '#' { " (a comment starts with '//')" }
+  else if c == '?' { " (Quod has no '? :': write 'if c { a } else { b }')" }
+  else { "" }
 }
 
 fn step(s: string, i: nat) -> Step

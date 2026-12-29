@@ -393,6 +393,36 @@ fn error_at(file: string, src: string, at: int, kind: string, message: string, f
   early(file, fn_name, at_place, place_of(src, stop), kind, "", message) with { excerpt: excerpt(line_at(strings.split(src, '\n'), at_place.line), at_place.col) }
 }
 
+// --- a comment that looks like a division ------------------------------------------------------
+
+// Python writes its whole division `x // 10`. Here the `//` starts a comment: the program is right without it, and may
+// be proved with a rule that says something else. Told when what stands before is a value, and what follows a number and
+// then nothing, or the rest of a formula; `5000 // 50.00` and `5000 // 10 euros` are comments.
+fn is_division(line: string) -> bool {
+  let before = spaces_before(code_of(line), len(code_of(line)));
+  let k = spaces(line, len(code_of(line)) + 2);
+  0 < before && before <= len(line) && (is_word(line[before - 1]) || line[before - 1] == ')' || line[before - 1] == ']')
+    && len(code_of(line)) + 2 <= len(line) && k < len(line) && strings.is_digit(line[k]) && ends_a_formula(line, spaces(line, words(line, k)))
+}
+
+fn ends_a_formula(t: string, k: nat) -> bool {
+  k >= len(t) || t[k] == char_of(13) || t[k] == ')' || t[k] == ';' || t[k] == '}' || t[k] == '{' || t[k] == '+' || t[k] == '-' || t[k] == '*'
+    || t[k] == '=' || t[k] == '<' || t[k] == '>' || t[k] == '&'
+}
+
+fn divisions(file: string, lines: seq<string>, k: nat, acc: seq<report.Diagnostic>) -> seq<report.Diagnostic>
+  decreases len(lines) - k
+{
+  if k >= len(lines) { acc }
+  else if !is_division(lines[k]) { divisions(file, lines, k + 1, acc) }
+  else {
+    let col = len(code_of(lines[k])) + 1;
+    let d = early(file, "", Place(k + 1, col), Place(k + 1, col + 2), "comment", "division",
+                  "'//' starts a comment, so what follows it does nothing here. A whole division is written '/': 'x / 10'");
+    divisions(file, lines, k + 1, acc + [d with { severity: "warning", excerpt: excerpt(lines[k], col) }])
+  }
+}
+
 // Those that do not repeat the first error on its line
 fn others(first: report.Diagnostic, ds: seq<report.Diagnostic>, k: nat, acc: seq<report.Diagnostic>) -> seq<report.Diagnostic>
   decreases len(ds) - k

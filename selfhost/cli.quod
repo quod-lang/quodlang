@@ -163,7 +163,13 @@ enum Command {
   // --git: the versions as git names them ("" for HEAD), and the program or the folder ("" for the current one)
   DiffGit(string, string),
   Run(string),
+  // the folder of the first example
+  Start,
   Version,
+  // nothing asked: the commands of the first day
+  Welcome,
+  // the whole usage, asked for
+  Help,
   // the usage, on the error output, exit code 2
   Usage,
   // a message for the error output, and the exit code
@@ -189,7 +195,40 @@ fn command(o: Opts, args: seq<string>) -> Command {
   else if len(args) == 2 && args[0] == "diff" { DiffSealed(args[1]) }
   else if len(args) == 2 && args[0] == "run" { run_command(o, args[1], 0) }
   else if len(args) == 1 && args[0] == "--version" { Version }
-  else { Usage }
+  else if len(args) == 1 && args[0] == "start" { Start }
+  else if len(args) == 0 { Welcome }
+  else if listed(["--help", "-h", "help"], args[0], 0) { Help }
+  else if listed(names(), args[0], 0) { Usage }
+  else { Refused(unknown(args[0]), 2) }
+}
+
+// The commands, as a person may mistype them
+fn names() -> seq<string> {
+  ["check", "build", "examples", "diff", "seal", "run", "start", "parse", "reference", "contract", "mcp"]
+}
+
+fn unknown(x: string) -> string {
+  if strings.starts_with(x, "-") { "error: there is no option " + x + ". quod --help has them all" }
+  else if strings.ends_with(x, ".quod") { "error: what to do with " + x + "? To prove it: quod check " + x }
+  else { "error: there is no command " + x + ". " + meant(lower(x), names(), 0) }
+}
+
+fn meant(x: string, known: seq<string>, k: nat) -> string
+  decreases len(known) - k
+{
+  if k >= len(known) { "To begin: quod start" }
+  else if near(x, known[k], if len(known[k]) <= 3 { 1 } else { 2 }) { "Did you mean " + known[k] + "?" }
+  else { meant(x, known, k + 1) }
+}
+
+// Whether at most n letters added, removed or changed make b of a
+fn near(a: string, b: string, n: nat) -> bool
+  decreases len(a) + len(b)
+{
+  if len(a) == 0 { len(b) <= n }
+  else if len(b) == 0 { len(a) <= n }
+  else if a[0] == b[0] { near(a[1..], b[1..], n) }
+  else { n > 0 && (near(a[1..], b[1..], n - 1) || near(a[1..], b, n - 1) || near(a, b[1..], n - 1)) }
 }
 
 // An argument alone is a program when it ends with .quod, or else a version
@@ -218,9 +257,27 @@ fn run_command(o: Opts, file: string, k: nat) -> Command
   else { run_command(o, file, k + 1) }
 }
 
+// What `quod` alone says: the first day fits on one screen, the rest is in the usage
+fn welcome(version: string) -> string {
+  strings.join([
+    "Quodlang " + version + ": rules proved for every input.",
+    "",
+    "New here?  quod start        a small example, and what to do with it",
+    "",
+    "  quod check FILE            prove the program, or show an input that breaks it",
+    "  quod examples FILE         what each contract says, on examples",
+    "  quod diff OLD NEW          which results change between two versions",
+    "  quod build FILE            write it in Python (--target csharp or rust)",
+    "  quod mcp                   the tools, for an AI agent",
+    "",
+    "quod --help has every command and option. quod reference prints the language."
+  ], "\n")
+}
+
 fn usage() -> string {
   strings.join([
     "usage: quod <command> FILE [options]",
+    "  start   write a small example in the folder quod-start, and say what to do with it",
     "  parse   read FILE, report the first syntax error, or print the program back",
     "  check   type-check FILE, prove its contracts, check that they are complete (--function NAME: prove that one",
     "          function only, the others taken as proved)",

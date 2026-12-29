@@ -917,6 +917,7 @@ card.quod(31,7): error: in pay: cannot prove: postcondition (ensures #1): it fai
 ## Ligne de commande
 
 ```
+quod start   # écrit un petit exemple dans le dossier quod-start, et dit quoi en faire
 quod check fichier.quod [--json] [--z3 CHEMIN] [--timeout SECONDES] [--budget SECONDES] [--require-contracts]
 quod build fichier.quod [--target python|csharp|rust] [--int 64|big] [--namespace NOM] [--check-requires all] [-o DOSSIER] [--runtime-checks] [--require-contracts] [--skip-proofs] [--json]
 quod run fichier.quod [--function NOM] [--files DOSSIER] [--allow-program NOM=CHEMIN] [-- ARGS]   # vérifie, puis exécute main(c: console.Console) (--allow-program : un programme qu'il peut lancer sous NOM, aucun par défaut ; ARGS : donnés à un main qui prend args: seq<string> ; un int rendu en dernier est le code de sortie) et affiche ce qu'il écrit
@@ -929,6 +930,10 @@ quod mcp [--require-contracts] [--lock FICHIER]  # vérification, compilation, e
 quod reference [SECTION]   # la référence du langage, ou l'une de ses sections
 quod contract fichier.quod cas.json --function NOM   # évalue un contrat sur des arguments et des résultats donnés
 ```
+
+Un programme dont aucune fonction ne dit rien de son résultat (ni `ensures`, ni `property`, bibliothèque standard mise à part)
+n'est pas dit `verified` : `quod check` répond `nothing is promised` (rien n'est promis), avec le nombre d'obligations prouvées
+(indices, divisions, appels). Ce n'est pas une erreur : le code de sortie est 0, et `quod build` le construit.
 
 `z3` est cherché à côté de `quod`, puis dans `QUOD_Z3`, puis dans le `PATH`.
 

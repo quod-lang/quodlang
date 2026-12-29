@@ -938,6 +938,7 @@ card.quod(31,7): error: in pay: cannot prove: postcondition (ensures #1): it fai
 ## Command line
 
 ```
+quod start   # write a small example in the folder quod-start, and say what to do with it
 quod check file.quod [--json] [--z3 PATH] [--timeout SECONDS] [--budget SECONDS] [--require-contracts]
 quod build file.quod [--target python|csharp|rust] [--int 64|big] [--namespace NAME] [--check-requires all] [-o DIR] [--runtime-checks] [--require-contracts] [--skip-proofs] [--json]
 quod run file.quod [--function NAME] [--files DIR] [--allow-host HOST] [--header HOST LINE] [--allow-program NAME=PATH] [-- ARGS]   # check, then run main(c: console.Console) and print what it writes; --allow-host: a host that its requests may reach (none by default); --allow-program: a program that it may run under NAME (none by default); ARGS: given to a main that takes args: seq<string>, and an int main returns last is the exit code
@@ -950,6 +951,10 @@ quod mcp [--require-contracts] [--lock FILE]  # check, build, run, examples and 
 quod reference [SECTION]   # the language reference, or one section of it
 quod contract file.quod cases.json --function NAME   # evaluate a contract on given arguments and results
 ```
+
+A program in which no function says anything of its result (no `ensures`, no `property`, the standard library aside) is not
+called `verified`: `quod check` answers `nothing is promised`, with the number of obligations proved (indexes, divisions,
+calls). It is not an error: the exit code is 0, and `quod build` builds it.
 
 `z3` is looked up next to `quod`, then in `QUOD_Z3`, then on `PATH`.
 
