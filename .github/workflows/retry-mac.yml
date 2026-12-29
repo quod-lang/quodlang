@@ -1,11 +1,11 @@
-# GitHub cancels a macOS job that found no free machine in 15 minutes, and the release, or the test of its packages, then
+# GitHub cancels a macOS job that found no free machine in 15 minutes, and the release, the test of its packages, or PyPI, then
 # stops. This starts again the jobs that did not pass, and only when no job failed by itself: a real failure is left for a
 # person to read.
 name: Retry without a machine
 
 on:
   workflow_run:
-    workflows: [release, "Smoke test of a release"]
+    workflows: [release, "Smoke test of a release", pypi]
     types: [completed]
 
 jobs:

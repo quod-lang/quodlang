@@ -33,6 +33,10 @@ assert.match(lenses(weak)[0], /accepts two results/);
 assert.match(lenses(BASE + "fn f(x: int) -> int { y }\n")[0], /^price: not proved/);
 assert.match(lenses(BASE + "fn f(x: int) -> int { x + }\n")[0], /^price: not proved/);
 
+// how the program reaches the values that break it, one call on each line: told once for a clause, on one of its two errors
+[p] = lib.problems(check(fs.readFileSync(path.join(__dirname, "../../../tests/story/card.quod"), "utf8"))).filter(d => /it can happen/.test(d.message));
+assert.match(p.message, /\nit can happen:\nnew_card\(\)  Shop\(.*\n1\. look\(.*\n(.*\n)*4\. pay\(/);
+
 // the functions that promise something; not in a comment, a string, a lemma or an interface
 const names = t => lib.contracts(t).map(f => f.name + "@" + f.line);
 assert.deepEqual(names("// fn a() ensures\nfn b(x: int) -> int { x }\nfn c(x: int) -> int\n  ensures result == x\n{ x }\nlemma d(x: int)\n  ensures x == x\n{ }"), ["c@2"]);
@@ -46,6 +50,7 @@ assert.deepEqual(diff(BASE).names, []);
 let d = diff(BASE.replace("Partner => 10", "Partner => 15"));
 assert.deepEqual(d.names, ["price", "discount"]);
 assert.match(d.html, /<td class="w">Partner<\/td><td>55<\/td><td>50<\/td><td><b>53<\/b><\/td><td>\+3<\/td>/);
+assert.match(d.html, /This comes from discount: price itself is as before\./);
 assert.match(d.html, /only when client is Partner <span class="proved">proved<\/span>/);
 d = diff(BASE.replace("if left >= 50 { 0 } else { 6 }", "if left < 50 { 6 } else { 0 }"));
 assert.deepEqual(d.names, []);

@@ -12,10 +12,11 @@ keeps the promise, for every input. Quod and the solver, Z3, come with the exten
 
 ## What you see
 
-- **The code breaks its promise.** The line is underlined, with the input on which it fails.
+- **The code breaks its promise.** The line is underlined, with the input on which it fails. When that input is something that the program
+  makes itself, such as a card after a few payments, you see the calls that lead there, step by step.
 - **The promise says too little.** Quod refuses a contract that accepts two different results for the same input, and shows both.
 - **You changed a rule.** Above the function, *Results change since the last commit* opens a panel: which results change, for which
-  inputs, and what is proved about it.
+  inputs, and what is proved about it. When a result changes in a function that nobody touched, it says which definition it comes from.
 - **Examples.** *Show examples* gives results of a contract at its edges, with their calculation.
 
 ![The code forgets the shipping: the line is underlined, with an input on which it fails](https://raw.githubusercontent.com/quod-lang/quodlang/main/editors/vscode/images/error.png)
