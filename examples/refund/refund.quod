@@ -1,0 +1,101 @@
+// The gate in front of an agent that asks for refunds. Amounts are in cents, times in minutes.
+
+// the order that the agent was asked to look at: what the customer paid, what was given back
+struct Order { id: int, paid: int, refunded: int }
+
+// what a person signed: this order, this amount, once, before the end
+enum Approval { Unsigned, Signed(order: int, amount: int, until: int, used: bool) }
+
+// the only thing that comes from the agent
+struct Request { order: int, amount: int }
+
+enum Answer { Allow, AskAPerson, Deny }
+
+// what the agent may give back on an order with no person involved, in all: 50.00
+fn alone() -> int { 5000 }
+
+fn is_order(o: Order) -> bool { 0 <= o.refunded && o.refunded <= o.paid }
+
+// It is the approval of this very request: the same amount, and it was not used yet.
+fn signed(a: Approval, r: Request, now: int) -> bool
+  property result && 0 < r.amount ==> worth(a) == r.amount
+{
+  match a {
+    Unsigned => false,
+    Signed(order, amount, until, used) => order == r.order && amount == r.amount && !used && now < until,
+  }
+}
+
+fn answer(o: Order, a: Approval, r: Request, now: int) -> Answer
+  property result == Allow ==> r.order == o.id && 0 < r.amount
+  property result == Allow ==> o.refunded + r.amount <= alone() || worth(a) == r.amount
+{
+  if r.order != o.id || r.amount <= 0 || o.refunded + r.amount > o.paid { Deny }
+  else if o.refunded + r.amount <= alone() || signed(a, r, now) { Allow }
+  else { AskAPerson }
+}
+
+// what an approval can still give
+fn worth(a: Approval) -> int
+  property result >= 0
+{
+  match a {
+    Unsigned => 0,
+    Signed(_, amount, _, used) => if used || amount < 0 { 0 } else { amount },
+  }
+}
+
+// --- what the gate writes down after its answer ---
+
+fn order_after(o: Order, a: Approval, r: Request, now: int) -> Order
+  requires is_order(o)
+  property is_order(result) && result.id == o.id && result.paid == o.paid
+{
+  if answer(o, a, r, now) == Allow { o with { refunded: o.refunded + r.amount } } else { o }
+}
+
+// An approval is used up only by the refund that needed it.
+fn approval_after(o: Order, a: Approval, r: Request, now: int) -> Approval
+  property answer(o, a, r, now) == Allow && o.refunded + r.amount > alone() ==> worth(result) == 0
+{
+  if answer(o, a, r, now) != Allow || o.refunded + r.amount <= alone() { a }
+  else { match a { Unsigned => a, Signed(order, amount, until, _) => Signed(order, amount, until, true) } }
+}
+
+// --- a whole day: whatever the agent asks, in whatever order, whatever people sign ---
+
+enum Event { Asks(request: Request, now: int), Signs(approval: Approval) }
+
+struct Desk { order: Order, approval: Approval }
+
+// all that people signed
+fn given(events: seq<Event>) -> int
+  property result >= 0
+  decreases len(events)
+{
+  if len(events) == 0 { 0 }
+  else {
+    given(events[..len(events) - 1]) + (match events[len(events) - 1] { Asks(_, _) => 0, Signs(a) => worth(a) })
+  }
+}
+
+// The customer never gets back more than they paid, nor more than 50.00 plus what people signed.
+fn after(id: int, paid: int, events: seq<Event>) -> Desk
+  requires paid >= 0
+  property is_order(result.order) && result.order.id == id && result.order.paid == paid
+  property result.order.refunded + worth(result.approval) <= alone() + given(events)
+  property worth(result.approval) <= given(events)
+  decreases len(events)
+{
+  if len(events) == 0 { Desk(Order(id, paid, 0), Unsigned) }
+  else { next(after(id, paid, events[..len(events) - 1]), events[len(events) - 1]) }
+}
+
+fn next(d: Desk, e: Event) -> Desk
+  requires is_order(d.order)
+{
+  match e {
+    Signs(a) => Desk(d.order, a),
+    Asks(r, now) => Desk(order_after(d.order, d.approval, r, now), approval_after(d.order, d.approval, r, now)),
+  }
+}

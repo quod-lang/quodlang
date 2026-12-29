@@ -68,6 +68,8 @@ site/tetris/tetris.wasm
 site/quote/quote.wasm
 # the rule of the gift card, built by examples/giftcard/web/build.sh (pages.yml)
 site/two-payments/card.wasm
+# the gate in front of the agent, built by examples/refund/web/build.sh (pages.yml)
+site/agent/gate.wasm
 
 # tools/runtime.py --keep
 tests/runtime/out/

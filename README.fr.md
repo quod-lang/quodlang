@@ -222,7 +222,7 @@ Pour surveiller aussi un contrat là où le code s'exécute, `quod build --check
 | [src/Quod/](src/Quod/) | Le premier compilateur, en **F#**, gardé tel qu'il était à la 1.3 et toujours testé : analyse, typage, vérification (Z3 en SMT-LIB), contrôle de complétude, génération Python, C# et Rust, serveur MCP |
 | [tests/](tests/) | Les tests du compilateur (xUnit), dont des tests différentiels du Python et du Rust générés contre l'évaluateur |
 | [spec/](spec/) | Le langage : [référence](spec/quodlang.fr.md) (ce qui existe, tenue à jour), [brouillon du noyau](spec/kernel.fr.md) (où il va) |
-| [examples/](examples/) | Des programmes qui se vérifient, [des programmes qui doivent être rejetés](examples/bugs/), [un Tétris aux règles prouvées](examples/tetris/) et [un devis](examples/quote/), en Python, C# et Rust, et [une carte cadeau sur une base de données](examples/giftcard/) que deux caisses utilisent en même temps |
+| [examples/](examples/) | Des programmes qui se vérifient, [des programmes qui doivent être rejetés](examples/bugs/), [un Tétris aux règles prouvées](examples/tetris/) et [un devis](examples/quote/), en Python, C# et Rust, et [une carte cadeau sur une base de données](examples/giftcard/) que deux caisses utilisent en même temps, et [la barrière devant un agent](examples/refund/) qui demande des remboursements |
 | [bench/](bench/README.fr.md) | **VerifBench** : la phase 0 (Python contre Dafny, écrits par des agents), et [les six tâches en Quod](bench/quod/README.fr.md), à la main et par un agent |
 
 ## Installer et essayer
