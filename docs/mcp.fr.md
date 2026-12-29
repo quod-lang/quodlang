@@ -23,8 +23,9 @@ Chaque outil renvoie un texte pour l'agent, et les mêmes faits en JSON (`struct
 
 ## Installation
 
-Remplacer `/chemin/vers/quod` par l'endroit où la version publiée a été décompressée (`quod.exe`
-sous Windows).
+Avec [uv](https://docs.astral.sh/uv/), rien à installer d'abord : la commande est `uvx quodlang mcp`. Après `pip install quodlang`, c'est
+`quod mcp`. Les configurations ci-dessous partent d'une version publiée, décompressée : remplacer `/chemin/vers/quod` par l'endroit où elle
+est (`quod.exe` sous Windows), ou mettre `uvx` comme commande et `quodlang`, `mcp` comme arguments.
 
 **Claude Code**, avec le [plugin](../plugins/quod/README.md) : le serveur, un savoir-faire qui dit à l'agent comment
 s'en servir, `/quod:prove` pour une fonction de votre projet, et un garde-fou qui empêche l'agent d'écrire
@@ -38,7 +39,7 @@ s'en servir, `/quod:prove` pour une fonction de votre projet, et un garde-fou qu
 Ou le serveur seul :
 
 ```bash
-claude mcp add quod -- /chemin/vers/quod mcp
+claude mcp add quod -- uvx quodlang mcp        # ou : -- /chemin/vers/quod mcp
 ```
 
 ### Les autres agents

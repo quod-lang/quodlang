@@ -13,7 +13,7 @@ et **vérifié par la machine**. Le programme arrive avec sa démonstration.
 demande qui le contredit plus tard s'arrête là.*
 
 > **État : Quod 1.11.0, un langage jeune, qui avance.**
-> [Le télécharger](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS ; z3 est inclus), ou
+> `pip install quodlang`, ou [le télécharger](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS ; z3 est inclus), ou
 > [l'essayer dans le navigateur](https://quod-lang.github.io/quodlang/playground/).
 > L'[extension VS Code](https://marketplace.visualstudio.com/items?itemName=quod-lang.quodlang) contient Quod et z3, et un exemple en un clic : rien d'autre à installer.
 > Première visite ? [Votre première règle](docs/first-rule.fr.md) prend dix minutes, et commence dans le navigateur.
@@ -227,7 +227,16 @@ Pour surveiller aussi un contrat là où le code s'exécute, `quod build --check
 
 ## Installer et essayer
 
-[Télécharger le paquet de votre système](https://github.com/quod-lang/quodlang/releases/latest) (Windows x64, Linux x64, macOS
+Avec Python sur votre machine :
+
+```bash
+pip install quodlang
+```
+
+Vous obtenez la commande `quod` (z3 est dedans, et ce que Quod génère n'a pas besoin du paquet), pour Windows x64, macOS sur puce Apple et
+Linux x64 (glibc 2.35 ou plus récente : Ubuntu 22.04, Debian 12). Commencez par [votre première règle](docs/first-rule.fr.md).
+
+Sans Python : [télécharger le paquet de votre système](https://github.com/quod-lang/quodlang/releases/latest) (Windows x64, Linux x64, macOS
 sur puce Apple), le décompresser, et lancer `quod` depuis ce dossier : z3 est à côté, rien d'autre
 à installer. `quod` n'est pas dans votre `PATH` : depuis le dossier décompressé, lancez `./quod` (`.\quod` dans PowerShell), ou ajoutez le dossier à votre `PATH`. Les `examples/` ci-dessous sont dans le paquet. Sous macOS, les binaires ne sont pas signés : lancer d'abord
 `xattr -d com.apple.quarantine quod z3` dans le dossier.

@@ -13,7 +13,7 @@ Quodlang is its full name, **Quod** for short; the command is `quod`. Site: [quo
 contradicts it stops there.*
 
 > **Status: Quod 1.11.0, a young language that is moving.**
-> [Download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS; z3 is included), or
+> `pip install quodlang`, or [download it](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS; z3 is included), or
 > [try it in the browser](https://quod-lang.github.io/quodlang/playground/): write a rule, or
 > [change one and see who pays more](https://quod-lang.github.io/quodlang/diff/).
 > The [VS Code extension](https://marketplace.visualstudio.com/items?itemName=quod-lang.quodlang) has Quod and z3 inside, and an example in one click: nothing else to install.
@@ -219,7 +219,16 @@ When a contract must also be watched where the code runs, `quod build --check-re
 
 ## Install and try
 
-[Download the package for your system](https://github.com/quod-lang/quodlang/releases/latest) (Windows x64, Linux x64,
+With Python on your machine:
+
+```bash
+pip install quodlang
+```
+
+You get the `quod` command (z3 is inside, and what Quod generates does not need the package), for Windows x64, macOS on Apple silicon and
+Linux x64 (glibc 2.35 or later: Ubuntu 22.04, Debian 12). Start with [your first rule](docs/first-rule.md).
+
+Without Python: [download the package for your system](https://github.com/quod-lang/quodlang/releases/latest) (Windows x64, Linux x64,
 macOS on Apple silicon), unpack it, and run `quod` from that folder: z3 is next to it, nothing else
 to install. `quod` is not on your `PATH`: from the unpacked folder, run `./quod` (`.\quod` in PowerShell), or add the folder to your `PATH`. The `examples/` below are in the package. On macOS the binaries are not signed: run `xattr -d com.apple.quarantine quod z3` in
 the folder first.

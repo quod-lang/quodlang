@@ -75,19 +75,19 @@ the order that breaks it.
 
 ## 4. Use it in your code
 
-[Download Quod](https://github.com/quod-lang/quodlang/releases/latest) and unpack it: Z3 is included, there is nothing else to
-install. Save the program of step 2 as `delivery.quod` in that folder, open a terminal there, and run:
+With Python on your machine, `pip install quodlang` gives you the `quod` command, with Z3 inside. Save the program of step 2 as
+`delivery.quod`, open a terminal in its folder, and run:
 
 ```
-./quod check delivery.quod
-./quod examples delivery.quod
-./quod run delivery.quod --function delivery_fee -- 3000
-./quod build delivery.quod --target python
+quod check delivery.quod
+quod examples delivery.quod
+quod run delivery.quod --function delivery_fee -- 3000
+quod build delivery.quod --target python
 ```
 
 In VS Code, the [extension](https://marketplace.visualstudio.com/items?itemName=quod-lang.quodlang) checks the program each time you save it, with nothing else to install.
 
-In PowerShell, write `.\quod` instead of `./quod`. On macOS, first run `xattr -d com.apple.quarantine quod z3`.
+Without Python, [download Quod](https://github.com/quod-lang/quodlang/releases/latest), unpack it, and work in that folder: write `./quod` instead of `quod` (`.\quod` in PowerShell). On macOS, first run `xattr -d com.apple.quarantine quod z3`.
 
 `examples` shows the rule as results, which is the easiest way to see whether it is the one you wanted:
 

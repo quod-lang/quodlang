@@ -22,7 +22,9 @@ Each tool returns a text for the agent and the same facts as JSON (`structuredCo
 
 ## Install
 
-Replace `/path/to/quod` with where you unpacked the release (`quod.exe` on Windows).
+With [uv](https://docs.astral.sh/uv/), nothing to install first: the command is `uvx quodlang mcp`. After `pip install quodlang`, it is
+`quod mcp`. The configurations below use a release that you unpacked: replace `/path/to/quod` with where it is (`quod.exe` on Windows), or
+write `uvx` as the command and `quodlang`, `mcp` as its arguments.
 
 **Claude Code**, with the [plugin](../plugins/quod/README.md): the server, a skill that tells the agent how to use it,
 `/quod:prove` for a function of your project, and a guard that keeps the agent from writing `contracts.lock`.
@@ -35,7 +37,7 @@ Replace `/path/to/quod` with where you unpacked the release (`quod.exe` on Windo
 Or the server alone:
 
 ```bash
-claude mcp add quod -- /path/to/quod mcp
+claude mcp add quod -- uvx quodlang mcp        # or: -- /path/to/quod mcp
 ```
 
 ### Other agents
