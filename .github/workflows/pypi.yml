@@ -26,8 +26,6 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
       PACKAGE: ${{ inputs.package }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v5
       - name: Make the wheels
@@ -36,9 +34,14 @@ jobs:
           version="$(echo "$TAG" | tr -d '[:space:]')"
           version="${version#[vV]}"
           PACKAGE="$(echo "$PACKAGE" | tr -d '[:space:]')"
+          printf 'release: %q\n' "$version"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a version: $version"; exit 1; }
           mkdir dl
-          gh release view "v$version" > /dev/null || { echo "::error::cannot read the release v$version"; exit 1; }
-          gh release download "v$version" --dir dl --pattern "quod-$version-*.zip" --pattern "quod-$version-*.tar.gz"
+          # the public address, as anyone downloads it
+          for file in "quod-$version-win-x64.zip" "quod-$version-linux-x64.tar.gz" "quod-$version-osx-arm64.tar.gz"; do
+            curl -fsSL --retry 3 -o "dl/$file" "https://github.com/quod-lang/quodlang/releases/download/v$version/$file" \
+              || { echo "::error::cannot download $file"; exit 1; }
+          done
           python3 packaging/wheel.py dl dist "$version" ${PACKAGE:+"$PACKAGE"}
       - name: Check what PyPI will show
         run: pipx run twine check --strict dist/*
