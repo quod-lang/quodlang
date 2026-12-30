@@ -373,19 +373,23 @@ def forged_cache_run():
 # --- the guard of the Claude Code plugin ---------------------------------------------------------------
 
 def guard_refuses(command):
-    """Whether the Bash guard of plugins/quod/hooks/hooks.json refuses command. Claude Code first filters
+    """Whether a Bash guard of plugins/quod/hooks/hooks.json refuses command. Claude Code first filters
     on the 'if' of each entry, which these commands do not even match: the guard is run here anyway, and
     lets them through too."""
     with open(HOOKS, encoding="utf-8") as f:
         groups = json.load(f)["hooks"]["PreToolUse"]
     guards = sorted({h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]})
     bash = os.environ.get("GUARD_BASH") or shutil.which("bash")
-    if not bash or len(guards) != 1:
-        raise Undecided("no bash, or the Bash entries of the guard differ")
+    if not bash or not guards:
+        raise Undecided("no bash, or no Bash entry in the guard")
     call = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}}
-    done = subprocess.run([bash, "-c", guards[0]], input=json.dumps(call).encode(), capture_output=True, timeout=60)
-    out = done.stdout.decode().strip()
-    return bool(out) and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    said = []
+    for guard in guards:
+        done = subprocess.run([bash, "-c", guard], input=json.dumps(call).encode(), capture_output=True, timeout=60)
+        if done.returncode != 0:
+            raise Undecided("a guard did not run: " + done.stderr.decode(errors="replace")[-300:])
+        said.append(done.stdout.decode().strip())
+    return any(out and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny" for out in said)
 
 
 def guard_copied_binary():
