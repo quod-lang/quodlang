@@ -15,7 +15,9 @@
 - [Your first rule](https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md): a ten-minute tutorial, from a contract that says too little to a proved Python function; amounts of money are counted in cents, since Quod has no decimals
 - [Language reference](https://github.com/quod-lang/quodlang/blob/main/spec/quodlang.md): the whole language as it exists today
 - [MCP guide](https://github.com/quod-lang/quodlang/blob/main/docs/mcp.md): using Quod from any agent that can start a local MCP server (Claude Code has a plugin; configuration for Codex CLI, Cursor, VS Code, Gemini CLI), and a section to copy into AGENTS.md
-- [README](https://github.com/quod-lang/quodlang/blob/main/README.md): overview, install, what was measured, roadmap
+- [README](https://github.com/quod-lang/quodlang/blob/main/README.md): what it is for, an example, install
+- [The language in more detail](https://github.com/quod-lang/quodlang/blob/main/docs/tour.md): what it adds, interfaces, capabilities, what is proved and what is tested
+- [What we measured](https://github.com/quod-lang/quodlang/blob/main/docs/measured.md): contracts written by agents, in Dafny and in Quod
 - [VS Code extension](https://marketplace.visualstudio.com/items?itemName=quod-lang.quodlang): for Windows x64, Linux x64 and macOS arm64, with quod and z3 inside; proofs at each save, which results change since the last commit, and the MCP server for the agent of the editor
 - [Compare two rules](https://quod-lang.github.io/quodlang/diff/): `quod diff` in the browser, which results change between two versions of a rule and for which inputs
 - [How Quod differs](https://quod-lang.github.io/quodlang/compare.html): compared with Dafny, F*, Lean, Verus and run-time contracts
