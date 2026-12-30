@@ -3388,7 +3388,7 @@ fn direct_calls(fs: seq<tree.FnDecl>, names: set<string>, k: nat, acc: map<strin
   decreases len(fs) - k
 {
   if k >= len(fs) { acc }
-  else { direct_calls(fs, names, k + 1, put(acc, fs[k].name, known_calls(calls_fn(fs[k]), fs[k].name, names))) }
+  else { direct_calls(fs, names, k + 1, put(acc, fs[k].name, union(known_calls(calls_fn(fs[k]), fs[k].name, names), proofs_of(fs[k], names)))) }
 }
 
 // The same, with the calls written in the contracts.
@@ -3396,7 +3396,21 @@ fn proof_calls(fs: seq<tree.FnDecl>, names: set<string>, k: nat, acc: map<string
   decreases len(fs) - k
 {
   if k >= len(fs) { acc }
-  else { proof_calls(fs, names, k + 1, put(acc, fs[k].name, known_calls(calls_all(fs[k]), fs[k].name, names))) }
+  else { proof_calls(fs, names, k + 1, put(acc, fs[k].name, union(known_calls(calls_all(fs[k]), fs[k].name, names), proofs_of(fs[k], names)))) }
+}
+
+// The law of an interface holds because each implementation proves it: it rests on these proofs, as a function
+// of the interface rests on the functions it chooses from.
+fn proofs_of(f: tree.FnDecl, names: set<string>) -> set<string> {
+  if f.is_lemma && typed.is_promise(f.name) { answering(sorted(names), f.name[strings.find(f.name, ".") + 1..], 0) } else { set_of([]) }
+}
+
+fn answering(names: seq<string>, promise: string, k: nat) -> set<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { set_of([]) }
+  else if typed.promise_of(names[k]) == promise { add(answering(names, promise, k + 1), names[k]) }
+  else { answering(names, promise, k + 1) }
 }
 
 fn is_self(e: tree.Expr) -> bool {

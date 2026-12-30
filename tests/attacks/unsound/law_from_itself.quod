@@ -1,0 +1,18 @@
+// A law proved by calling the same law through the interface.
+interface I {
+  law bad(self, a: int)
+    ensures a == 0
+}
+struct U { x: int }
+implement I for U {
+  law bad(self, a: int)
+    decreases 0
+  { let r: I = self; r.bad(a); }
+}
+fn wrong(a: int) -> int
+  ensures result == a + 1
+{
+  let r: I = U(0);
+  r.bad(1);
+  return a;
+}
