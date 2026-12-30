@@ -138,7 +138,8 @@ jobs:
               say "$e: proof" quod check $e.quod --reverify --budget 1800
               say "$e: C#" dotnet build cs -c Release -v q
               say "$e: Rust" cargo build --release --manifest-path rust/Cargo.toml
-              say "$e: test" python test.py
+              # the Tetris opens its window: a screen is needed
+              say "$e: test" xvfb-run -a python test.py
               say "$e: bugs" python bugs.py
               cd ../..
             done
