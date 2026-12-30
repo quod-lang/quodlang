@@ -941,7 +941,11 @@ fn of_sides(cx: Cx, e: typed.TExpr, v: Value, w: Value, ev: Ev) -> R {
     KNot(_) => num(cx, e, v, w, ev),
     KToNat(_) => num(cx, e, v, w, ev),
     KConvert(_) => num(cx, e, v, w, ev),
-    KConcat(_, _) => binary_of(e, v, w, ev),
+    KConcat(_, _) =>
+      // a long result costs what it holds, or a sequence doubled in a loop takes all the memory
+      if !cx.checking || len(items_of(v)) + len(items_of(w)) < 64 { binary_of(e, v, w, ev) }
+      else if charged(cx, ev, len(items_of(v)) + len(items_of(w))).steps > cx.limit { Cannot("too many steps", charged(cx, ev, len(items_of(v)) + len(items_of(w)))) }
+      else { binary_of(e, v, w, charged(cx, ev, len(items_of(v)) + len(items_of(w)))) },
     KCmp(_, _, _) => binary_of(e, v, w, ev),
     KEq(_, _) => binary_of(e, v, w, ev),
     _ => access(cx, e, v, w, ev),

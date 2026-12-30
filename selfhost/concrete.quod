@@ -947,7 +947,8 @@ fn agreeing_run(c: Ctx, st: Runs, d: RVs) -> Runs {
   let a = agreeing(d.values, 0, 100, ps with { ints: few.0 }, few.1, []);
   // a sequence may have taken the place of one of another type
   if all_fit_params(c.data, c.f.params, a.values, 0) { run_input(c, st with { rnd: a.rnd }, a.values) }
-  else { st with { rnd: a.rnd } }
+  // it is not run, but it has a cost: 200 of them end the series
+  else { st with { rnd: a.rnd, other_work: st.other_work - 3500 } }
 }
 
 fn run_agreeing(c: Ctx, st: Runs, i: nat) -> Runs
