@@ -1062,11 +1062,13 @@ struct Tr {
   out: Out,
 }
 
-// The function being checked: its measure on entry, and whether its termination is to be checked.
+// The function being checked: its measure on entry, whether its termination is to be checked, and whether every
+// contract is proved already (`settled`), so that one may be read without asking what it was proved from.
 struct FnInfo {
   f: typed.TFn,
   initial: option.Option<string>,
   check_decreases: bool,
+  settled: bool,
 }
 
 // What the translation reads: the types, the functions, the constants of long strings (by their
@@ -1706,19 +1708,23 @@ fn called(cx: Ctx, fuel: nat, e: typed.TExpr, callee: typed.TFn, term: string, a
   // the callee's contract is well-formed (proved when it was checked): its obligations are dropped
   match contract_terms(cx, fuel - 1, callee.pre, 0, param_env(callee.params, args, 0, map_of([])), Trs([], Out([], [], out.n))) {
     Trs(reqs, silent1) =>
-      match contract_terms(cx, fuel - 1, callee.post + callee.props, 0, put(param_env(callee.params, args, 0, map_of([])), "result", term), Trs([], Out([], [], silent1.n))) {
-        Trs(ens, silent2) =>
-          match type_facts(cx.data, callee.ret, term, silent2.n) {
-            Facts(ret, n1) =>
-              // the contract holds only when the arguments fit the parameter types as well as the requires
-              match arg_facts(cx.data, callee.params, args, 0, Facts([], n1)) {
-                Facts(argf, n2) =>
-                  decreasing(cx, fuel, e, callee, args, guards,
-                             Out(out.obs + pre_obs(guards, reqs, callee.name, e.start, e.stop, 0),
-                                 out.facts + when(reversed(guards, 0) + argf, silent1.facts)
-                                   // written even when it says nothing: the solver looks at the terms it holds
-                                   + (if len(ens + ret + silent2.facts) == 0 { ["(=> " + conj(argf + reqs) + " true)"] }
-                                      else { ["(=> " + conj(reversed(guards, 0) + argf + reqs) + " " + conj(ens + ret + silent2.facts) + ")"] }), n2), term),
+      match earlier(cx, fuel, callee, args, silent1.n) {
+        Trs(less, o1) =>
+          match contract_terms(cx, fuel - 1, callee.post + callee.props, 0, put(param_env(callee.params, args, 0, map_of([])), "result", term), Trs([], Out([], [], o1.n))) {
+            Trs(ens, silent2) =>
+              match type_facts(cx.data, callee.ret, term, silent2.n) {
+                Facts(ret, n1) =>
+                  // the contract holds only when the arguments fit the parameter types as well as the requires
+                  match arg_facts(cx.data, callee.params, args, 0, Facts([], n1)) {
+                    Facts(argf, n2) =>
+                      decreasing(cx, fuel, e, callee, args, guards,
+                                 Out(out.obs + pre_obs(guards, reqs, callee.name, e.start, e.stop, 0),
+                                     out.facts + when(reversed(guards, 0) + argf, silent1.facts)
+                                       + (if less == ["false"] { [] }
+                                          // written even when it says nothing: the solver looks at the terms it holds
+                                          else if len(ens + ret + silent2.facts) == 0 { ["(=> " + conj(argf + reqs) + " true)"] }
+                                          else { ["(=> " + conj(reversed(guards, 0) + argf + reqs + less) + " " + conj(ens + ret + silent2.facts) + ")"] }), n2), term),
+                  },
               },
           },
       },
@@ -1731,6 +1737,36 @@ fn when(conditions: seq<string>, known: seq<string>) -> seq<string> {
   if len(known) == 0 { [] }
   else if len(conditions) == 0 { [conj(known)] }
   else { ["(=> " + conj(conditions) + " " + conj(known) + ")"] }
+}
+
+// The contract of a function whose proof may rest on the one under way is known for a smaller measure only (this
+// is what an induction gives), and not at all without a measure: `false`. Nothing to add for the others.
+fn earlier(cx: Ctx, fuel: nat, callee: typed.TFn, args: seq<string>, n: nat) -> Trs
+  requires fuel > 0
+  decreases fuel, 0
+{
+  match cx.current {
+    Some(info) =>
+      if info.settled || !contains(info.f.knot, callee.name, 0) { Trs([], Out([], [], n)) }
+      else {
+        match info.initial {
+          Some(m0) =>
+            match callee.measure {
+              Some(d) =>
+                match info.f.measure {
+                  Some(fm) =>
+                    match expr(cx, fuel - 1, d, param_env(callee.params, args, 0, map_of([])), [], Out([], [], n)) {
+                      Tr(m1, silent) => Trs([measure_less(fm.ty, m0, d.ty, m1)], Out([], [], silent.n)),
+                    },
+                  None => Trs(["false"], Out([], [], n)),
+                },
+              None => Trs(["false"], Out([], [], n)),
+            },
+          None => Trs(["false"], Out([], [], n)),
+        }
+      },
+    None => Trs([], Out([], [], n)),
+  }
 }
 
 fn param_env(ps: seq<typed.TParam>, args: seq<string>, k: nat, acc: map<string, string>) -> map<string, string>
@@ -2578,13 +2614,13 @@ fn with_runs(ps: Ps, found: seq<concrete.Hit>, no_cex: string, n: nat) -> Ps {
 fn termination_from(cx: Ctx, ps: Ps, f: typed.TFn) -> V {
   match ps {
     Ps(v1, st1) =>
-      match contract_terms(cx, 100, f.pre, 0, st1.env, Trs([], Out([], [], v1.n))) {
+      match contract_terms(cx with { current: option.Some(FnInfo(f, option.None, false, false)) }, 100, f.pre, 0, st1.env, Trs([], Out([], [], v1.n))) {
         Trs(reqs, silent1) =>
-          match measure_term(cx, f, st1.env, silent1) {
+          match measure_term(cx with { current: option.Some(FnInfo(f, option.None, false, false)) }, f, st1.env, silent1) {
             Tr(m, silent2) =>
               match f.body {
                 TExprBody(e) =>
-                  match expr(cx with { current: option.Some(FnInfo(f, if option.is_some(f.measure) { option.Some(m) } else { option.None }, true)) },
+                  match expr(cx with { current: option.Some(FnInfo(f, if option.is_some(f.measure) { option.Some(m) } else { option.None }, true, false)) },
                              100, e, st1.env, [], Out([], [], silent2.n)) {
                     Tr(_, o) =>
                       said(decreases_checks(v1 with { n: o.n }, st1 with { assume: reversed(o.facts, 0) + reversed(silent2.facts, 0) + reversed(reqs, 0) + st1.assume }, o.obs, f.name, 0), ["(pop 1)"]),
@@ -3097,7 +3133,7 @@ fn function(cx: Ctx, v: V, f: typed.TFn, timeout: nat) -> V {
 fn function_from(cx: Ctx, ps: Ps, f: typed.TFn, timeout: nat) -> V {
   match ps {
     Ps(v1, st1) =>
-      match assumed_all(cx with { current: option.Some(FnInfo(f, option.None, !(f.is_expr_fn && len(f.cycle) > 0))) }, v1, st1, f.pre, f.name, 0) {
+      match assumed_all(cx with { current: option.Some(FnInfo(f, option.None, !(f.is_expr_fn && len(f.cycle) > 0), typed.is_promise(f.name))) }, v1, st1, f.pre, f.name, 0) {
         VS(v2, st2) => function_body(cx, requires_check(v2, st2, f, timeout), st2, f),
       },
   }
@@ -3106,10 +3142,10 @@ fn function_from(cx: Ctx, ps: Ps, f: typed.TFn, timeout: nat) -> V {
 fn function_body(cx: Ctx, v: V, st: St, f: typed.TFn) -> V {
   match f.measure {
     Some(d) =>
-      match eval(cx with { current: option.Some(FnInfo(f, option.None, !(f.is_expr_fn && len(f.cycle) > 0))) }, v, st, d, f.name) {
-        Ev(v1, st1, m) => said(body_of(cx with { current: option.Some(FnInfo(f, option.Some(m), !(f.is_expr_fn && len(f.cycle) > 0))) }, v1, st1, f), ["(pop 1)"]),
+      match eval(cx with { current: option.Some(FnInfo(f, option.None, !(f.is_expr_fn && len(f.cycle) > 0), typed.is_promise(f.name))) }, v, st, d, f.name) {
+        Ev(v1, st1, m) => said(body_of(cx with { current: option.Some(FnInfo(f, option.Some(m), !(f.is_expr_fn && len(f.cycle) > 0), typed.is_promise(f.name))) }, v1, st1, f), ["(pop 1)"]),
       },
-    None => said(body_of(cx with { current: option.Some(FnInfo(f, option.None, !(f.is_expr_fn && len(f.cycle) > 0))) }, v, st, f), ["(pop 1)"]),
+    None => said(body_of(cx with { current: option.Some(FnInfo(f, option.None, !(f.is_expr_fn && len(f.cycle) > 0), typed.is_promise(f.name))) }, v, st, f), ["(pop 1)"]),
   }
 }
 
@@ -3611,8 +3647,8 @@ struct Comp {
 fn completeness(cx: Ctx, v: V, f: typed.TFn, timeout: nat) -> Comp {
   match params_in(cx, said(v with { params: [], found: [], no_cex: "" }, ["(push 1)"]), f.params, 0, St(map_of([]), [], true, map_of([]))) {
     Ps(v1, st1) =>
-      match contract_terms(cx with { current: option.Some(FnInfo(f, option.None, false)) }, 100, f.pre, 0, st1.env, Trs([], Out([], [], v1.n))) {
-        Trs(reqs, o1) => results(cx with { current: option.Some(FnInfo(f, option.None, false)) }, v1 with { n: o1.n }, f, st1.env, reversed(reqs, 0) + st1.assume, o1.facts, timeout),
+      match contract_terms(cx with { current: option.Some(FnInfo(f, option.None, false, true)) }, 100, f.pre, 0, st1.env, Trs([], Out([], [], v1.n))) {
+        Trs(reqs, o1) => results(cx with { current: option.Some(FnInfo(f, option.None, false, true)) }, v1 with { n: o1.n }, f, st1.env, reversed(reqs, 0) + st1.assume, o1.facts, timeout),
       },
   }
 }
@@ -4022,11 +4058,11 @@ struct ArgCheck {
 fn pinned(cx: Ctx, v: V, f: typed.TFn, timeout: nat) -> Pinned {
   if len(mentioned(cx.data, f.params, f.pre, 0)) == 0 { Pinned(v, [], [], []) }
   else {
-    match instance_of(cx with { current: option.Some(FnInfo(f, option.None, false)) }, said(v, ["(push 1)"]), f, "_a", []) {
+    match instance_of(cx with { current: option.Some(FnInfo(f, option.None, false, true)) }, said(v, ["(push 1)"]), f, "_a", []) {
       PI(env_a, facts_a, v1, silent1) =>
-        match instance_of(cx with { current: option.Some(FnInfo(f, option.None, false)) }, v1, f, "_b", silent1) {
+        match instance_of(cx with { current: option.Some(FnInfo(f, option.None, false, true)) }, v1, f, "_b", silent1) {
           PI(env_b, facts_b, v2, silent2) =>
-            match arg_checks(cx with { current: option.Some(FnInfo(f, option.None, false)) }, v2, f, env_a, returned_params(f, f.params, 0), 0) {
+            match arg_checks(cx with { current: option.Some(FnInfo(f, option.None, false, true)) }, v2, f, env_a, returned_params(f, f.params, 0), 0) {
               Args(v3, args) =>
                 Pinned(said(v3, asserted(silent2 + facts_a + facts_b, 0) + limits(if timeout < 2000 { timeout } else { 2000 })),
                        pins_of(mentioned(cx.data, f.params, f.pre, 0), env_a, env_b, 0),

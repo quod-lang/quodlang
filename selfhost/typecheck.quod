@@ -3113,7 +3113,7 @@ fn fn_body(env: Env, st: St, f: tree.FnDecl, ret: typed.Ty, ps: seq<typed.TParam
       match check_expr(env, st, if f.is_spec { spec_ctx(f.name, option.None) } else { code_ctx(f.name) }, e, option.Some(ret)) {
         R(t0, st1) =>
           match coerce(st1, t0, ret, f.name, "the body") {
-            R(t, st2) => RF(typed.TFn(f.name, ps, ret, pre, post, props, relax, measure, typed.TExprBody(t), true, cycle, f.is_lemma, f.run_by, f.is_private, f.is_spec, f.start, f.stop),
+            R(t, st2) => RF(typed.TFn(f.name, ps, ret, pre, post, props, relax, measure, typed.TExprBody(t), true, cycle, [], f.is_lemma, f.run_by, f.is_private, f.is_spec, f.start, f.stop),
                             restore(st2, outer)),
           },
       },
@@ -3123,7 +3123,7 @@ fn fn_body(env: Env, st: St, f: tree.FnDecl, ret: typed.Ty, ps: seq<typed.TParam
         RB(ts, st1) =>
           RF(typed.TFn(f.name, ps, ret, pre, post, props, relax, measure,
                        typed.TStmtBody(if f.is_lemma { ts + [typed.TStmt(typed.TReturn(true_at(f.start, f.stop)), f.start, f.stop)] } else { ts }),
-                       false, cycle, f.is_lemma, f.run_by, f.is_private, f.is_spec, f.start, f.stop),
+                       false, cycle, [], f.is_lemma, f.run_by, f.is_private, f.is_spec, f.start, f.stop),
              restore(if !f.is_lemma && !always_returns(ts)
                      { err(st1, f.start, f.stop, f.name, "not every path returns a value: end the body with 'return' (a loop alone does not count, it may run zero times)") }
                      else { st1 }, outer)),
@@ -3345,6 +3345,14 @@ fn calls_fn(f: tree.FnDecl) -> set<string> {
   }
 }
 
+// The calls of the contract as well: a contract is proved from those of the functions it names.
+fn calls_all(f: tree.FnDecl) -> set<string> {
+  union(calls_fn(f),
+        union(calls_exprs(f.pre + f.post + f.props, 0),
+              union(match f.measure { Some(m) => calls_expr(m), None => set_of([]) },
+                    match f.relax { Some(l) => calls_expr(l.relation), None => set_of([]) })))
+}
+
 // The functions each function reaches by one call or more: the direct calls, then what those
 // reach, until nothing changes (at most one round per function).
 fn reach_round(graph: map<string, set<string>>, names: seq<string>, k: nat, acc: map<string, set<string>>) -> map<string, set<string>>
@@ -3381,6 +3389,14 @@ fn direct_calls(fs: seq<tree.FnDecl>, names: set<string>, k: nat, acc: map<strin
 {
   if k >= len(fs) { acc }
   else { direct_calls(fs, names, k + 1, put(acc, fs[k].name, known_calls(calls_fn(fs[k]), fs[k].name, names))) }
+}
+
+// The same, with the calls written in the contracts.
+fn proof_calls(fs: seq<tree.FnDecl>, names: set<string>, k: nat, acc: map<string, set<string>>) -> map<string, set<string>>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else { proof_calls(fs, names, k + 1, put(acc, fs[k].name, known_calls(calls_all(fs[k]), fs[k].name, names))) }
 }
 
 fn is_self(e: tree.Expr) -> bool {
@@ -3634,8 +3650,21 @@ fn program_rest(p: tree.Program, dup_errs: seq<typed.Diag>, fns: map<string, tre
   match check_fns(env, st, p.fns, reach_all(direct_calls(p.fns, keys(fns), 0, map_of([])), fn_names(p.fns, 0), len(p.fns)), fn_names(p.fns, 0), 0, []) {
     RFs(tfns, st2) =>
       match drain(env, st2, reach_all(direct_calls(p.fns, keys(fns), 0, map_of([])), fn_names(p.fns, 0), len(p.fns)), fn_names(p.fns, 0), 0, [], 10000) {
-        RFs(copies, st3) => program_end(p, dup_errs, fns, tfns + copies, st3),
+        RFs(copies, st3) =>
+          program_end(p, dup_errs, fns,
+                      with_knots(tfns + copies, reach_all(proof_calls(p.fns, keys(fns), 0, map_of([])), fn_names(p.fns, 0), len(p.fns)), fn_names(p.fns, 0), 0),
+                      st3),
       },
+  }
+}
+
+// The functions, with their knot.
+fn with_knots(fs: seq<typed.TFn>, reach: map<string, set<string>>, names: seq<string>, k: nat) -> seq<typed.TFn>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [] }
+  else {
+    [fs[k] with { knot: cycle_of(reach, names, fs[k].name, 0) }] + with_knots(fs, reach, names, k + 1)
   }
 }
 

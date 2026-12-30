@@ -1,0 +1,11 @@
+// A property that names its own function.
+fn h(x: int) -> int
+  property h(x) == 0 && x * x != 15241578750190521
+{ 0 }
+
+fn is_root(x: int) -> bool
+  ensures result == (x * x == 15241578750190521)
+{
+  let y = h(x);
+  false
+}

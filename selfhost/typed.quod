@@ -139,6 +139,9 @@ struct TFn {
   is_expr_fn: bool,
   // the functions of its cycle of calls, if it is in one (direct or mutual recursion)
   cycle: seq<string>,
+  // the functions whose contracts are proved from each other, its own included: the cycle of the calls
+  // written in the bodies and in the contracts
+  knot: seq<string>,
   is_lemma: bool,
   run_by: option.Option<string>,
   is_private: bool,

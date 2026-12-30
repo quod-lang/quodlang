@@ -1,0 +1,22 @@
+// The contract of an implementation that rests on a function that calls the interface.
+interface I {
+  open fn v(self, a: int) -> int
+    property a >= 0
+}
+struct U { x: int }
+fn pos(r: I, a: int) -> bool
+  property a >= 0
+{ r.v(a) == r.v(a) }
+implement I for U {
+  fn v(self, a: int) -> int
+    ensures pos(self, a) && result == 0
+  { 0 }
+}
+fn wrong(a: int) -> int
+  ensures a >= 0
+  ensures result == a
+{
+  let r: I = U(0);
+  let z = r.v(a);
+  return a;
+}

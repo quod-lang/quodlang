@@ -586,6 +586,7 @@ Ce dont une preuve a besoin au-delà des contrats s'écrit dans le code, et se v
   Un lemme n'a pas de valeur : il ne peut pas figurer dans une expression, et rien de ce qu'il
   prouve ne peut changer ce que le code calcule. Il n'est pas soumis au contrôle de complétude
   (il n'a pas de résultat à déterminer), et le résumé compte les lemmes à part.
+- **Des contrats qui reposent l'un sur l'autre** (*depuis la 1.13*). Un contrat peut appeler une fonction dont le contrat appelle la première. La preuve de l'une ne sait alors rien de l'autre sur les mêmes arguments : seulement sur de plus petits, par `decreases`, comme dans une récursion. Jusqu'à la 1.12, chacun pouvait se prouver par l'autre, et les deux être faux.
 - Un `exists` dans un invariant ou un `ensures` demande son témoin : garder, dans une variable,
   l'indice qui le rend vrai, et énoncer le fait pour cet indice ; le solveur n'invente pas de témoins.
 - Les faits sur `a % n` pour un `n` que le solveur ne connaît pas dépassent le plus souvent Z3

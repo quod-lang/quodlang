@@ -1,0 +1,8 @@
+// Each contract is proved from the other: they differ on a list of 9 elements.
+fn plain(xs: seq<int>) -> int
+  ensures result == tricky(xs)
+{ 0 }
+
+fn tricky(xs: seq<int>) -> int
+  ensures result == plain(xs)
+{ if len(xs) * len(xs) == 81 { 1 } else { 0 } }

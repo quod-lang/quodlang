@@ -610,6 +610,7 @@ What a proof needs beyond the contracts is written in the code, and checked like
   `strings` included). Move the part of the body that handles one turn into a function with a contract: a caller
   knows a statement function by its contract alone, so the loop's obligation no longer sees what is inside.
   The contract stays as strong as it was (say what is written, what is left to read, what is returned), so nothing is lost.
+- **Contracts that rest on each other** (*since 1.13*). A contract may call a function whose own contract calls the first one. The proof of one then knows nothing of the other on the same arguments: only on smaller ones, by `decreases`, as in a recursion. Up to 1.12 each could be proved from the other, and both be false.
 - An `exists` in an invariant or an `ensures` needs its witness: keep, in a variable, the index
   that makes it true, and state the fact for that index; the solver does not invent witnesses.
 - Facts about `a % n` for an `n` the solver does not know are mostly beyond Z3 (nonlinear

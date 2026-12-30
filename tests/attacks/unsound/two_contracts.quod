@@ -1,0 +1,16 @@
+// A property that is proved from the contract of f, whose contract calls the function that has this property.
+fn g(a: int) -> bool
+  property a >= 0
+{ f(a) == 0 }
+
+fn f(a: int) -> int
+  ensures g(a) && result == 0
+  ensures a >= 0
+{ 0 }
+
+fn wrong(a: int) -> int
+  ensures result == a + 1
+{
+  let z = f(-1);
+  return a;
+}

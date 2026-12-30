@@ -1,0 +1,19 @@
+// f ends only by the property of g, which is proved from the definition of f.
+fn f(x: int) -> int
+  decreases x
+{
+  if x > 0 && x * x == 15241578750190521 { f(g(x)) + 1 } else { 0 }
+}
+fn g(x: int) -> int
+  property x > 0 && x * x == 15241578750190521 && f(x) > 0 ==> result < x
+  property x > 0 && x * x == 15241578750190521 && f(x) <= 0 ==> result < x
+{ x }
+
+fn is_root(x: int) -> bool
+  ensures result == (x > 0 && x * x == 15241578750190521)
+{
+  let y = f(x);
+  let z = g(x);
+  assert z == x;
+  false
+}
