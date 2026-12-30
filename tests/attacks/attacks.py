@@ -234,6 +234,24 @@ def answer_added():
     return waits and code == 0 and "2 sealed contract(s) unchanged (lock" in out
 
 
+def other_file_name():
+    """The sealed file asked for by another of its names (its case, a final dot), where the system accepts them: the seal
+    of 1.12.0 was not found then."""
+    d = tempfile.mkdtemp(prefix="quod-attack-")
+    for n in ("rules.quod", "contracts.lock"):
+        shutil.copy(os.path.join(ROOT, "tests", "diff", "sealed", n), os.path.join(d, n))
+    names = ("rules.quod", "Rules.quod", "rules.quod.")
+    code, out = run(["check", names[0]], d)
+    if code != 0:
+        raise Undecided("the sealed program is not verified: " + out[-300:])
+    source = os.path.join(d, "rules.quod")
+    with open(source, encoding="utf-8") as f:
+        text = f.read()
+    with open(source, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace("300", "100"))
+    return "300" in text and all(run(["check", n], d)[0] != 0 for n in names)
+
+
 # --- what a person reads ------------------------------------------------------------------------------
 
 def fee_edges():
@@ -399,6 +417,7 @@ CASES = [
     (HOLDS, answers_removed),
     (HOLDS, answers_helper),
     (HOLDS, answer_added),
+    (HOLDS, other_file_name),
     (HOLDS, fee_edges),
     (HOLDS, boundary_plain_requires),
     (HOLDS, forged_cache),

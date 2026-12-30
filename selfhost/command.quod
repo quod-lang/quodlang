@@ -111,6 +111,21 @@ fn is_listed(w: World, names: seq<string>, name: string, k: nat) -> bool
   k < len(names) && (paths.same(w.run.place, names[k], name) || is_listed(w, names, name, k + 1))
 }
 
+// A file has other names than its own where case is ignored (`Rules.quod`, `rules.quod.`), and a sealed contract is
+// found by the name of its file: the program is read under its own name only. "" when it is.
+fn other_name(w: World, names: seq<string>, path: string) -> string {
+  let name = paths.file_name(w.run.place, path);
+  if len(names) == 0 || csharp.listed(names, name, 0) { "" }
+  else if is_listed(w, names, name, 0) { "error: " + path + ": the file is named " + listed_as(w, names, name, 0) + ", write it so (a sealed contract is found by the name of its file)" }
+  else { "error: " + path + ": its folder has no file of this name, write the name as the folder shows it (a sealed contract is found by the name of its file)" }
+}
+
+fn listed_as(w: World, names: seq<string>, name: string, k: nat) -> string
+  decreases len(names) - k
+{
+  if k >= len(names) { name } else if paths.same(w.run.place, names[k], name) { names[k] } else { listed_as(w, names, name, k + 1) }
+}
+
 // The text of the program, or why there is none
 fn read_program(f: files.Files, w: World, path: string) -> (files.Files, option.Result<string, string>)
   ensures files.contents(result.0) == files.contents(f)
@@ -121,7 +136,11 @@ fn read_program(f: files.Files, w: World, path: string) -> (files.Files, option.
   }
   let r = files.try_read(f, path);
   match r.1 {
-    Some(t) => { return (r.0, option.Ok(read_text(t))); }
+    Some(t) => {
+      let n = files.list_files(r.0, listed_folder(w, path));
+      if other_name(w, n.1, path) != "" { return (n.0, option.Err(other_name(w, n.1, path))); }
+      return (n.0, option.Ok(read_text(t)));
+    }
     None => {
       let l = files.list_files(r.0, listed_folder(w, path));
       if is_listed(w, l.1, paths.file_name(w.run.place, path), 0) {
