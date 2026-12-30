@@ -61,8 +61,30 @@ fn commit(p: process.Process, root: string, name: string) -> (process.Process, o
   }
 }
 
-// The commit where `new` left `old`: what others did since in `old` is not a change of `new`
-fn point(p: process.Process, root: string, asked: string) -> (process.Process, option.Result<Point, string>) {
+fn counted(n: int, unit: string) -> string {
+  strings.int_to_string(n) + " " + unit + (if n == 1 { "" } else { "s" }) + " ago"
+}
+
+// How long ago, in the largest unit that fits; "" for a time that is still to come (two clocks that do not agree)
+fn ago(seconds: int) -> string {
+  if seconds < 0 { "" }
+  else if seconds < 60 { "less than a minute ago" }
+  else if seconds < 3600 { counted(seconds / 60, "minute") }
+  else if seconds < 86400 { counted(seconds / 3600, "hour") }
+  else { counted(seconds / 86400, "day") }
+}
+
+// ", 5 minutes ago" for a commit, or "" when git does not say. A version that others moved since is often an old one:
+// the age lets the reader ask the question, it does not answer it.
+fn age(p: process.Process, root: string, hash: string, now: int) -> (process.Process, string) {
+  let r = ask(p, root, ["show", "-s", "--no-show-signature", "--format=%ct", hash]);
+  let t = match r.1 { Ok(x) => strings.trim(x), Err(_) => "" };
+  let long = if strings.is_int(t) { ago(now - strings.parse_int(t)) } else { "" };
+  (r.0, if long == "" { "" } else { ", " + long })
+}
+
+// The commit where `new` left `old`: what others did since in `old` is not a change of `new`. `now`, in seconds since 1970
+fn point(p: process.Process, root: string, asked: string, now: int) -> (process.Process, option.Result<Point, string>) {
   let two = ends(asked);
   let old = match two { Some(e) => e.0, None => or_head(asked) };
   let new = match two { Some(e) => e.1, None => "HEAD" };
@@ -79,8 +101,9 @@ fn point(p: process.Process, root: string, asked: string) -> (process.Process, o
             Err(_) => { return (m.0, option.Err("error: git finds no commit that " + old + " and " + new + " share (a copy without its history?)")); }
             Ok(t) => {
               let base = strings.trim(t);
-              let words = if base == x { old + " (" + short(base) + ")" } else { short(base) + ", where " + (if option.is_some(two) { new } else { "this branch" }) + " left " + old };
-              return (m.0, option.Ok(Point(base, if option.is_some(two) { y } else { "" }, words)));
+              let g = age(m.0, root, base, now);
+              let words = if base == x { old + " (" + short(base) + g.1 + ")" } else { short(base) + g.1 + ", where " + (if option.is_some(two) { new } else { "this branch" }) + " left " + old };
+              return (g.0, option.Ok(Point(base, if option.is_some(two) { y } else { "" }, words)));
             }
           }
         }

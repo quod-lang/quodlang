@@ -775,10 +775,10 @@ rate: the result changes when c is B, and only then (proved)
         result  2  ->  3
     the result is 1 higher there, always (proved)
 
-2 programs touched, 2 not; compared with b21f376, where this branch left main
+2 programs touched, 2 not; compared with b21f376, 5 minutes ago, where this branch left main
 ```
 
-- **The old version of a branch is the commit where it left `main`**, not `main` as it is now: what others did since is not told as a change of this branch. `A...B` is read as `A..B`. The last line names the commit.
+- **The old version of a branch is the commit where it left `main`**, not `main` as it is now: what others did since is not told as a change of this branch. `A...B` is read as `A..B`. The last line names the commit and, *new in 1.13*, says how old it is: a comparison with a copy of `main` that nobody updated shows in the first look. The age raises the question and does not settle it, since the last commit of a quiet repository is old too; `git fetch`, then `quod diff --git origin/main`, settles it.
 - **The new version is the files on the disk**, with what is not committed. With `A..B` it is the commit B, and the disk is not read.
 - A function is told in its own file, and those whose result does not move are only counted. A new file and a deleted one are named; a renamed one is compared with what it was.
 - Without a file or a folder, the programs of the current folder and of those under it are looked at.

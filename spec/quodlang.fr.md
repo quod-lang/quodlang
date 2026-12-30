@@ -753,10 +753,10 @@ rate: the result changes when c is B, and only then (proved)
         result  2  ->  3
     the result is 1 higher there, always (proved)
 
-2 programs touched, 2 not; compared with b21f376, where this branch left main
+2 programs touched, 2 not; compared with b21f376, 5 minutes ago, where this branch left main
 ```
 
-- **L'ancienne version d'une branche est le commit où elle a quitté `main`**, pas `main` tel qu'il est maintenant : ce que d'autres ont fait depuis n'est pas dit comme un changement de cette branche. `A...B` est lu comme `A..B`. La dernière ligne nomme le commit.
+- **L'ancienne version d'une branche est le commit où elle a quitté `main`**, pas `main` tel qu'il est maintenant : ce que d'autres ont fait depuis n'est pas dit comme un changement de cette branche. `A...B` est lu comme `A..B`. La dernière ligne nomme le commit et, *nouveau en 1.13*, dit son âge : une comparaison avec une copie de `main` que personne n'a mise à jour se voit au premier coup d'œil. L'âge pose la question sans la trancher, car le dernier commit d'un dépôt calme est vieux aussi ; `git fetch`, puis `quod diff --git origin/main`, la tranche.
 - **La nouvelle version est celle des fichiers du disque**, avec ce qui n'est pas commité. Avec `A..B`, c'est le commit B, et le disque n'est pas lu.
 - Une fonction est dite dans son propre fichier, et celles dont le résultat ne bouge pas sont seulement comptées. Un fichier nouveau et un fichier supprimé sont nommés ; un fichier renommé est comparé avec ce qu'il était.
 - Sans fichier ni dossier, les programmes du dossier courant et de ses sous-dossiers sont regardés.

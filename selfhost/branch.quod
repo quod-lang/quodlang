@@ -209,12 +209,12 @@ fn in_new(new: map<string, string>, ps: seq<string>, k: nat, acc: nat) -> nat
   if k >= len(ps) { acc } else { in_new(new, ps, k + 1, if ps[k] in new { acc + 1 } else { acc }) }
 }
 
-// `target`: a program, a folder, or "" for the current one
-fn plan(p: process.Process, f: files.Files, w: command.World, asked: string, target: string) -> (process.Process, files.Files, option.Result<Plan, string>) {
+// `target`: a program, a folder, or "" for the current one. `now`, in seconds since 1970
+fn plan(p: process.Process, f: files.Files, w: command.World, asked: string, target: string, now: int) -> (process.Process, files.Files, option.Result<Plan, string>) {
   let is_file = strings.ends_with(target, ".quod");
   let written = if is_file { paths.folder_as_written(w.run.place, target) } else { target };
   let root = if is_file && written == "" && paths.name_start(w.run.place, target, len(target)) > 0 { paths.separator(w.run.place) } else { written };
-  let a = git.point(p, root, asked);
+  let a = git.point(p, root, asked, now);
   match a.1 {
     Err(why) => { return (a.0, f, option.Err(why)); }
     Ok(at) => {
@@ -405,11 +405,12 @@ fn all_pieces(p: process.Process, c: clock.Clock, f: files.Files, w: command.Wor
 // The whole answer at once, for --json and for an agent
 fn answer(p: process.Process, c: clock.Clock, f: files.Files, w: command.World, o: cli.Opts, asked: string, target: string) -> (process.Process, clock.Clock, files.Files, option.Result<All, string>) {
   if obstacle(w, o) != "" { return (p, c, f, option.Err(obstacle(w, o))); }
-  let l = plan(p, f, w, asked, target);
+  let t = clock.unix(c);
+  let l = plan(p, f, w, asked, target, t.1);
   match l.2 {
-    Err(why) => { return (l.0, c, l.1, option.Err(why)); }
+    Err(why) => { return (l.0, t.0, l.1, option.Err(why)); }
     Ok(x) => {
-      let r = all_pieces(l.0, c, l.1, w, o, x, 0, All([], [], 0));
+      let r = all_pieces(l.0, t.0, l.1, w, o, x, 0, All([], [], 0));
       return (r.0, r.1, r.2, option.Ok(r.3));
     }
   }
@@ -435,9 +436,10 @@ fn git_command(n: console.Console, p: process.Process, c: clock.Clock, f: files.
     }
   }
   if obstacle(w, o) != "" { return (command.all_errors(n, [obstacle(w, o)], 0), f, 2); }
-  let l = plan(p, f, w, asked, target);
+  let t = clock.unix(c);
+  let l = plan(p, f, w, asked, target, t.1);
   match l.2 {
     Err(why) => { return (command.all_errors(n, [why], 0), l.1, 2); }
-    Ok(x) => { return written(n, l.0, c, l.1, w, o, x, 0, 0); }
+    Ok(x) => { return written(n, l.0, t.0, l.1, w, o, x, 0, 0); }
   }
 }
