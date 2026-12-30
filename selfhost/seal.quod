@@ -431,10 +431,11 @@ fn answers(names: seq<string>, method: string, target: string, k: nat) -> seq<st
 // The functions that a call on a value may run, among those of the program. Of a value of an interface, a contract knows
 // what the interface promises, whatever its implementations are: none. When the type is not known here, all of them.
 fn run_by_call(fns: map<string, tree.FnDecl>, ps: seq<tree.Param>, call: string) -> seq<string> {
-  if !strings.starts_with(call, ".") || strings.find(call, "@") < 1 { [call] }
+  let at = strings.find(call, "@");
+  if !strings.starts_with(call, ".") || at < 1 || at >= len(call) { [call] }
   else {
-    let method = call[1..strings.find(call, "@")];
-    let t = type_of(ps, call[strings.find(call, "@") + 1..], 0);
+    let method = call[1..at];
+    let t = type_of(ps, call[at + 1..], 0);
     if t != "" && (t + "$" + method) in fns { [] } else { answers(sorted_keys(fns), method, t, 0) }
   }
 }
