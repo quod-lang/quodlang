@@ -17,7 +17,7 @@
  ],
  "bench/runs/quod3-haiku/work/merge_intervals__quod__haiku__0/solution.quod": [
   1,
-  "bench/runs/quod3-haiku/work/merge_intervals__quod__haiku__0/solution.quod(86,15): error: in merge_intervals: could not prove invariant #5 `forall j in 0..len(iv): iv[j].0 <= f ==> (exists k in 0..len(r): r[k].0 <= iv[j].0 && iv[j].1 <= r[k].1)` is preserved by the loop body within the limit of --timeout 10 (a count of solver operations: about 10 s a try as a rule, 160 s at most) (no counterexample in 200 runs of the function on small inputs that satisfy its requires: a bug may need other inputs; if the property holds, the proof needs a hint, an assert or a lemma; in a long body, moving part of it into a function with a contract often helps more: see 'Hints and lemmas' in quod reference). The property is an 'exists': give the solver its witness. Keep the index in a local (e.g. 'let mut w = 0;', set where the value is found), state it in the loop invariant ('xs[w] == m'), and the ensures follows\nbench/runs/quod3-haiku/work/merge_intervals__quod__haiku__0/solution.quod(49,1): warning: in merge_intervals: completeness not decided: the solver found neither two results the contract accepts nor a proof that they are equal (the contract may well be complete). Try to find two different results it accepts on a small input; if there are none, state the result more directly: for a sequence or a string, its length and what each element is (a loop invariant that says so, or a function that builds it with a contract)\nrejected: 201 proof obligation(s) proved, 1 not proved (inconclusive: no counterexample either); 0 of 1 contract(s) determine their result; how the contracts are stated: 1 by properties; 2 lemma(s); to review with the contracts: cov_from (merge_intervals)\n"
+  "bench/runs/quod3-haiku/work/merge_intervals__quod__haiku__0/solution.quod(86,15): error: in merge_intervals: could not prove invariant #5 `forall j in 0..len(iv): iv[j].0 <= f ==> (exists k in 0..len(r): r[k].0 <= iv[j].0 && iv[j].1 <= r[k].1)` is preserved by the loop body within the limit of --timeout 10 (a count of solver operations: about 10 s a try as a rule, 160 s at most) (no counterexample in 400 runs of the function on small inputs that satisfy its requires: a bug may need other inputs; if the property holds, the proof needs a hint, an assert or a lemma; in a long body, moving part of it into a function with a contract often helps more: see 'Hints and lemmas' in quod reference). The property is an 'exists': give the solver its witness. Keep the index in a local (e.g. 'let mut w = 0;', set where the value is found), state it in the loop invariant ('xs[w] == m'), and the ensures follows\nbench/runs/quod3-haiku/work/merge_intervals__quod__haiku__0/solution.quod(49,1): warning: in merge_intervals: completeness not decided: the solver found neither two results the contract accepts nor a proof that they are equal (the contract may well be complete). Try to find two different results it accepts on a small input; if there are none, state the result more directly: for a sequence or a string, its length and what each element is (a loop invariant that says so, or a function that builds it with a contract)\nrejected: 201 proof obligation(s) proved, 1 not proved (inconclusive: no counterexample either); 0 of 1 contract(s) determine their result; how the contracts are stated: 1 by properties; 2 lemma(s); to review with the contracts: cov_from (merge_intervals)\n"
  ],
  "bench/runs/t10-proportional/work/i64__claude-haiku-5-5__0/discounts.quod": [
   0,
@@ -113,7 +113,7 @@
  ],
  "bench/runs/t6-qwen3-30b/work/max_subarray__quod-mcp__ollama-qwen3-coder-30b__1/solution.quod": [
   0,
-  "verified: 8 proof obligation(s) proved; 0 of 0 contract(s) determine their result; how the contracts are stated: 1 missing (no ensures)\nbench/runs/t6-qwen3-30b/work/max_subarray__quod-mcp__ollama-qwen3-coder-30b__1/solution.quod(1,1): warning: in max_subarray: no ensures: nothing is proved about the result, and callers know nothing about it (a function with statements is known by its contract only). State what the result is\n"
+  "nothing is promised: no function says what its result must be (8 proof obligation(s) proved: indexes, divisions, calls)\nSay it between the name of the function and its {, with ensures:\n    fn fee(amount: int) -> int\n      ensures result == ...\nquod start writes a small example.\nbench/runs/t6-qwen3-30b/work/max_subarray__quod-mcp__ollama-qwen3-coder-30b__1/solution.quod(1,1): warning: in max_subarray: no ensures: nothing is proved about the result, and callers know nothing about it (a function with statements is known by its contract only). State what the result is\n"
  ],
  "bench/runs/t6-qwen3-30b/work/rotate__quod-mcp__ollama-qwen3-coder-30b__0/solution.quod": [
   1,
@@ -129,7 +129,7 @@
  ],
  "bench/runs/t7-heldout/work/next_permutation__quod-mcp__claude-haiku-5-5__1/solution.quod": [
   0,
-  "verified: 403 proof obligation(s) proved; 0 of 1 contract(s) determine their result; how the contracts are stated: 1 by properties, 1 promised by lemmas only; 18 lemma(s); to review with the contracts: cnt (next_permutation)\nbench/runs/t7-heldout/work/next_permutation__quod-mcp__claude-haiku-5-5__1/solution.quod(278,1): warning: in next_permutation: completeness not decided within the limit of --timeout 10 (a count of solver operations: about 10 s a try as a rule, 160 s at most) (the contract may well be complete)\n"
+  "verified: 403 proof obligation(s) proved; 0 of 1 contract(s) determine their result; how the contracts are stated: 1 by properties, 1 promised by lemmas only; 18 lemma(s); to review with the contracts: cnt (next_permutation)\nbench/runs/t7-heldout/work/next_permutation__quod-mcp__claude-haiku-5-5__1/solution.quod(278,1): warning: in next_permutation: completeness not decided: the solver found neither two results the contract accepts nor a proof that they are equal (the contract may well be complete). Try to find two different results it accepts on a small input; if there are none, state the result more directly: for a sequence or a string, its length and what each element is (a loop invariant that says so, or a function that builds it with a contract)\n"
  ],
  "bench/runs/t7-heldout/work/two_sum_sorted__quod__claude-haiku-5-5__1/solution.quod": [
   0,
@@ -161,7 +161,7 @@
  ],
  "bench/runs/t9-billing/reference/discounts.quod": [
   0,
-  "verified: 4 proof obligation(s) proved; 0 of 0 contract(s) determine their result\n"
+  "nothing is promised: no function says what its result must be (4 proof obligation(s) proved: indexes, divisions, calls)\nSay it between the name of the function and its {, with ensures:\n    fn fee(amount: int) -> int\n      ensures result == ...\nquod start writes a small example.\n"
  ],
  "bench/runs/t9-billing/work/i64__claude-haiku-5-5__2/solution.quod": [
   0,
@@ -263,6 +263,10 @@
   0,
   "verified: 60 proof obligation(s) proved; 2 of 2 contract(s) determine their result; how the contracts are stated: 1 by properties, 1 by a model; 1 lemma(s); to review with the contracts: sum (prefix_sums, range_sum)\n"
  ],
+ "examples/refund/refund.quod": [
+  0,
+  "verified: 19 proof obligation(s) proved; 0 of 0 contract(s) determine their result\n"
+ ],
  "examples/trees.quod": [
   0,
   "verified: 20 proof obligation(s) proved; 2 of 2 contract(s) determine their result; how the contracts are stated: 1 by properties, 1 by a model, 1 promised by lemmas only; 1 lemma(s); to review with the contracts: sum (total)\nexamples/trees.quod(28,1): warning: in mirror: no ensures, and the lemmas that speak of it accept a wrong result: for t = Leaf, result is Leaf, and they would all hold with Node(Leaf, 0, Leaf). State the result with ensures, which is checked to determine it, or add the lemma that refuses this one\n"
@@ -361,7 +365,7 @@
  ],
  "tests/interfaces/law_not_called.quod": [
   1,
-  "tests/interfaces/law_not_called.quod(35,1): error: in kept_order: could not prove postcondition (ensures #1) within the limit of --timeout 10 (a count of solver operations: about 10 s a try as a rule, 160 s at most) (no counterexample in 22 runs of the function on small inputs that satisfy its requires, out of 4007 tried: a bug may need other inputs; if the property holds, the proof needs a hint, an assert or a lemma; in a long body, moving part of it into a function with a contract often helps more: see 'Hints and lemmas' in quod reference)\nrejected: 19 proof obligation(s) proved, 1 not proved (inconclusive: no counterexample either); 1 of 1 contract(s) determine their result; how the contracts are stated: 1 by properties; 4 lemma(s); loose: Rate.price (self = Reduced(1), base = 4: 4 or 0); to review with the contracts: Rate.price (discounted), Reduced.price (discounted), Capped.price (discounted)\n"
+  "tests/interfaces/law_not_called.quod(35,1): error: in kept_order: could not prove postcondition (ensures #1) within the limit of --timeout 10 (a count of solver operations: about 10 s a try as a rule, 160 s at most) (no counterexample in 48 runs of the function on small inputs that satisfy its requires, out of 5007 tried: a bug may need other inputs; if the property holds, the proof needs a hint, an assert or a lemma; in a long body, moving part of it into a function with a contract often helps more: see 'Hints and lemmas' in quod reference)\nrejected: 19 proof obligation(s) proved, 1 not proved (inconclusive: no counterexample either); 1 of 1 contract(s) determine their result; how the contracts are stated: 1 by properties; 4 lemma(s); loose: Rate.price (self = Reduced(1), base = 4: 4 or 0); to review with the contracts: Rate.price (discounted), Reduced.price (discounted), Capped.price (discounted)\n"
  ],
  "tests/interfaces/law_proof_written.quod": [
   1,
