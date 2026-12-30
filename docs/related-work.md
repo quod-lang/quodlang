@@ -58,6 +58,11 @@ benchmark.
 - **Languages for agents** ([agentlanguages.dev](https://agentlanguages.dev/), read 2026-11-04): among those tagged for verification,
   Thermite's tool probes for vacuous conditions and surviving mutations, Prove generates wrong mutations of a body for its author to answer, and Vera
   does not count a proof with an unsatisfiable precondition. None of the pages states a check that a contract determines a unique result.
+- **[Semaprax](https://github.com/wavect/semaprax)** (its documents read 2026-12-30), a systems language for coding agents, has since added such a check, in an
+  optional review script: does a contract leave two results open for the same input? It came from
+  [a discussion in Vera](https://github.com/aallan/vera/issues/2062), itself inspired by [Rattle](https://github.com/anthropics/rattle), and was
+  [extended to simple arithmetic](https://github.com/wavect/semaprax/issues/3139) after reading Quod's README. Its scope is deliberately small: comparisons of integers and
+  Booleans, and bounds such as `result == x + 1` over at most 4,096 inputs; the rest is reported as unknown.
 - **Endres et al., nl2postcond** (FSE 2024, [arXiv 2310.01831](https://arxiv.org/abs/2310.01831)):
   LLM-generated postconditions for mainstream languages; completeness measured by how many *code
   mutants* of a reference implementation a postcondition rejects. Needs reference code and tests.
