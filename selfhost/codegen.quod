@@ -2576,3 +2576,47 @@ fn text_prelude() -> string {
     "",
   ], "\n")
 }
+
+// --- names that Python cannot hold -------------------------------------------------------------
+
+// The modules of Python that the generated code imports, directly or not: a file of the same name beside it hides them.
+fn python_modules() -> seq<string> {
+  ["annotationlib", "ast", "collections", "contextlib", "copy", "copyreg", "dataclasses", "dis", "enum", "functools", "importlib", "inspect", "keyword",
+   "linecache", "opcode", "operator", "re", "reprlib", "token", "tokenize", "types", "typing", "weakref"]
+}
+
+fn among(xs: seq<string>, x: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == x || among(xs, x, k + 1))
+}
+
+fn bad_module(ms: seq<string>, k: nat) -> string
+  decreases len(ms) - k
+{
+  if k >= len(ms) { "" }
+  else if among(python_modules(), ms[k], 0) { "not built: " + ms[k] + ".py would hide the module '" + ms[k] + "' of Python, which the code needs: rename " + ms[k] + ".quod" }
+  else if k > 0 && reserved(ms[k]) { "not built: '" + ms[k] + "' is a word of Python, which cannot import a module of this name: rename " + ms[k] + ".quod" }
+  else { bad_module(ms, k + 1) }
+}
+
+fn bad_case(d: typed.Data, k: nat) -> string
+  decreases len(d.cases) - k
+{
+  if k >= len(d.cases) { "" }
+  else if short_name(d.cases[k].name) == short_name(d.name) { "not built: the case '" + short_name(d.name) + "' has the name of its enum, and each is a class in Python: rename one" }
+  else { bad_case(d, k + 1) }
+}
+
+fn bad_type(ts: seq<typed.Data>, k: nat) -> string
+  decreases len(ts) - k
+{
+  if k >= len(ts) { "" }
+  else if !ts[k].is_struct && !typed.is_interface(ts[k]) && bad_case(ts[k], 0) != "" { bad_case(ts[k], 0) }
+  else { bad_type(ts, k + 1) }
+}
+
+// Why the program cannot be written in Python, or "": `file` is its name without its folder nor .quod.
+fn collision(file: string, whole: typed.TProgram) -> string {
+  if bad_module([file] + imported_modules(whole), 0) != "" { bad_module([file] + imported_modules(whole), 0) } else { bad_type(whole.types, 0) }
+}

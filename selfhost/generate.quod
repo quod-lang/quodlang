@@ -127,6 +127,6 @@ fn module_files(a: Asked, p: typed.TProgram, ms: seq<string>, k: nat, acc: seq<C
 
 // The files of a program that may be built, its own first; or why they cannot be written.
 fn code_files(a: Asked, p: typed.TProgram) -> option.Result<seq<Code>, string> {
-  let why = if a.target == "csharp" { csharp.collision(a.path, p) } else { rust.collision(a.path, p) };
+  let why = if a.target == "csharp" { csharp.collision(a.path, p) } else if a.target == "python" { codegen.collision(check.stem(a.path), p) } else { rust.collision(a.path, p) };
   if why != "" { option.Err(why) } else { module_files(a, p, [""] + codegen.imported_modules(p), 0, []) }
 }

@@ -2796,7 +2796,8 @@ fn fields_any(fs: seq<typed.DField>, which: nat, k: nat) -> bool
 }
 
 fn member_name(field: string, name: string) -> string {
-  if pascal(field) == name { pascal(field) + "Value" } else { pascal(field) }
+  if pascal(field) == name || listed(["Equals", "GetHashCode", "ToString", "GetType", "MemberwiseClone", "ReferenceEquals", "Finalize"], pascal(field), 0) { pascal(field) + "Value" }
+  else { pascal(field) }
 }
 
 fn param_name(field: string) -> string {
@@ -3237,8 +3238,79 @@ fn clash_of(bs: seq<Built>, by: nat, k: nat) -> string
   else { clash_of(bs, by, k + 1) }
 }
 
-// Why two files of a program cannot both be generated, or "".
+// --- names that C# cannot hold ---------------------------------------------------------------------
+
+fn is_plain(t: typed.Ty) -> bool {
+  match t { TInt => true, TNat => true, TBool => true, TChar => true, TI32 => true, TI64 => true, _ => is_string(t) }
+}
+
+fn all_plain(fs: seq<typed.DField>, k: nat) -> bool
+  decreases len(fs) - k
+{
+  k >= len(fs) || (is_plain(fs[k].ty) && all_plain(fs, k + 1))
+}
+
+fn cases_plain(cs: seq<typed.DCase>, k: nat) -> bool
+  decreases len(cs) - k
+{
+  k >= len(cs) || (all_plain(cs[k].fields, 0) && cases_plain(cs, k + 1))
+}
+
+fn is_class(bs: seq<Built>, name: string, k: nat) -> bool
+  decreases len(bs) - k
+{
+  k < len(bs) && (bs[k].cls == name || is_class(bs, name, k + 1))
+}
+
+fn same_member(fs: seq<typed.DField>, name: string, j: nat, k: nat) -> bool
+  requires j < len(fs)
+  decreases len(fs) - k
+{
+  k < len(fs) && ((k != j && member_name(fs[k].name, name) == member_name(fs[j].name, name)) || same_member(fs, name, j, k + 1))
+}
+
+fn twice(fs: seq<typed.DField>, name: string, k: nat) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { "" }
+  else if same_member(fs, name, k, k + 1) { "not built: the field '" + fs[k].name + "' of '" + name + "' and another of its fields would both be the C# property '" + member_name(fs[k].name, name) + "': rename one" }
+  else { twice(fs, name, k + 1) }
+}
+
+// A case is a class inside that of its enum: C# refuses some names there, and one that hides the class of a file
+// hides the types that this file has
+fn bad_case(bs: seq<Built>, d: typed.Data, k: nat) -> string
+  decreases len(d.cases) - k
+{
+  if k >= len(d.cases) { "" }
+  else {
+    let name = codegen.short_name(d.cases[k].name);
+    if twice(d.cases[k].fields, name, 0) != "" { twice(d.cases[k].fields, name, 0) }
+    else if d.is_struct { bad_case(bs, d, k + 1) }
+    else if name == data_short(d.name) { "not built: the case '" + name + "' has the name of its enum, which C# refuses: rename one" }
+    else if listed(["Match", "Equals", "GetHashCode", "ToString", "GetType", "MemberwiseClone", "ReferenceEquals", "Finalize"], name, 0) {
+      "not built: the case '" + name + "' has the name of a method that every C# enum of Quod has: rename it"
+    }
+    else if is_class(bs, name, 0) && !cases_plain(d.cases, 0) { "not built: the case '" + name + "' has the name of the C# class of a file of the program, which it would hide: rename one" }
+    else { bad_case(bs, d, k + 1) }
+  }
+}
+
+fn bad_type(bs: seq<Built>, ts: seq<typed.Data>, k: nat) -> string
+  decreases len(ts) - k
+{
+  if k >= len(ts) { "" }
+  else if !typed.is_interface(ts[k]) && bad_case(bs, ts[k], 0) != "" { bad_case(bs, ts[k], 0) }
+  else { bad_type(bs, ts, k + 1) }
+}
+
+// Why two files of a program cannot both be generated, or a type of it, or "".
 fn collision(file: string, whole: typed.TProgram) -> string {
+  if files_clash(file, whole) != "" { files_clash(file, whole) }
+  else { bad_type([root_built(file, whole)] + module_builts(whole, codegen.imported_modules(whole), 0), whole.types, 0) }
+}
+
+fn files_clash(file: string, whole: typed.TProgram) -> string {
   if clash_of([root_built(file, whole)] + module_builts(whole, codegen.imported_modules(whole), 0), 0, 0) != "" {
     clash_of([root_built(file, whole)] + module_builts(whole, codegen.imported_modules(whole), 0), 0, 0)
   }
