@@ -1287,7 +1287,7 @@ fn expr_list(cx: Ctx, fuel: nat, e: typed.TExpr, env: map<string, string>, guard
       else { match terms_of(cx, fuel, e, 0, env, guards, Trs([], out)) { Trs(ts, o) => Tr(units(e.ty, ts, 0), o) } },
     KTuple(xs) =>
       match terms_of(cx, fuel, e, 0, env, guards, Trs([], out)) {
-        Trs(ts, o) => Tr(app("mk_" + sort_of(typed.TTuple(types_of(xs, 0))), ts), o),
+        Trs(ts, o) => Tr(app("mk_" + sort_of(tuple_type(e.ty, xs)), ts), o),
       },
     KCons(k, _) =>
       match terms_of(cx, fuel, e, 0, env, guards, Trs([], out)) {
@@ -1502,6 +1502,11 @@ fn eq_op(t: typed.Ty) -> string {
     TSet(_) => col_op("eq", t),
     _ => "=",
   }
+}
+
+// The type of a tuple written in place: its own, which may be wider than that of its parts (an i32 written for an i64)
+fn tuple_type(t: typed.Ty, xs: seq<typed.TExpr>) -> typed.Ty {
+  match t { TTuple(ts) => if len(ts) == len(xs) { t } else { typed.TTuple(types_of(xs, 0)) }, _ => typed.TTuple(types_of(xs, 0)) }
 }
 
 fn types_of(xs: seq<typed.TExpr>, k: nat) -> seq<typed.Ty>

@@ -510,13 +510,21 @@ fn coerce_parts(st: St, e: typed.TExpr, expected: typed.Ty, fn_name: string, wha
   }
 }
 
+// The types of the parts of a tuple written where one of the types ts is wanted: an i32 written for an i64 or an int is one
+fn wide_types(xs: seq<typed.TExpr>, ts: seq<typed.Ty>, k: nat) -> seq<typed.Ty>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] }
+  else { [if k < len(ts) && is_bounded(xs[k].ty) && (is_bounded(ts[k]) || ts[k] == typed.TInt) { ts[k] } else { xs[k].ty }] + wide_types(xs, ts, k + 1) }
+}
+
 fn coerce_tuple(st: St, e: typed.TExpr, ts: seq<typed.Ty>, k: nat, acc: seq<typed.TExpr>, fn_name: string, what: string) -> R
   requires k <= kids_count(e)
   decreases e, 2, kids_count(e) - k
 {
   match e.kind {
     KTuple(xs) =>
-      if k == len(xs) || k >= len(ts) { R(typed.TExpr(typed.KTuple(acc), typed.TTuple(types_of(acc, 0)), e.start, e.stop), st) }
+      if k == len(xs) || k >= len(ts) { R(typed.TExpr(typed.KTuple(acc), typed.TTuple(wide_types(acc, ts, 0)), e.start, e.stop), st) }
       else {
         match coerce(st, xs[k], ts[k], fn_name, what) {
           R(p, st2) => coerce_tuple(st2, e, ts, k + 1, acc + [p], fn_name, what),
