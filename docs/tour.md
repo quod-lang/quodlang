@@ -38,9 +38,9 @@ and the contract**, and a person must be able to trust the result without readin
   that had never seen Quod wrote verified programs of up to 300 lines from it alone.
 - **One source, three targets.** The same proved functions compile to Python, C# (with an
   MSBuild package for .NET projects) and Rust.
-- **The compiler is written in Quod, and verified by Quod.** About 46,000 lines in 47 modules,
-  from the command line to the verifier and the three generators. In release 1.12.0, all of its
-  4,489 functions are proved like any Quod program: every index is in bounds, no division is by zero,
+- **The compiler is written in Quod, and verified by Quod.** About 47,000 lines in 47 modules,
+  from the command line to the verifier and the three generators. In release 1.13.0, all of its
+  4,582 functions are proved like any Quod program: every index is in bounds, no division is by zero,
   every call meets the preconditions of what it calls, and every loop and recursion ends. About 290 of them,
   most in the lexer and the parser, also state a fact about their result (`ensures` or `property`), proved too. The `quod` you download is that compiler, compiled to native code,
   and the playground runs it in the browser. It rebuilds itself to the same code; the translation to Python, C# and Rust is validated

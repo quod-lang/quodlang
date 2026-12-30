@@ -82,7 +82,7 @@ The extension is the shortest way: Quodlang and its solver are inside, and it op
 
 Then [write your first rule](docs/first-rule.md): it takes ten minutes.
 
-Quodlang is young (1.12.0) and moving. If something stops you, [tell me](https://github.com/quod-lang/quodlang/issues): it is what helps the most.
+Quodlang is young (1.13.0) and moving. If something stops you, [tell me](https://github.com/quod-lang/quodlang/issues): it is what helps the most.
 
 ## What you can rely on
 

@@ -39,9 +39,9 @@ le code et le contrat**, et qu'une personne doit pouvoir se fier au résultat sa
   écrit des programmes vérifiés de 300 lignes à partir de ce seul document.
 - **Une source, trois cibles.** Les mêmes fonctions prouvées se compilent en Python, en C# (avec un
   paquet MSBuild pour les projets .NET) et en Rust.
-- **Le compilateur est écrit en Quod, et vérifié par Quod.** Environ 46 000 lignes en 47 modules,
-  de la ligne de commande à la vérification et aux trois générateurs. Dans la version 1.12.0, ses
-  4 489 fonctions sont toutes prouvées comme tout programme Quod : chaque indice est dans les bornes, aucune
+- **Le compilateur est écrit en Quod, et vérifié par Quod.** Environ 47 000 lignes en 47 modules,
+  de la ligne de commande à la vérification et aux trois générateurs. Dans la version 1.13.0, ses
+  4 582 fonctions sont toutes prouvées comme tout programme Quod : chaque indice est dans les bornes, aucune
   division n'est par zéro, chaque appel respecte les préconditions de ce qu'il appelle, et chaque boucle et
   chaque récursion se termine. Environ 290 d'entre elles, surtout dans le lexer et le parser, énoncent
   aussi un fait sur leur résultat (`ensures` ou `property`), prouvé lui aussi. Le `quod` que vous téléchargez est ce compilateur,

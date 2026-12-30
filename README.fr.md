@@ -83,7 +83,7 @@ L'extension est le chemin le plus court : Quodlang et son solveur sont dedans, e
 
 Puis [écrivez votre première règle](docs/first-rule.fr.md) : dix minutes suffisent.
 
-Quodlang est jeune (1.12.0) et il avance. Si quelque chose vous arrête, [dites-le-moi](https://github.com/quod-lang/quodlang/issues) : c'est ce qui l'aide le plus.
+Quodlang est jeune (1.13.0) et il avance. Si quelque chose vous arrête, [dites-le-moi](https://github.com/quod-lang/quodlang/issues) : c'est ce qui l'aide le plus.
 
 ## Ce sur quoi vous pouvez compter
 
