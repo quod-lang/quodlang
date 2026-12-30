@@ -16,6 +16,7 @@ STEPS = "fn price(n: nat) -> int\n%s{\n  let a = n + %d;\n  return a;\n}\n\nfn o
 
 CASES = [
     ("a function of the language written again", SIZE, SIZE + "\nfn union(a: set<int>, b: set<int>) -> set<int>\n  ensures result == a\n{ a }\n", None, "'union'"),
+    ("what a function without an ensures calls", "fn rate(n: nat) -> int { n / 10 }\n" + PRICE, "fn rate(n: nat) -> int { n / 20 }\n" + PRICE, "price", "price: the result changes"),
 ]
 
 failed = 0

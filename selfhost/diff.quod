@@ -260,7 +260,7 @@ fn related(w: grown.World, why: map<string, string>, old: map<string, tree.FnDec
   else if !(f.name in old) { Apart("only in the new file") }
   else {
     let g = old[f.name];
-    if seal.block(old, old_own, g) == seal.block(new, new_own, f) && (len(f.post) > 0 || g.body == f.body) { Unchanged(option.is_some(f.relax)) }
+    if seal.block(old, old_own, g) == seal.block(new, new_own, f) && (len(f.post) > 0 || !(f.name in renamed)) { Unchanged(option.is_some(f.relax)) }
     else if g.is_lemma != f.is_lemma || !same_params(g.params, f.params, 0) || g.ret != f.ret || len(g.generics) + len(f.generics) > 0 { Apart("its signature is not the same") }
     else if option.is_some(f.relax) || option.is_some(g.relax) { Apart("its contract is loose: it accepts several results") }
     else if !has_facts(new, f) || !has_facts(old, g) { Apart("it has no contract") }
