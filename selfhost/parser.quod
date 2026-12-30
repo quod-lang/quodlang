@@ -1125,19 +1125,25 @@ fn is_final(s: tree.Stmt) -> bool {
   match s.kind { SFinal(_) => true, _ => false }
 }
 
+// An expression without ';' followed by something else than the end of its block: why it is refused.
+fn not_the_end(ts: seq<lexer.Token>, n: nat, s: tree.Stmt) -> Parsed<seq<tree.Stmt>>
+  requires n < len(ts)
+  property match result { Got(_, _) => false, Stuck(_, _) => true }
+{
+  if hint(ts, n) != "" { Stuck(here(ts, n, "an operator or '}'"), at(ts, n)) }
+  else if sym(ts, n, "=") {
+    Stuck("a part of a value is not changed in place, the local gets a new value: 'xs = xs[..i] + [v] + xs[i + 1..];' for a sequence, 'p = p with { x: v };' for a struct, 'm = put(m, k, v);' for a map", at(ts, n))
+  }
+  else { Stuck("an expression can only end a block; to compute a value, use 'let', or 'return' it", s.start) }
+}
+
 // After a statement: an expression without ';' ends the block.
 fn stmt_next(ts: seq<lexer.Token>, n: nat, s: tree.Stmt, acc: seq<tree.Stmt>) -> Parsed<seq<tree.Stmt>>
   requires ok(ts) && n < len(ts)
   property match result { Got(_, r) => n < r && r < len(ts), Stuck(_, _) => true }
   decreases len(ts) - n, 61
 {
-  if is_final(s) && !sym(ts, n, "}") {
-    if hint(ts, n) != "" { Stuck(here(ts, n, "an operator or '}'"), at(ts, n)) }
-    else if sym(ts, n, "=") {
-      Stuck("a part of a value is not changed in place, the local gets a new value: 'xs = xs[..i] + [v] + xs[i + 1..];' for a sequence, 'p = p with { x: v };' for a struct, 'm = put(m, k, v);' for a map", at(ts, n))
-    }
-    else { Stuck("an expression can only end a block; to compute a value, use 'let', or 'return' it", s.start) }
-  }
+  if is_final(s) && !sym(ts, n, "}") { not_the_end(ts, n, s) }
   else { stmts_from(ts, n, acc + [s]) }
 }
 
