@@ -124,6 +124,14 @@ becomes free (the third button starts there). No proof is against it: it is what
 <p>The translation is tested too: on 20,001 orders, Python, C#, Rust and this WebAssembly give the same answers as the same rules written
 apart, in plain Python, before the Quod.</p>
 
+<h2>In your editor</h2>
+<p>You can write a price of your own this way. The VS Code extension has Quodlang and its solver inside: nothing else to install. It opens on a small
+rule that has just changed. Change a number, save, and see which customers pay more.</p>
+<div class="buttons">
+  <a class="primary" href="vscode://quod-lang.quodlang/example" data-goatcounter-click="vscode example: quote" data-goatcounter-title="VS Code, example, from quote">Open the example in VS Code</a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=quod-lang.quodlang" data-goatcounter-click="vscode extension: quote" data-goatcounter-title="VS Code, extension, from quote">See the extension</a>
+</div>
+
 <h2>Plant a bug</h2>
 <p>Give the discount of the tier to the whole line, as many price lists do. At 10 euros a unit, 49 units would cost 465.50, and 50 units
 450.00. Quod refuses it: it no longer proves that one unit more never costs less.</p>
@@ -137,7 +145,7 @@ rounded on its own... All are refused.</p>
 </div>
 </main>
 <footer>
-<p>Quod is free software under the Apache 2.0 license. Visits are counted with GoatCounter, without cookies.</p>
+<p>Quod is free software under the Apache 2.0 license. Visits, and the clicks on the VS Code links, are counted with GoatCounter, without cookies.</p>
 </footer>
 <script type="module">
 // This page works out no price: it sends the order to the proved rules, and writes their answer.

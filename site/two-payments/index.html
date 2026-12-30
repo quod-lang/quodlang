@@ -90,10 +90,18 @@ Only the receipts tell.</p>
 <p>The proof says that each payment is right. The database makes each one happen as a whole. Putting the two in the same transaction is yours to do:
 <a href="https://github.com/quod-lang/quodlang/tree/main/examples/giftcard">a complete example</a>, in Python with SQLite.</p>
 
+<h2>In your editor</h2>
+<p>The same proofs, on your own rules. The VS Code extension has Quodlang and its solver inside: nothing else to install. It opens on a small
+rule that has just changed. Change a number, save, and see which customers pay more.</p>
+<div class="buttons">
+  <a class="primary" href="vscode://quod-lang.quodlang/example" data-goatcounter-click="vscode example: two-payments" data-goatcounter-title="VS Code, example, from two-payments">Open the example in VS Code</a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=quod-lang.quodlang" data-goatcounter-click="vscode extension: two-payments" data-goatcounter-title="VS Code, extension, from two-payments">See the extension</a>
+</div>
+
 <h2>What runs on this page</h2>
 <p>The rule is the proved one: <a href="https://github.com/quod-lang/quodlang/blob/main/examples/giftcard/card.quod">card.quod</a>, which Quodlang builds to Rust, and Rust to 14 KB of
 WebAssembly. The two tills, the order of their moves and the transaction are a few lines of JavaScript that imitate a database; they are tested,
-not proved. Everything runs in your browser. Visits are counted with GoatCounter, without cookies, and so is the fact that somebody played.</p>
+not proved. Everything runs in your browser. Visits are counted with GoatCounter, without cookies, and so are the fact that somebody played and the clicks on the VS Code links.</p>
 <p>To write a rule of your own: <a href="https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md">your first rule</a> takes ten minutes, and starts in the browser.
 <a href="../diff/">Change a rule and see who pays more</a> is the other half of the story.</p>
 </main>

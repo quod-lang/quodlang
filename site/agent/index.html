@@ -106,6 +106,14 @@ fn after(id: int, paid: int, events: seq&lt;Event&gt;) -&gt; Desk
   decreases len(events)</code></pre>
 <p><code>events</code> is everything that happens: what the agent asks and what people sign, in any order. Change the rule so that a request
 is compared alone, without what was already given back, and Quodlang refuses to build it.</p>
+<h2>In your editor</h2>
+<p>You can put a rule of your own behind such a gate. The VS Code extension has Quodlang and its solver inside: nothing else to install. It opens on a small
+rule that has just changed. Change a number, save, and see which customers pay more.</p>
+<div class="buttons">
+  <a class="primary" href="vscode://quod-lang.quodlang/example" data-goatcounter-click="vscode example: agent" data-goatcounter-title="VS Code, example, from agent">Open the example in VS Code</a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=quod-lang.quodlang" data-goatcounter-click="vscode extension: agent" data-goatcounter-title="VS Code, extension, from agent">See the extension</a>
+</div>
+
 <h2>What it does not cover</h2>
 <ul>
 <li>That the person who signs is a person: that is the job of your sign-in. Here you had the button.</li>
@@ -119,7 +127,7 @@ is compared alone, without what was already given back, and Quodlang refuses to 
 <h2>What runs on this page</h2>
 <p>The gate is the proved one: <a href="https://github.com/quod-lang/quodlang/blob/main/examples/refund/refund.quod">refund.quod</a>, which Quodlang builds to Rust, and Rust to 15 KB of
 WebAssembly. The clock, the signature and the words that explain each answer are a few lines of JavaScript; they are tested, not proved. No model is called,
-and what you write stays in your browser. Visits are counted with GoatCounter, without cookies, and so is the fact that somebody played.</p>
+and what you write stays in your browser. Visits are counted with GoatCounter, without cookies, and so are the fact that somebody played and the clicks on the VS Code links.</p>
 <p>The same gate in front of a real tool, in Python with SQLite: <a href="https://github.com/quod-lang/quodlang/tree/main/examples/refund">the complete example</a>.
 To write a rule of your own: <a href="https://github.com/quod-lang/quodlang/blob/main/docs/first-rule.md">your first rule</a> takes ten minutes, and starts in the browser.</p>
 </main>
