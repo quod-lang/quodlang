@@ -1175,7 +1175,7 @@ fn py(cx: Cx, e: typed.TExpr, n: nat) -> string
       else if op == "||" { "(" + py(cx, a, n) + " or " + py(cx, b, after(n, a)) + ")" }
       else if op == "==>" { "((not " + py(cx, a, n) + ") or " + py(cx, b, after(n, a)) + ")" }
       else { "(" + py(cx, a, n) + " == " + py(cx, b, after(n, a)) + ")" },
-    KIf(c, a, b) => "(" + py(cx, a, n) + " if " + py(cx, c, after(n, a)) + " else " + py(cx, b, after(after(n, a), c)) + ")",
+    KIf(c, a, b) => "(" + py(cx, a, n) + " if " + py(cx, c, after(n, a)) + " else " + (if is_choice(b) { without_parens(py(cx, b, after(after(n, a), c))) } else { py(cx, b, after(after(n, a), c)) }) + ")",
     KQuant(q, v, lo, hi, b) =>
       quant_fn(q) + "(" + py(cx, b, n) + " for " + py_name(v) + " in _quod_range(" + py(cx, lo, after(n, b)) + ", "
       + py(cx, hi, after(after(n, b), lo)) + "))",
@@ -1505,12 +1505,30 @@ fn checks_of(cx: Cx, f: typed.TFn, indent: string, es: seq<typed.TExpr>, what: s
   }
 }
 
+// `a if c else b if d else e`: a long chain with a pair of parentheses for each `else` is too deep for Python
+fn is_choice(e: typed.TExpr) -> bool {
+  match e.kind { KIf(_, _, _) => true, _ => false }
+}
+
+fn without_parens(s: string) -> string {
+  if len(s) >= 2 && s[0] == '(' && s[len(s) - 1] == ')' { s[1..len(s) - 1] } else { s }
+}
+
 fn var_is(e: typed.TExpr, x: string) -> bool {
   match e.kind { KVar(y) => y == x, _ => false }
 }
 
 fn line(indent: string, text: string, n: nat) -> Out {
   Out(indent + text + "\n", n)
+}
+
+// The text of an `if` that is alone in an `else`, joined to it
+fn after_else(indent: string, t: string) -> string {
+  if strings.starts_with(t, indent + "if ") && len(indent) <= len(t) { indent + "el" + t[len(indent)..] } else { indent + "else:\n" + indent + "    raise AssertionError('internal: not an if')\n" }
+}
+
+fn is_if(s: typed.TStmt) -> bool {
+  match s.kind { TIf(_, _, _) => true, _ => false }
 }
 
 fn gen_stmt(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, n: nat) -> Out
@@ -1527,6 +1545,14 @@ fn gen_stmt(cx: Cx, f: typed.TFn, indent: string, s: typed.TStmt, n: nat) -> Out
       match gen_block(cx, f, indent + "    ", s, 0, after(n, c)) {
         Out(ta, n1) =>
           if len(b) == 0 { Out(indent + "if " + py(cx, c, n) + ":\n" + ta, n1) }
+          else if len(b) == 1 && is_if(b[0]) {
+            // `elif`: Python allows a hundred levels of indentation
+            match gen_stmt(cx, f, indent, b[0], n1) {
+              Out(tb, n2) =>
+                Out(indent + "if " + py(cx, c, n) + ":\n" + ta
+                    + after_else(indent, tb), n2),
+            }
+          }
           else {
             match gen_block(cx, f, indent + "    ", s, 1, n1) {
               Out(tb, n2) => Out(indent + "if " + py(cx, c, n) + ":\n" + ta + indent + "else:\n" + tb, n2),
