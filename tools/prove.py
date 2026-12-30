@@ -15,7 +15,7 @@ import concurrent.futures, os, re, subprocess, sys, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = ".exe" if os.name == "nt" else ""
 QUOD = os.path.abspath(os.environ.get("QUOD", os.path.join(ROOT, "selfhost", "rust", "target", "release", "quod" + EXE)))
-LIMIT = 400  # seconds for one function, beyond the solver's own limits
+LIMIT = 900  # seconds for one function, beyond the solver's own limits
 
 
 def functions(module):

@@ -1,23 +1,61 @@
-# Every week, and on demand: the full proof of the compiler written in Quod, as it is on main, by the
-# native quod of the latest release, every function on its own and without the proof cache
+# Every week, on demand, and on a branch release-*: the full proof of the compiler written in Quod, as it is at
+# this commit, by the native quod that these same sources give, every function on its own and without the proof cache
 # (tools/prove.py). The release builds skip the proofs; this job is what anyone can rerun and read.
-# Three jobs side by side, each with its own time limit: the three largest modules, the five next ones,
-# and all the others. The log of each is kept as an artifact of the run.
+# The jobs run side by side. The log of each is kept as an artifact, and what is not proved is an annotation of the
+# run, which anyone can read without an account.
 name: prove
 
 on:
   schedule:
     - cron: "0 3 * * 0"
   workflow_dispatch:
+  push:
+    branches: ["release-*"]
 
 jobs:
+  # the latest release writes the Rust of the compiler, cargo builds it, and the result writes the same Rust again
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: The quod of these sources
+        run: |
+          gen() { "$2" build selfhost/quod.quod --target rust --int big --skip-proofs -o "$1" > /dev/null; }
+          stage() {
+            cp "$1"/*.rs selfhost/rust/src/
+            ( cd selfhost/rust/src && for f in *.rs; do [ "$f" = lib.rs ] || echo "pub mod ${f%.rs};"; done ) > selfhost/rust/src/lib.rs
+            cargo build --release --bin quod --manifest-path selfhost/rust/Cargo.toml
+          }
+          tag=$(curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/quod-lang/quodlang/releases/latest | sed 's#.*/tag/##')
+          curl -fsSL --retry 3 -o quod.tar.gz "https://github.com/quod-lang/quodlang/releases/download/$tag/quod-${tag#v}-linux-x64.tar.gz"
+          mkdir prover stage0 && tar xzf quod.tar.gz -C stage0
+          q0=$(find stage0 -name quod -type f | head -1)
+          "$q0" --version
+          gen gen1 "$q0"; stage gen1
+          gen gen2 selfhost/rust/target/release/quod
+          # when it differs (the Rust generator changed), it is built once more, and must then write the same
+          if ! diff -rq gen1 gen2; then
+            stage gen2; gen gen3 selfhost/rust/target/release/quod; diff -rq gen2 gen3
+          fi
+          cp selfhost/rust/target/release/quod "$(dirname "$q0")/z3" prover/
+          prover/quod --version; prover/z3 -version
+          tar czf prover.tar.gz prover
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: prover
+          path: prover.tar.gz
+
   prove:
+    needs: build
     runs-on: ubuntu-22.04
     timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [typecheck, smt, csharp, codegen, "concrete runtimes", diff, rust, parser, "seal grown", "check eval", others-0, others-1, others-2]
     steps:
       - uses: actions/checkout@v5
 
@@ -25,29 +63,84 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: The quod of the latest release, z3 inside
-        run: |
-          tag=$(curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/quod-lang/quodlang/releases/latest | sed 's#.*/tag/##')
-          curl -fsSL --retry 3 -o quod.tar.gz "https://github.com/quod-lang/quodlang/releases/download/$tag/quod-${tag#v}-linux-x64.tar.gz"
-          mkdir prover && tar xzf quod.tar.gz -C prover
-          q=$(find prover -name quod -type f | head -1)
-          "$q" --version
-          echo "QUOD=$PWD/$q" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v7
+        with:
+          name: prover
 
       - name: Prove every function of this part
         run: |
-          first="typecheck.quod smt.quod csharp.quod"
-          second="codegen.quod concrete.quod runtimes.quod parser.quod rust.quod"
-          case "${{ matrix.part }}" in
-            1) modules="$first" ;;
-            2) modules="$second" ;;
-            *) modules=$(cd selfhost && ls *.quod | grep -vxF $(printf -- '-e %s ' $first $second)) ;;
+          tar xzf prover.tar.gz
+          export QUOD="$PWD/prover/quod" QUOD_Z3="$PWD/prover/z3"
+          named="typecheck smt csharp codegen concrete runtimes diff rust parser seal grown check eval"
+          part="${{ matrix.part }}"
+          case "$part" in
+            others-*) modules=$(cd selfhost && ls *.quod | grep -vxF $(printf -- '-e %s.quod ' $named) | awk -v k="${part#others-}" 'NR % 3 == k') ;;
+            *) modules=$(printf '%s.quod ' $part) ;;
           esac
           echo $modules
+          set +e
           python tools/prove.py $modules 2>&1 | tee prove.log
+          code=${PIPESTATUS[0]}
+          grep "^NOT PROVED" prove.log | head -9 | cut -c1-900 | sed 's/^/::error title=not proved::/'
+          echo "::notice title=$part::$(tail -1 prove.log)"
+          exit $code
 
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: prove-log-${{ matrix.part }}
+          name: prove-log-${{ strategy.job-index }}
           path: prove.log
+
+  # what takes a long time and is not run on each push: the recorded answers of a hundred programs, a proof that has
+  # half a minute, and the two larger examples in the three languages
+  programs:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [compare, examples]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: prover
+
+      - name: Run them
+        run: |
+          tar xzf prover.tar.gz
+          mkdir -p selfhost/rust/target/release && cp prover/quod selfhost/rust/target/release/
+          export QUOD="$PWD/prover/quod" QUOD_Z3="$PWD/prover/z3"
+          export PATH="$PWD/prover:$PATH"
+          failed=0
+          say() {
+            local name=$1; shift
+            if "$@" > out.txt 2>&1; then echo "::notice title=$name::$(tail -1 out.txt | cut -c1-300)"
+            else failed=1; echo "::error title=$name::$(tail -c 12000 out.txt | awk '{ printf "%s%%0A", $0 }')"; fi
+            cat out.txt
+          }
+          if [ "${{ matrix.what }}" = compare ]; then
+            say threshold python tests/diff/threshold.py
+            say compare python tools/compare.py
+          else
+            for e in quote tetris; do
+              cd examples/$e
+              say "$e: proof" quod check $e.quod --reverify --budget 1800
+              say "$e: C#" dotnet build cs -c Release -v q
+              say "$e: Rust" cargo build --release --manifest-path rust/Cargo.toml
+              say "$e: test" python test.py
+              say "$e: bugs" python bugs.py
+              cd ../..
+            done
+          fi
+          exit $failed
