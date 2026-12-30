@@ -3652,19 +3652,45 @@ fn program_rest(p: tree.Program, dup_errs: seq<typed.Diag>, fns: map<string, tre
       match drain(env, st2, reach_all(direct_calls(p.fns, keys(fns), 0, map_of([])), fn_names(p.fns, 0), len(p.fns)), fn_names(p.fns, 0), 0, [], 10000) {
         RFs(copies, st3) =>
           program_end(p, dup_errs, fns,
-                      with_knots(tfns + copies, reach_all(proof_calls(p.fns, keys(fns), 0, map_of([])), fn_names(p.fns, 0), len(p.fns)), fn_names(p.fns, 0), 0),
+                      with_cycles(tfns + copies, reach_all(proof_calls(p.fns, keys(fns), 0, map_of([])), fn_names(p.fns, 0), len(p.fns)), fn_names(p.fns, 0),
+                                  origins(st3.g.pending, 0, map_of([])), copies_of(st3.g.pending, 0, map_of([])), 0),
                       st3),
       },
   }
 }
 
-// The functions, with their knot.
-fn with_knots(fs: seq<typed.TFn>, reach: map<string, set<string>>, names: seq<string>, k: nat) -> seq<typed.TFn>
+// The generic function that each copy is made from.
+fn origins(ps: seq<Pending>, k: nat, acc: map<string, string>) -> map<string, string>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { acc } else { origins(ps, k + 1, put(acc, ps[k].name, ps[k].origin)) }
+}
+
+// The copies of each generic function, in the order they were made.
+fn copies_of(ps: seq<Pending>, k: nat, acc: map<string, seq<string>>) -> map<string, seq<string>>
+  decreases len(ps) - k
+{
+  if k >= len(ps) { acc }
+  else { copies_of(ps, k + 1, put(acc, ps[k].origin, (if ps[k].origin in acc { acc[ps[k].origin] } else { [] }) + [ps[k].name])) }
+}
+
+// The names as the calls say them: those of the copies, for a generic function.
+fn as_called(names: seq<string>, copies: map<string, seq<string>>, k: nat) -> seq<string>
+  decreases len(names) - k
+{
+  if k >= len(names) { [] }
+  else { (if names[k] in copies { copies[names[k]] } else { [names[k]] }) + as_called(names, copies, k + 1) }
+}
+
+// The functions, with the names of their cycle as the calls say them, and their knot.
+fn with_cycles(fs: seq<typed.TFn>, reach: map<string, set<string>>, names: seq<string>, origin: map<string, string>, copies: map<string, seq<string>>, k: nat) -> seq<typed.TFn>
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
   else {
-    [fs[k] with { knot: cycle_of(reach, names, fs[k].name, 0) }] + with_knots(fs, reach, names, k + 1)
+    [fs[k] with { cycle: as_called(fs[k].cycle, copies, 0),
+                  knot: as_called(cycle_of(reach, names, if fs[k].name in origin { origin[fs[k].name] } else { fs[k].name }, 0), copies, 0) }]
+      + with_cycles(fs, reach, names, origin, copies, k + 1)
   }
 }
 

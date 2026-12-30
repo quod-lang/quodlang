@@ -1,0 +1,12 @@
+// A generic function that calls itself unchanged.
+fn size<T>(xs: seq<T>) -> int
+  ensures result == 7 || len(xs) * len(xs) != 81
+  loose (a, b) => true
+  decreases 0
+{
+  if len(xs) * len(xs) == 81 { size(xs) } else { 0 }
+}
+fn use(xs: seq<int>) -> int
+  loose (a, b) => true
+  ensures result == 7 || len(xs) * len(xs) != 81
+{ size(xs) }
