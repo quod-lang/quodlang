@@ -2948,17 +2948,24 @@ fn cases_next(cx: Cx, o: Options, d: typed.Data, inner: string, k: nat, acc: str
   cases_text(cx, o, r.g, d, inner, k + 1, acc + r.text)
 }
 
-fn handler_types(cx: Names, fs: seq<typed.DField>, k: nat) -> seq<string>
-  decreases len(fs) - k
+// The type that `Match` gives, whose name is not that of a case
+fn free_result(cs: seq<typed.DCase>, k: nat) -> string
+  decreases len(cs) - k
 {
-  if k >= len(fs) { ["R"] } else { [public_type(cx, fs[k].ty)] + handler_types(cx, fs, k + 1) }
+  if k >= len(cs) { "R" } else if codegen.short_name(cs[k].name) == "R" { "_R" } else { free_result(cs, k + 1) }
 }
 
-fn handlers(cx: Names, cs: seq<typed.DCase>, k: nat) -> seq<string>
+fn handler_types(cx: Names, fs: seq<typed.DField>, r: string, k: nat) -> seq<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { [r] } else { [public_type(cx, fs[k].ty)] + handler_types(cx, fs, r, k + 1) }
+}
+
+fn handlers(cx: Names, cs: seq<typed.DCase>, r: string, k: nat) -> seq<string>
   decreases len(cs) - k
 {
   if k >= len(cs) { [] }
-  else { ["Func<" + strings.join(handler_types(cx, cs[k].fields, 0), ", ") + "> on" + pascal(codegen.short_name(cs[k].name))] + handlers(cx, cs, k + 1) }
+  else { ["Func<" + strings.join(handler_types(cx, cs[k].fields, r, 0), ", ") + "> on" + pascal(codegen.short_name(cs[k].name))] + handlers(cx, cs, r, k + 1) }
 }
 
 fn reads(fs: seq<typed.DField>, short: string, k: nat) -> seq<string>
@@ -2991,7 +2998,7 @@ fn data_end(cx: Cx, o: Options, d: typed.Data, rc: R) -> R {
     R(indent0() + "public abstract class " + data_short(d.name) + (if len(implemented(cx, d.name, 0)) == 0 { "" } else { " : " + strings.join(bases(cx, implemented(cx, d.name, 0), 0), ", ") }) + "\n" + indent0() + "{\n" + indent0() + "    private " + data_short(d.name) + "() { }\n\n"
       + (if len(implemented(cx, d.name, 0)) == 0 { "" } else { methods_text(cx, d, indent0() + "    ") + "\n" })
       + rc.text
-      + indent0() + "    public R Match<R>(" + strings.join(handlers(cx.names, d.cases, 0), ", ") + ")\n" + indent0() + "    {\n"
+      + indent0() + "    public " + free_result(d.cases, 0) + " Match<" + free_result(d.cases, 0) + ">(" + strings.join(handlers(cx.names, d.cases, free_result(d.cases, 0), 0), ", ") + ")\n" + indent0() + "    {\n"
       + match_cases(d.cases, indent0() + "    ", 0)
       + indent0() + "        throw new InvalidOperationException(\"no other case\");\n" + indent0() + "    }\n\n"
       + indent0() + "    public static bool operator ==(" + data_short(d.name) + " a, " + data_short(d.name) + " b) { return ReferenceEquals(a, b) || (!ReferenceEquals(a, null) && a.Equals(b)); }\n"
