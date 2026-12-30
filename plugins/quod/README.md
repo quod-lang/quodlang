@@ -35,6 +35,10 @@ or Rust beside your code.
 - **Questions about what you meant.** A proof does not say whether the contract is the rule you had in mind. For a rule
   given in sentences, Claude asks for one result you expect, then shows cases where two readings of your words differ,
   and you choose. Your answers stay in the program, and each check proves them again.
+- **What changed outside the task.** Before a review, Claude fetches the main branch, compares with the commit where the work
+  left it, and starts its report with the rules that changed without being asked for. The idea comes from Adrian Pietrzak's article,
+  [The agent's report was true. The merge undid three pull requests.](https://pietrzakadrian.com/en/blog/the-agents-report-was-correct-the-merge-undid-three-pull-requests)
+  Claude does the sorting, so it also gives the whole comparison (quod 1.11 or later).
 - **`/quod:prove`**, above.
 - **Claude writes, you seal.** `quod seal FILE` records the contracts you approve in `contracts.lock`. The compiler then
   refuses a program that weakens one of them, and the plugin stops Claude from editing that file or running `quod seal`

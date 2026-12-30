@@ -58,8 +58,13 @@ run `quod seal`.
   it). Tell the user in their language whose result changes, in which cases, and what is proved, with one input and
   its two results. Say so too when it could not compare, or found inputs but no condition. Do not say more than the
   answer does. The user decides; the command shows them the same answer before it asks.
-- Before you ask for a review of a branch that touches `.quod` files, call `quod_diff` with `git: "main"` (the branch it
-  left) and the folder as `path`, when the tool has a `git` parameter, and tell the person which results change.
+- Before you ask for a review of a branch that touches `.quod` files, run `git fetch`, then call `quod_diff` with
+  `git: "origin/main"` (the branch it will be merged into: the comparison starts where the work left it) and the folder as `path`, when the tool has a
+  `git` parameter. Start your report with the rules that change **outside the task**: those the user did not ask to change, each
+  with the program, the function and what changes, or "none" when the answer shows none. Take them from the answer, never
+  from memory: a rule that you did not mean to touch is the one to find. When you are not sure that a rule was asked
+  for, put it outside. Then say what changes in the rules of the task, name the commit it was compared with, and give the
+  whole answer. If the fetch failed or something could not be compared, say so: that is not "none".
 - When new contracts are ready, say which of your choices the user has not settled, then give them the command:
   `quod seal FILE`.
 
