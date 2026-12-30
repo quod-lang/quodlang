@@ -8,7 +8,7 @@ tests/examples holds the programs whose `quod examples` is compared too (the nat
 and tests/diff the pairs of programs given to `quod diff`.
 The programs run several at a time; QUOD_Z3 names z3. The answers are in tools/answers.json.
 """
-import concurrent.futures, glob, json, os, random, subprocess, sys, time
+import concurrent.futures, glob, json, os, random, re, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ANSWERS = os.path.join(ROOT, "tools", "answers.json")
@@ -56,6 +56,11 @@ def answer(exe, f):
     return said, time.time() - start
 
 
+def shape(text):
+    """The text without the values of a witness: z3 may choose other ones on another system."""
+    return re.sub(r"^( *witness: ).*$", r"\1...", text, flags=re.M)
+
+
 def main():
     fs, start = programs(), time.time()
     with concurrent.futures.ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 3)) as pool:
@@ -74,7 +79,7 @@ def main():
     different = 0
     for name, said in others.items():
         for f, (a, _), b in zip(fs, native, said):
-            if a != b:
+            if b is None or a[0] != b[0] or shape(a[1]) != shape(b[1]):
                 different += 1
                 print("DIFF", f, "native", a[0], name, b and b[0])
                 lines = [(x, y) for x, y in zip(a[1].split("\n"), (b or ["", ""])[1].split("\n")) if x != y][:2]
