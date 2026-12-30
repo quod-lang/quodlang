@@ -1471,11 +1471,12 @@ fn match_scrutinee(cx: Cx, e: typed.TExpr, ty: typed.Ty, g0: G, rm: R) -> R
 fn match_arms(cx: Cx, e: typed.TExpr, ty: typed.Ty, g0: G, m: string, rs: R) -> R
   decreases e, 1, 0
 {
-  match_text(g0, m, rs, arms_chain(cx, rs.g, e, ty, m, 0))
+  match_text(cx, match_ty(e), ty, g0, m, rs, arms_chain(cx, rs.g, e, ty, m, 0))
 }
 
-fn match_text(g0: G, m: string, rs: R, rc: R) -> R {
-  R("_quod_with(" + rs.text + ", " + m + " => " + rc.text + ")", restore(rc.g, g0))
+// The types are written: left to infer them through the lambdas, one in the other, the C# compiler takes minutes.
+fn match_text(cx: Cx, t: typed.Ty, ty: typed.Ty, g0: G, m: string, rs: R, rc: R) -> R {
+  R("_quod_with" + with_types(cx, t, ty) + "(" + rs.text + ", " + m + " => " + rc.text + ")", restore(rc.g, g0))
 }
 
 fn arm_count(e: typed.TExpr) -> nat {
@@ -1516,17 +1517,44 @@ fn arm(cx: Cx, g: G, e: typed.TExpr, ty: typed.Ty, m: string, k: nat) -> R
   decreases e, 0, codegen.parts(e) - k, 1
 {
   if k >= arm_count(e) { R("", g) }
-  else { arm_body(cx, e, ty, k, g, arm_binds(cx, g, match_ty(e), arm_case(e, k), arm_names(e, k), m, 0, [])) }
+  else { arm_body(cx, e, ty, k, g, arm_binds(cx, g, match_ty(e), ty, arm_case(e, k), arm_names(e, k), m, 0, [])) }
 }
 
-fn arm_binds(cx: Cx, g: G, t: typed.Ty, c: nat, ns: seq<string>, m: string, i: nat, heads: seq<string>) -> Rs
+fn with_types(cx: Cx, t: typed.Ty, ty: typed.Ty) -> string {
+  if has_unknown(t) || has_unknown(ty) { "" } else { "<" + cs_type(cx.names, t) + ", " + cs_type(cx.names, ty) + ">" }
+}
+
+fn has_unknown(t: typed.Ty) -> bool
+  decreases t, 1
+{
+  match t {
+    TError => true,
+    TSeq(e) => has_unknown(e),
+    TSet(e) => has_unknown(e),
+    TMap(k, v) => has_unknown(k) || has_unknown(v),
+    TTuple(_) => some_unknown(t, 0),
+    _ => false,
+  }
+}
+
+fn some_unknown(t: typed.Ty, k: nat) -> bool
+  decreases t, 0, tuple_size(t) - k
+{
+  match t { TTuple(ts) => k < len(ts) && (has_unknown(ts[k]) || some_unknown(t, k + 1)), _ => false }
+}
+
+fn tuple_size(t: typed.Ty) -> nat {
+  match t { TTuple(ts) => len(ts), _ => 0 }
+}
+
+fn arm_binds(cx: Cx, g: G, t: typed.Ty, ty: typed.Ty, c: nat, ns: seq<string>, m: string, i: nat, heads: seq<string>) -> Rs
   decreases len(ns) - i
 {
   if i >= len(ns) { Rs(heads, g) }
-  else if ns[i] == "_" { arm_binds(cx, g, t, c, ns, m, i + 1, heads) }
+  else if ns[i] == "_" { arm_binds(cx, g, t, ty, c, ns, m, i + 1, heads) }
   else {
-    arm_binds(cx, help(bind(g, ns[i], field_ty(cx, t, c, i)).g, "with"), t, c, ns, m, i + 1,
-              heads + ["_quod_with(((" + cons_class(cx, t, c) + ")" + m + ")._f" + codegen.num(i) + ", " + bind(g, ns[i], field_ty(cx, t, c, i)).text + " => "])
+    arm_binds(cx, help(bind(g, ns[i], field_ty(cx, t, c, i)).g, "with"), t, ty, c, ns, m, i + 1,
+              heads + ["_quod_with" + with_types(cx, field_ty(cx, t, c, i), ty) + "(((" + cons_class(cx, t, c) + ")" + m + ")._f" + codegen.num(i) + ", " + bind(g, ns[i], field_ty(cx, t, c, i)).text + " => "])
   }
 }
 
