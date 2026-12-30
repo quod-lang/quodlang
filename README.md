@@ -115,4 +115,5 @@ Good to know before you start:
 Free, and it will stay so: the compiler, the tools and the benchmark under [Apache 2.0](LICENSE), the specification under
 [CC BY 4.0](spec/LICENSE).
 
-*Quodlang is its full name, **Quod** for short; the command is `quod`. [Site](https://quod-lang.github.io/quodlang/).*
+*Quodlang is its full name, **Quod** for short; the command is `quod`. [Site](https://quod-lang.github.io/quodlang/).
+By the same author: [Pseudo.NET](https://pseudonet-lang.github.io/?utm_source=github&utm_campaign=quodlang-readme), which runs pseudocode written in your own words.*
