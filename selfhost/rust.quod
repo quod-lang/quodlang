@@ -896,15 +896,15 @@ fn collection(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, op: string) -> string
   else if op == "MapRemove" || op == "SetAdd" || op == "SetRemove" {
     "quod_rt::" + (if op == "MapRemove" { "map_remove" } else if op == "SetAdd" { "set_add" } else { "set_remove" })
     + (if first_ownable(sc, e) { "_in(" + sub_or(cx, sc, n, e, 0, 2, typed.TError) } else { "(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) })
-    + ", " + sub_or(cx, sc, n, e, 1, if op == "SetAdd" { 2 } else { 3 }, typed.TError) + ")"
+    + ", " + sub_or(cx, sc, n, e, 1, if op == "SetAdd" { 5 } else { 6 }, held_key(e)) + ")"
   }
   else if op == "Keys" { "quod_rt::keys(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ")" }
   else if op == "Sorted" { "quod_rt::sorted(" + sub_or(cx, sc, n, e, 0, 3, typed.TError) + ")" }
   else if op == "Has" {
-    sub_or(cx, sc, n, e, 0, 1, typed.TError) + (match part_ty(e, 0) { TMap(_, _) => ".contains_key(", _ => ".contains(" }) + sub_or(cx, sc, n, e, 1, 3, typed.TError) + ")"
+    sub_or(cx, sc, n, e, 0, 1, typed.TError) + (match part_ty(e, 0) { TMap(_, _) => ".contains_key(", _ => ".contains(" }) + sub_or(cx, sc, n, e, 1, 6, held_key(e)) + ")"
   }
   else if op == "Get" {
-    sub_or(cx, sc, n, e, 0, 1, typed.TError) + "[" + sub_or(cx, sc, n, e, 1, 3, typed.TError) + "]"
+    sub_or(cx, sc, n, e, 0, 1, typed.TError) + "[" + sub_or(cx, sc, n, e, 1, 6, held_key(e)) + "]"
     + (match part_ty(e, 0) { TMap(_, v) => if is_copy(cx, v) { "" } else { ".clone()" }, _ => "" })
   }
   else if op == "Union" || op == "Inter" || op == "Diff" {
@@ -918,6 +918,11 @@ fn collection(cx: Cx, sc: Sc, n: nat, e: typed.TExpr, op: string) -> string
 // The map or set an operation changes can be given up to it: changed in place.
 fn first_ownable(sc: Sc, e: typed.TExpr) -> bool {
   0 < codegen.parts(e) && ownable(sc, codegen.part(e, 0))
+}
+
+// The type of the keys that the map or the set holds: a bounded integer looked for among them is written as one of them
+fn held_key(e: typed.TExpr) -> typed.Ty {
+  if key_of(part_ty(e, 0)) == typed.TError { part_ty(e, 1) } else { key_of(part_ty(e, 0)) }
 }
 
 fn put_key(e: typed.TExpr) -> typed.Ty {
