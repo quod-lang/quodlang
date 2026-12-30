@@ -291,10 +291,16 @@ fn char_values(s: string, k: nat) -> seq<Value>
   if k >= len(s) { [] } else { [VChar(code(s[k]))] + char_values(s, k + 1) }
 }
 
+// A backslash that the text itself has before `u{`: written `\u{5C}`, so that it is not read as an escape
+fn looks_escaped(xs: seq<Value>, k: nat) -> bool {
+  k + 2 < len(xs) && xs[k + 1] == VChar(code('u')) && xs[k + 2] == VChar(code('{'))
+}
+
 fn chars_text(xs: seq<Value>, k: nat) -> string
   decreases len(xs) - k
 {
-  if k >= len(xs) { "" } else { (match xs[k] { VChar(c) => char_text(c), _ => "" }) + chars_text(xs, k + 1) }
+  if k >= len(xs) { "" }
+  else { (match xs[k] { VChar(c) => if c == 92 && looks_escaped(xs, k) { [char_of(92)] + "u{5C}" } else { char_text(c) }, _ => "" }) + chars_text(xs, k + 1) }
 }
 
 fn text(v: Value) -> string {
