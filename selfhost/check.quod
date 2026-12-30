@@ -115,15 +115,15 @@ struct Gathered {
   texts: map<string, (string, string)>,
 }
 
-fn read_source(path: string, text: string, local: bool) -> modules.Source {
+fn read_source(path: string, text: string, local: bool, library: bool) -> modules.Source {
   match parser.parse(text) {
-    Done(p) => modules.Source(path, local, !local, true, p, "", 0),
-    Rejected(why, at) => modules.Source(path, local, !local, false, tree.Program([], [], [], [], []), why, at),
+    Done(p) => modules.Source(path, local, library, true, p, "", 0),
+    Rejected(why, at) => modules.Source(path, local, library, false, tree.Program([], [], [], [], []), why, at),
   }
 }
 
-fn with_module(g: Gathered, name: string, path: string, text: string, local: bool) -> Gathered {
-  Gathered(put(g.mods, name, read_source(path, text, local)), put(g.texts, name, (path, text)))
+fn with_module(g: Gathered, name: string, path: string, text: string, local: bool, library: bool) -> Gathered {
+  Gathered(put(g.mods, name, read_source(path, text, local, library)), put(g.texts, name, (path, text)))
 }
 
 // The modules that the imports need: next to the program, else in the standard library. One that is nowhere is left
@@ -135,11 +135,11 @@ fn gather(src: Sources, imports: seq<tree.Import>, k: nat, fuel: nat, g: Gathere
   else if imports[k].name in g.mods { gather(src, imports, k + 1, fuel, g) }
   else if imports[k].name in src.local {
     gather(src, imports, k + 1, fuel,
-           gather_under(src, imports[k].name, fuel, with_module(g, imports[k].name, src.local[imports[k].name].0, src.local[imports[k].name].1, true)))
+           gather_under(src, imports[k].name, fuel, with_module(g, imports[k].name, src.local[imports[k].name].0, src.local[imports[k].name].1, true, imports[k].name in src.library)))
   }
   else if imports[k].name in src.library {
     gather(src, imports, k + 1, fuel,
-           gather_under(src, imports[k].name, fuel, with_module(g, imports[k].name, "stdlib/" + imports[k].name + ".quod", src.library[imports[k].name], false)))
+           gather_under(src, imports[k].name, fuel, with_module(g, imports[k].name, "stdlib/" + imports[k].name + ".quod", src.library[imports[k].name], false, true)))
   }
   else { gather(src, imports, k + 1, fuel, g) }
 }
@@ -210,7 +210,7 @@ fn linked(src: Sources, root: tree.Program, g: Gathered) -> Loading {
   if !ld.ok { Fails(load_errors(ts, ld.errors, 0)) }
   else {
     let w = interfaces.lower(ld.program);
-    if len(w.errs) > 0 { Fails(of_types(ts, w.errs, 0)) } else { Loads(Loaded(src.path, stem(src.path), root, g.mods, w.program, ts, keys(src.library))) }
+    if len(w.errs) > 0 { Fails(of_types(ts, w.errs, 0)) } else { Loads(Loaded(src.path, stem(src.path), root, g.mods, w.program, ts, diff(keys(src.library), keys(src.local)))) }
   }
 }
 
