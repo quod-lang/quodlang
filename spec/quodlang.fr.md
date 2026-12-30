@@ -763,6 +763,7 @@ rate: the result changes when c is B, and only then (proved)
 - **La nouvelle version est celle des fichiers du disque**, avec ce qui n'est pas commité. Avec `A..B`, c'est le commit B, et le disque n'est pas lu.
 - Une fonction est dite dans son propre fichier, et celles dont le résultat ne bouge pas sont seulement comptées. Un fichier nouveau et un fichier supprimé sont nommés ; un fichier renommé est comparé avec ce qu'il était.
 - Sans fichier ni dossier, les programmes du dossier courant et de ses sous-dossiers sont regardés.
+- Un module que `.gitignore` écarte n'est pas vu, alors que `quod check` le lit : son changement n'est pas dit.
 - Un programme qui ne se charge pas est `not compared`, et les autres sont comparés. Le code de sortie est 0 quand rien ne change, 1 quand quelque chose change ou est nouveau, 2 quand un programme n'est pas comparé ou que git ne répond pas.
 
 **`quod diff rules.quod`, sans ancien fichier, compare le programme avec la règle qu'une personne a scellée** : les contrats et les définitions sont relus dans `contracts.lock` (ou `--lock FICHIER`). Chaque fonction scellée est dite, avec ce qui a changé dans le texte :
@@ -1044,6 +1045,10 @@ déplié, est classé `restated`.
 - Avec `--runtime-checks`, les contrats non prouvés et ce qu'un type promet paniquent, avec les valeurs.
 - La récursion est celle de Rust : trop profonde pour la pile, elle met fin au processus. Donnez à une récursion profonde une
   grande pile (`std::thread::Builder::stack_size`), ou une boucle `run_by`.
+- Une valeur d'un type récursif est libérée par récursion elle aussi : une chaîne de quelques centaines de milliers de valeurs demande la même
+  grande pile.
+- Un `requires` vérifié à l'entrée d'une fonction publique est calculé sur 64 bits, sans `--int big` : `a + b >= 0` sur deux grands `i64`
+  panique avant que la fonction ne tourne. C# fait de même, avec une `OverflowException`.
 - Il n'est pas prouvé que le générateur garde le sens d'un programme : il est testé contre l'évaluateur, comme les deux autres. Son plus
   grand test est le compilateur, qu'il génère.
 
