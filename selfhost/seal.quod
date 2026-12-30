@@ -1096,11 +1096,11 @@ fn refinement(f: tree.FnDecl, kind: string, params: seq<tree.Param>, pre: seq<tr
 
 // What a caller knows of the result
 fn promised(f: tree.FnDecl) -> seq<tree.Expr> {
-  if typed.is_promise(f.name) { f.post + f.props } else { f.post }
+  f.post + f.props
 }
 
 fn promised_text(f: tree.FnDecl, sealed: seq<string>) -> seq<string> {
-  clauses_of("ensures", contract_part(sealed, 0), 0) + (if typed.is_promise(f.name) { clauses_of("property", contract_part(sealed, 0), 0) } else { [] })
+  clauses_of("ensures", contract_part(sealed, 0), 0) + clauses_of("property", contract_part(sealed, 0), 0)
 }
 
 fn proposal_from(sealed: seq<string>, now: seq<string>, f: tree.FnDecl, old_requires: seq<tree.Expr>, old_ensures: seq<tree.Expr>) -> Proposal {
