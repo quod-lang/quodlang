@@ -691,10 +691,10 @@ fn checked_name(op: string) -> string {
 fn arith_text(cx: Cx, sc: Sc, op: string, t: typed.Ty, x: string, y: string) -> string {
   if is_integer(t) { "quod_rt::" + arith_name(op) + "(" + x + ", " + y + ")" }
   else if sc.checking {
-    "(" + x + ")." + checked_name(op) + "(" + y + ").expect(\"" + rs_type(cx, t) + " overflow, or a division by zero (not proved by quod: checked at run time)\")"
+    rs_type(cx, t) + "::" + checked_name(op) + "(" + x + ", " + y + ").expect(\"" + rs_type(cx, t) + " overflow, or a division by zero (not proved by quod: checked at run time)\")"
   }
-  else if op == "/" { "(" + x + ").div_euclid(" + y + ")" }
-  else if op == "%" { "(" + x + ").rem_euclid(" + y + ")" }
+  else if op == "/" { rs_type(cx, t) + "::div_euclid(" + x + ", " + y + ")" }
+  else if op == "%" { rs_type(cx, t) + "::rem_euclid(" + x + ", " + y + ")" }
   else { "(" + x + " " + op + " " + y + ")" }
 }
 
