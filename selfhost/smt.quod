@@ -1690,7 +1690,7 @@ fn call(cx: Ctx, fuel: nat, e: typed.TExpr, name: string, args: seq<string>, gua
   else if cx.fns[name].is_spec {
     match cx.fns[name].body {
       TExprBody(b) =>
-        match expr(cx, fuel - 1, b, param_env(cx.fns[name].params, args, 0, map_of([])), [], Out([], out.facts, out.n)) {
+        match expr(cx, fuel - 1, b, param_env(cx.fns[name].params, args, 0, map_of([])), guards, Out([], out.facts, out.n)) {
           Tr(t, o) => called(cx, fuel, e, cx.fns[name], t, args, guards, Out(out.obs, o.facts, o.n)),
         },
       TStmtBody(_) => Tr(app(fn_sym(name), args), out),
@@ -1706,7 +1706,7 @@ fn called(cx: Ctx, fuel: nat, e: typed.TExpr, callee: typed.TFn, term: string, a
   // the callee's contract is well-formed (proved when it was checked): its obligations are dropped
   match contract_terms(cx, fuel - 1, callee.pre, 0, param_env(callee.params, args, 0, map_of([])), Trs([], Out([], [], out.n))) {
     Trs(reqs, silent1) =>
-      match contract_terms(cx, fuel - 1, callee.post + callee.props, 0, put(param_env(callee.params, args, 0, map_of([])), "result", term), Trs([], silent1)) {
+      match contract_terms(cx, fuel - 1, callee.post + callee.props, 0, put(param_env(callee.params, args, 0, map_of([])), "result", term), Trs([], Out([], [], silent1.n))) {
         Trs(ens, silent2) =>
           match type_facts(cx.data, callee.ret, term, silent2.n) {
             Facts(ret, n1) =>
@@ -1715,11 +1715,22 @@ fn called(cx: Ctx, fuel: nat, e: typed.TExpr, callee: typed.TFn, term: string, a
                 Facts(argf, n2) =>
                   decreasing(cx, fuel, e, callee, args, guards,
                              Out(out.obs + pre_obs(guards, reqs, callee.name, e.start, e.stop, 0),
-                                 out.facts + ["(=> " + conj(argf + reqs) + " " + conj(ens + ret) + ")"] + silent2.facts, n2), term),
+                                 out.facts + when(reversed(guards, 0) + argf, silent1.facts)
+                                   // written even when it says nothing: the solver looks at the terms it holds
+                                   + (if len(ens + ret + silent2.facts) == 0 { ["(=> " + conj(argf + reqs) + " true)"] }
+                                      else { ["(=> " + conj(reversed(guards, 0) + argf + reqs) + " " + conj(ens + ret + silent2.facts) + ")"] }), n2), term),
               },
           },
       },
   }
+}
+
+// What a call teaches is known where the call is made, and not beyond: `known` under `conditions`. The type of an
+// argument is not enough to say it, since the facts of a type that holds itself stop at its first level.
+fn when(conditions: seq<string>, known: seq<string>) -> seq<string> {
+  if len(known) == 0 { [] }
+  else if len(conditions) == 0 { [conj(known)] }
+  else { ["(=> " + conj(conditions) + " " + conj(known) + ")"] }
 }
 
 fn param_env(ps: seq<typed.TParam>, args: seq<string>, k: nat, acc: map<string, string>) -> map<string, string>

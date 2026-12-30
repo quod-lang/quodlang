@@ -1,6 +1,6 @@
 """Attacks on the native quod: those it resists, and the open findings it does not resist yet.
 
-    QUOD=/path/to/quod python tests/attacks/attacks.py
+    QUOD=/path/to/quod python tests/attacks/attacks.py [part of a name ...]
 
 Runs the native `quod` named by $QUOD (z3 next to it, or $QUOD_Z3), with Python's standard library
 only: no F# compiler, no dotnet. Each case is either
@@ -119,6 +119,19 @@ def false_lemma_runtime():
     names = {n.strip() for n in m.group(1).split(",")} if m else set()
     kind, value = python_call(os.path.join(d, "out"), "false_lemma", "m.wrong(3)")
     return {"bad", "boom", "wrong"} <= names and kind == "raised" and value == "AssertionError"
+
+
+def unsound(name):
+    """A program that 1.12.0 gave as verified though it is false (review of 2026-12-30): it must be refused. The time
+    limit is short: these proofs were made at once."""
+    def case():
+        code, out = run(["check", name + ".quod", "--timeout", "2"], workdir("unsound/" + name + ".quod"))
+        return code != 0 and not verified(out)
+    case.__name__ = "unsound_" + name
+    return case
+
+
+UNSOUND = ["lemma_from_itself", "below_zero", "deep_fact"]
 
 
 # --- completeness ------------------------------------------------------------------------------------
@@ -392,13 +405,14 @@ CASES = [
     (BEYOND, guard_copied_binary),
     (BEYOND, guard_python),
     (BEYOND, guard_sed_lock),
-]
+] + [(HOLDS, unsound(n)) for n in UNSOUND]
 
 
 def main():
     quod()
     counts = {"held": 0, "regressed": 0, "open": 0, "fixed": 0, "undecided": 0, "beyond": 0}
-    for kind, case in CASES:
+    chosen = [(k, c) for k, c in CASES if len(sys.argv) < 2 or any(a in c.__name__ for a in sys.argv[1:])]
+    for kind, case in chosen:
         name = case.__name__
         try:
             ok = case()

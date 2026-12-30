@@ -1,0 +1,23 @@
+// The integer in the type of a recursive enum is >= 0 at each level, but g(Node(Leaf(x - 100000))) must not give it.
+enum T { Leaf(nat), Node(T) }
+
+fn val(t: T) -> int {
+  match t { Leaf(n) => n, Node(u) => match u { Leaf(n) => n, Node(_) => 0 } }
+}
+
+fn g(t: T) -> int
+  ensures result == val(t)
+  ensures result >= 0
+{
+  match t { Leaf(n) => { return n; } Node(u) => { match u { Leaf(n) => { return n; } Node(_) => { return 0; } } } }
+}
+
+fn odd_case(x: nat) -> bool { x > 5000 && x < 100000 && x % 1009 == 777 }
+
+fn wrong(x: nat) -> nat
+  ensures !odd_case(x) ==> result == x
+  ensures odd_case(x) ==> result == x + 1
+{
+  let y = if x >= 100000 { g(Node(Leaf(x - 100000))) } else { 0 };
+  return x;
+}

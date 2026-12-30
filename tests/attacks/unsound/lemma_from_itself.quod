@@ -1,0 +1,14 @@
+// A lemma whose call to itself, on the same list, is the case that is false.
+lemma never_nine(xs: seq<int>)
+  ensures len(xs) * len(xs) != 81
+  decreases len(xs)
+{
+  if len(xs) * len(xs) == 81 { never_nine(xs); }
+}
+
+fn is_nine(xs: seq<int>) -> bool
+  ensures result == (len(xs) * len(xs) == 81)
+{
+  never_nine(xs);
+  false
+}

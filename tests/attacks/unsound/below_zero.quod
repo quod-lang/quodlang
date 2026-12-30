@@ -1,0 +1,7 @@
+// For x <= -1000000 the contract says 7 and the code returns 0.
+fn level(x: int) -> int
+  ensures result == (if x * x * x > 0 - 1000000000000000000 { 0 } else { 7 })
+  decreases x
+{
+  if x > 0 { level(x - 1) } else { 0 }
+}
