@@ -1800,7 +1800,17 @@ fn gen_fn_as(cx0: Cx, f: typed.TFn, all: bool, n: nat) -> Out {
 }
 
 fn doc_text(doc: seq<string>) -> string {
-  if len(doc) == 0 { "" } else { "    \"\"\"" + joined(doc, "\n    ") + "\"\"\"\n" }
+  if len(doc) == 0 { "" } else { "    \"\"\"" + in_doc(joined(doc, "\n    "), 0, "") + "\"\"\"\n" }
+}
+
+// A text of Quod inside a Python string: `\u{7}` is not an escape of Python
+fn in_doc(s: string, k: nat, acc: string) -> string
+  decreases len(s) - k
+{
+  if k >= len(s) { acc }
+  else if s[k] == '\\' && k + 2 < len(s) && s[k + 1] == 'u' && s[k + 2] == '{' { in_doc(s, k + 3, acc + "\\\\u{") }
+  else if s[k] == '\\' && k + 1 < len(s) { in_doc(s, k + 2, acc + s[k..k + 2]) }
+  else { in_doc(s, k + 1, acc + [s[k]]) }
 }
 
 // The implementation: the requires checked when the function is, then the body.
