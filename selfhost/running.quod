@@ -195,7 +195,10 @@ fn read_folder(f: files.Files, dir: string, root: string, names: seq<(string, in
   let r = files.try_read(f, root + "/" + names[k].0);
   match r.1 {
     None => { return (r.0, option.Err(bad_folder(dir, names[k].0 + " is not UTF-8 text"))); }
-    Some(t) => { return read_folder(r.0, dir, root, names, k + 1, acc + [(names[k].0, unmarked(t))]); }
+    Some(t) => {
+      let rest = read_folder(r.0, dir, root, names, k + 1, acc + [(names[k].0, unmarked(t))]);
+      return (rest.0, rest.1);
+    }
   }
 }
 
