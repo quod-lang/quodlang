@@ -38,6 +38,28 @@ fn own_names(l: check.Loaded, k: nat, acc: set<string>) -> set<string>
   else { own_names(l, k + 1, if is_library(l.mods, l.program.fns[k].name) { acc } else { add(acc, l.program.fns[k].name) }) }
 }
 
+// The functions that one of the two programs writes itself are its own in the other too, though they come there from the
+// standard library: `strings.starts_with` is not the same function once a strings.quod beside the program has one
+fn also_own(l: check.Loaded, others: set<string>, own: set<string>) -> set<string> {
+  union(own, inter(others, all_names(l.program.fns, 0, set_of([]))))
+}
+
+// A name that the new program gives to a function of its own, and that the old one calls without having it: a function of
+// the language, as `union`. "" if there is none
+fn taken_name(was: map<string, tree.FnDecl>, fs: seq<tree.FnDecl>, now: map<string, tree.FnDecl>, k: nat) -> string
+  decreases len(fs) - k
+{
+  if k >= len(fs) { "" }
+  else if taken_in(was, seal.calls_of_fn(fs[k]), now, 0) != "" { taken_in(was, seal.calls_of_fn(fs[k]), now, 0) }
+  else { taken_name(was, fs, now, k + 1) }
+}
+
+fn taken_in(was: map<string, tree.FnDecl>, calls: seq<string>, now: map<string, tree.FnDecl>, k: nat) -> string
+  decreases len(calls) - k
+{
+  if k >= len(calls) { "" } else if calls[k] in now && !(calls[k] in was) { calls[k] } else { taken_in(was, calls, now, k + 1) }
+}
+
 fn all_names(fs: seq<tree.FnDecl>, k: nat, acc: set<string>) -> set<string>
   decreases len(fs) - k
 {
@@ -105,7 +127,13 @@ fn has_interfaces(fs: seq<tree.FnDecl>, k: nat) -> bool
 
 // Why the two programs are not compared, or ""
 fn obstacle(old: check.Loaded, new: check.Loaded) -> string {
-  if has_interfaces(old.program.fns, 0) || has_interfaces(new.program.fns, 0) { "quod diff does not compare programs with interfaces" } else { "" }
+  if has_interfaces(old.program.fns, 0) || has_interfaces(new.program.fns, 0) { "quod diff does not compare programs with interfaces" }
+  else {
+    let was = seal.by_name(old.program.fns, 0, map_of([]));
+    let now = seal.by_name(new.program.fns, 0, map_of([]));
+    let n = taken_name(was, old.program.fns, now, 0);
+    if n == "" { "" } else { "the new version writes its own '" + n + "', which is a function of the language in the old one: give it another name to compare the two" }
+  }
 }
 
 // --- the questions to z3 -----------------------------------------------------------------------
@@ -390,8 +418,8 @@ fn joined(old: check.Loaded, new: check.Loaded, name: Wanted, said: Said) -> Joi
 }
 
 fn joined_in(w: grown.World, why: map<string, string>, old: check.Loaded, before: seq<tree.FnDecl>, new: check.Loaded, name: Wanted, said: Said) -> Joined {
-  let old_own = own_names(old, 0, set_of([]));
-  let new_own = own_names(new, 0, set_of([]));
+  let old_own = also_own(old, own_names(new, 0, set_of([])), own_names(old, 0, set_of([])));
+  let new_own = also_own(new, own_names(old, 0, set_of([])), own_names(new, 0, set_of([])));
   let was = seal.by_name(old.program.fns, 0, map_of([]));
   let now = seal.by_name(new.program.fns, 0, map_of([]));
   let as_before = written_same(was, now, sorted(inter(old_own, new_own)), 0, set_of([]));
