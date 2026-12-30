@@ -218,7 +218,8 @@ fn escaped_one(quote: char, v: int) -> string {
   else if v == 13 { "\\r" }
   else if v == 9 { "\\t" }
   else if v == code(quote) { "\\" + [quote] }
-  else if 0 <= v && (v < 32 || v == 127) { "\\u{" + hex(v) + "}" }
+  // the marks of the direction of the text too: rustc refuses them as they are
+  else if 0 <= v && (v < 32 || v == 127 || (8234 <= v && v <= 8238) || (8294 <= v && v <= 8297)) { "\\u{" + hex(v) + "}" }
   else if 0 <= v && v <= 1114111 && !(55296 <= v && v <= 57343) { [char_of(v)] }
   else { "?" }
 }
