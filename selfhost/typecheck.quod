@@ -3113,7 +3113,7 @@ fn fn_body(env: Env, st: St, f: tree.FnDecl, ret: typed.Ty, ps: seq<typed.TParam
       match check_expr(env, st, if f.is_spec { spec_ctx(f.name, option.None) } else { code_ctx(f.name) }, e, option.Some(ret)) {
         R(t0, st1) =>
           match coerce(st1, t0, ret, f.name, "the body") {
-            R(t, st2) => RF(typed.TFn(f.name, ps, ret, pre, post, props, relax, measure, typed.TExprBody(t), true, cycle, [], f.is_lemma, f.run_by, f.is_private, f.is_spec, f.start, f.stop),
+            R(t, st2) => RF(typed.TFn(f.name, ps, ret, pre, post, props, relax, measure, typed.TExprBody(t), true, cycle, [], false, f.is_lemma, f.run_by, f.is_private, f.is_spec, f.start, f.stop),
                             restore(st2, outer)),
           },
       },
@@ -3123,7 +3123,7 @@ fn fn_body(env: Env, st: St, f: tree.FnDecl, ret: typed.Ty, ps: seq<typed.TParam
         RB(ts, st1) =>
           RF(typed.TFn(f.name, ps, ret, pre, post, props, relax, measure,
                        typed.TStmtBody(if f.is_lemma { ts + [typed.TStmt(typed.TReturn(true_at(f.start, f.stop)), f.start, f.stop)] } else { ts }),
-                       false, cycle, [], f.is_lemma, f.run_by, f.is_private, f.is_spec, f.start, f.stop),
+                       false, cycle, [], false, f.is_lemma, f.run_by, f.is_private, f.is_spec, f.start, f.stop),
              restore(if !f.is_lemma && !always_returns(ts)
                      { err(st1, f.start, f.stop, f.name, "not every path returns a value: end the body with 'return' (a loop alone does not count, it may run zero times)") }
                      else { st1 }, outer)),
@@ -3667,7 +3667,7 @@ fn program_rest(p: tree.Program, dup_errs: seq<typed.Diag>, fns: map<string, tre
         RFs(copies, st3) =>
           program_end(p, dup_errs, fns,
                       with_cycles(tfns + copies, reach_all(proof_calls(p.fns, keys(fns), 0, map_of([])), fn_names(p.fns, 0), len(p.fns)), fn_names(p.fns, 0),
-                                  origins(st3.g.pending, 0, map_of([])), copies_of(st3.g.pending, 0, map_of([])), 0),
+                                  origins(st3.g.pending, 0, map_of([])), copies_of(st3.g.pending, 0, map_of([])), wild_ones(tfns + copies, 0, set_of([])), 0),
                       st3),
       },
   }
@@ -3696,15 +3696,34 @@ fn as_called(names: seq<string>, copies: map<string, seq<string>>, k: nat) -> se
   else { (if names[k] in copies { copies[names[k]] } else { [names[k]] }) + as_called(names, copies, k + 1) }
 }
 
+// The functions of a capability whose answer is not known: their contract accepts several (`loose`).
+fn wild_ones(fs: seq<typed.TFn>, k: nat, acc: set<string>) -> set<string>
+  decreases len(fs) - k
+{
+  if k >= len(fs) { acc }
+  else { wild_ones(fs, k + 1, if option.is_some(fs[k].relax) && receives(fs[k].params, 0) { add(acc, fs[k].name) } else { acc }) }
+}
+
+fn receives(ps: seq<typed.TParam>, k: nat) -> bool
+  decreases len(ps) - k
+{
+  k < len(ps) && (typed.is_capability(100, ps[k].ty) || receives(ps, k + 1))
+}
+
+fn is_wild(f: typed.TFn, name: string, reach: map<string, set<string>>, wild: set<string>) -> bool {
+  receives(f.params, 0) && (f.name in wild || (name in reach && len(inter(reach[name], wild)) > 0))
+}
+
 // The functions, with the names of their cycle as the calls say them, and their knot.
-fn with_cycles(fs: seq<typed.TFn>, reach: map<string, set<string>>, names: seq<string>, origin: map<string, string>, copies: map<string, seq<string>>, k: nat) -> seq<typed.TFn>
+fn with_cycles(fs: seq<typed.TFn>, reach: map<string, set<string>>, names: seq<string>, origin: map<string, string>, copies: map<string, seq<string>>, wild: set<string>, k: nat) -> seq<typed.TFn>
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
   else {
     [fs[k] with { cycle: as_called(fs[k].cycle, copies, 0),
-                  knot: as_called(cycle_of(reach, names, if fs[k].name in origin { origin[fs[k].name] } else { fs[k].name }, 0), copies, 0) }]
-      + with_cycles(fs, reach, names, origin, copies, k + 1)
+                  knot: as_called(cycle_of(reach, names, if fs[k].name in origin { origin[fs[k].name] } else { fs[k].name }, 0), copies, 0),
+                  wild: is_wild(fs[k], if fs[k].name in origin { origin[fs[k].name] } else { fs[k].name }, reach, wild) }]
+      + with_cycles(fs, reach, names, origin, copies, wild, k + 1)
   }
 }
 

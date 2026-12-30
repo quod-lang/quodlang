@@ -1,0 +1,12 @@
+// Two readings of the ticks may differ, then not.
+import clock
+fn stuck(k: clock.Clock) -> (clock.Clock, bool)
+  ensures clock.last(result.0) >= clock.last(k)
+  ensures result.1
+  loose (a, b) => true
+{
+  let a = clock.ticks(k);
+  let b = clock.ticks(a.0);
+  let d = clock.ticks(b.0);
+  return (d.0, b.1 != a.1 || d.1 == b.1);
+}

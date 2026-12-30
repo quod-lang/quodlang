@@ -11,10 +11,6 @@ import typed
 
 // --- the types -----------------------------------------------------------------------------------
 
-fn capability_names() -> seq<string> {
-  ["console.Console", "files.Files", "clock.Clock", "rand.Rand", "net.Net", "process.Process"]
-}
-
 // The functions that read the model: contracts only.
 fn model_functions() -> seq<string> {
   ["console.written", "console.pending", "files.contents", "clock.last", "net.sent", "process.ran", "process.started", "process.sent"]
@@ -22,29 +18,13 @@ fn model_functions() -> seq<string> {
 
 fn is_capability_data(t: typed.Ty) -> bool {
   match t {
-    TData(n) => listed(capability_names(), n, 0),
+    TData(n) => typed.is_capability_name(n),
     _ => false,
   }
 }
 
-// Is a capability held by a value of this type (itself, or a tuple that holds one)?
-fn is_capability(fuel: nat, t: typed.Ty) -> bool
-  decreases fuel, 0
-{
-  if fuel == 0 { false }
-  else {
-    match t {
-      TData(n) => listed(capability_names(), n, 0),
-      TTuple(ts) => any_capability(fuel - 1, ts, 0),
-      _ => false,
-    }
-  }
-}
-
-fn any_capability(fuel: nat, ts: seq<typed.Ty>, k: nat) -> bool
-  decreases fuel, 1, len(ts) - k
-{
-  k < len(ts) && (is_capability(fuel, ts[k]) || any_capability(fuel, ts, k + 1))
+fn is_capability(fuel: nat, t: typed.Ty) -> bool {
+  typed.is_capability(fuel, t)
 }
 
 // A type that keeps a capability where it could be copied or forgotten: a collection, a type
@@ -60,7 +40,7 @@ fn stores(data: map<string, typed.Data>, fuel: nat, t: typed.Ty) -> bool
       TMap(k, v) => is_capability(100, k) || is_capability(100, v) || stores(data, fuel - 1, k) || stores(data, fuel - 1, v),
       TTuple(ts) => any_stores(data, fuel - 1, ts, 0),
       TData(n) =>
-        if listed(capability_names(), n, 0) { false }
+        if typed.is_capability_name(n) { false }
         else if n in data { any_held(data, fuel - 1, data[n].args, 0) }
         else { false },
       _ => false,
@@ -377,7 +357,7 @@ fn type_notes(data: map<string, typed.Data>, types: seq<typed.Data>, k: nat) -> 
 {
   if k >= len(types) { [] }
   else {
-    (if !listed(capability_names(), types[k].name, 0) && cases_hold(data, types[k].cases, 0) {
+    (if !listed(typed.capability_names(), types[k].name, 0) && cases_hold(data, types[k].cases, 0) {
        [refused(0, 0, types[k].name, "'" + types[k].name + "' holds a capability (a Console, a Files, a Clock, a Rand, a Net) in a field: a capability is passed and returned, not stored")]
      } else { [] }) + type_notes(data, types, k + 1)
   }

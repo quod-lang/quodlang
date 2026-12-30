@@ -142,6 +142,9 @@ struct TFn {
   // the functions whose contracts are proved from each other, its own included: the cycle of the calls
   // written in the bodies and in the contracts
   knot: seq<string>,
+  // it reads the outside world through a capability (a draw, the time, a reply): called twice alike, it may answer
+  // two things
+  wild: bool,
   is_lemma: bool,
   run_by: option.Option<string>,
   is_private: bool,
@@ -253,4 +256,40 @@ fn shown_parts(n: string, parts: seq<string>) -> string {
   if len(parts) == 3 && parts[1] == "as" { parts[2] }
   else if len(parts) == 2 || len(parts) == 3 { if parts[1] == "" { parts[0] } else { parts[0] + "." + parts[1] } }
   else { n }
+}
+
+// --- the capabilities --------------------------------------------------------------------------
+
+fn capability_names() -> seq<string> {
+  ["console.Console", "files.Files", "clock.Clock", "rand.Rand", "net.Net", "process.Process"]
+}
+
+fn is_capability_name(n: string) -> bool {
+  among(capability_names(), n, 0)
+}
+
+fn among(xs: seq<string>, x: string, k: nat) -> bool
+  decreases len(xs) - k
+{
+  k < len(xs) && (xs[k] == x || among(xs, x, k + 1))
+}
+
+// Is a capability held by a value of this type (itself, or a tuple that holds one)?
+fn is_capability(fuel: nat, t: Ty) -> bool
+  decreases fuel, 0
+{
+  if fuel == 0 { false }
+  else {
+    match t {
+      TData(n) => is_capability_name(n),
+      TTuple(ts) => any_capability(fuel - 1, ts, 0),
+      _ => false,
+    }
+  }
+}
+
+fn any_capability(fuel: nat, ts: seq<Ty>, k: nat) -> bool
+  decreases fuel, 1, len(ts) - k
+{
+  k < len(ts) && (is_capability(fuel, ts[k]) || any_capability(fuel, ts, k + 1))
 }

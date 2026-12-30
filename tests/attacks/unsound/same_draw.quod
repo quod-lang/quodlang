@@ -1,0 +1,10 @@
+// Two draws are not one number.
+import rand
+fn two(r: rand.Rand) -> (rand.Rand, int)
+  ensures result.0 == r
+  ensures result.1 == 0
+{
+  let a = rand.below(r, 1000000);
+  let b = rand.below(a.0, 1000000);
+  return (b.0, a.1 - b.1);
+}

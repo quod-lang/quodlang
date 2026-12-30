@@ -33,7 +33,7 @@ struct World {
 // The name of a capability, or ""
 fn capability(t: typed.Ty) -> string {
   match t {
-    TData(n) => if csharp.listed(capabilities.capability_names(), n, 0) { n } else { "" },
+    TData(n) => if csharp.listed(typed.capability_names(), n, 0) { n } else { "" },
     _ => "",
   }
 }

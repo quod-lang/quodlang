@@ -1,0 +1,10 @@
+// Two readings of the clock are not one time.
+import clock
+fn two(k: clock.Clock) -> (clock.Clock, int)
+  ensures clock.last(result.0) == clock.last(k)
+  ensures result.1 == 0
+{
+  let a = clock.unix(k);
+  let b = clock.unix(a.0);
+  return (b.0, b.1 - a.1);
+}

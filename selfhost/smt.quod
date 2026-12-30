@@ -1687,7 +1687,7 @@ fn pair_term(cx: Ctx, fuel: nat, items: typed.TExpr, k: nat, t: typed.Ty, env: m
 fn call(cx: Ctx, fuel: nat, e: typed.TExpr, name: string, args: seq<string>, guards: seq<string>, out: Out) -> Tr
   decreases fuel, e, 0, parts(e) + 2
 {
-  if fuel == 0 || !(name in cx.fns) { Tr(app(fn_sym(name), args), out) }
+  if fuel == 0 || !(name in cx.fns) { Tr(app(fn_sym(name), turned(cx, name, args, out.n)), out with { n: out.n + 1 }) }
   // a `spec fn` is its body, written at the call; the obligations of the body were proved when it was checked
   else if cx.fns[name].is_spec {
     match cx.fns[name].body {
@@ -1698,7 +1698,13 @@ fn call(cx: Ctx, fuel: nat, e: typed.TExpr, name: string, args: seq<string>, gua
       TStmtBody(_) => Tr(app(fn_sym(name), args), out),
     }
   }
-  else { called(cx, fuel, e, cx.fns[name], app(fn_sym(name), args), args, guards, out) }
+  else { called(cx, fuel, e, cx.fns[name], app(fn_sym(name), turned(cx, name, args, out.n)), args, guards, if cx.fns[name].wild { out with { n: out.n + 1 } } else { out }) }
+}
+
+// The arguments of a call as the solver sees them. A function gives one result for the same arguments; one that reads
+// the outside world does not, so each of its calls has a number of its own.
+fn turned(cx: Ctx, name: string, args: seq<string>, n: nat) -> seq<string> {
+  if name in cx.fns && cx.fns[name].wild { [strings.int_to_string(n)] + args } else { args }
 }
 
 fn called(cx: Ctx, fuel: nat, e: typed.TExpr, callee: typed.TFn, term: string, args: seq<string>, guards: seq<string>, out: Out) -> Tr
@@ -2199,7 +2205,7 @@ fn fn_decls(fs: seq<typed.TFn>, k: nat) -> seq<string>
   decreases len(fs) - k
 {
   if k >= len(fs) { [] }
-  else { ["(declare-fun " + fn_sym(fs[k].name) + " (" + strings.join(param_sorts(fs[k].params, 0), " ") + ") " + sort_of(fs[k].ret) + ")"] + fn_decls(fs, k + 1) }
+  else { ["(declare-fun " + fn_sym(fs[k].name) + " (" + (if fs[k].wild { "Int " } else { "" }) + strings.join(param_sorts(fs[k].params, 0), " ") + ") " + sort_of(fs[k].ret) + ")"] + fn_decls(fs, k + 1) }
 }
 
 fn param_sorts(ps: seq<typed.TParam>, k: nat) -> seq<string>
@@ -2538,8 +2544,9 @@ fn define(cx: Ctx, v: V, f: typed.TFn) -> V {
 }
 
 fn definition(v: V, f: typed.TFn, d: string) -> V {
-  // a function of an interface is known by what it promises: its definition says who implements it
-  if typed.is_promise(f.name) { v }
+  // a function of an interface is known by what it promises: its definition says who implements it. One that reads the
+  // outside world is known by its contract: its body is only a model of what may happen
+  if typed.is_promise(f.name) || f.wild { v }
   else if len(f.params) == 0 { said(v, ["(assert " + d + ")"]) }
   else {
     said(v, ["(assert (forall (" + strings.join(p_binders(f.params, 0), " ") + ") (! " + d + " :pattern (" + app(fn_sym(f.name), p_names(f.params, 0)) + "))))"])

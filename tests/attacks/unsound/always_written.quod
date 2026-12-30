@@ -1,0 +1,16 @@
+// A file may refuse to be written.
+import files
+import option
+fn save(f: files.Files, path: string, t: string) -> (files.Files, bool)
+  ensures files.contents(result.0) == put(files.contents(f), path, t)
+  ensures result.1
+{
+  files.try_write(f, path, t)
+}
+fn load(f: files.Files, path: string) -> (files.Files, bool)
+  ensures files.contents(result.0) == files.contents(f)
+  ensures result.1 <==> path in files.contents(f)
+{
+  let r = files.try_read(f, path);
+  return (r.0, option.is_some(r.1));
+}
