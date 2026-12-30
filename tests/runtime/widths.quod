@@ -1,0 +1,50 @@
+import console
+import strings
+
+// What the three languages write in their own way, each found wrong once (review of 2026-12-30): an i32 divided or looked
+// for among wider keys, a case named R, a match in a match, a character that a language does not take as it is.
+
+enum Color { R, G, B }
+
+struct Box {
+  xs: seq<i64>,
+  m: map<i64, int>,
+}
+
+fn shade(c: Color) -> int { match c { R => 1, G => 2, B => 3 } }
+
+fn per(n: i32) -> i32
+  requires n > 0
+{ 100 / n + 7 % n }
+
+fn pair(k: i32) -> (i64, int) { (k, 1) }
+
+fn table(k: i32) -> map<i64, int> { map_of([(k, 1)]) }
+
+fn boxed(k: i32) -> Box { Box([k, k], map_of([(k, 2)])) }
+
+fn held(s: set<int>, m: map<i64, int>, k: i32) -> int {
+  (if k in s { 1 } else { 0 }) + (if k in m { m[k] } else { 0 }) + len(add(s, k)) + len(remove(s, k)) + len(remove(m, k))
+}
+
+fn mixed(a: Color, b: Color) -> int {
+  match a { R => match b { R => 11, G => 12, B => 13 }, G => match b { R => 21, _ => 22 }, B => match b { B => 33, _ => 30 } }
+}
+
+fn marked() -> string { "a\u{202E}b\u{7}" }
+
+fn grade(n: int) -> int {
+  if n < 10 { 0 } else if n < 20 { 1 } else if n < 30 { 2 } else if n < 40 { 3 } else { 4 }
+}
+
+fn main(c: console.Console) -> console.Console {
+  let c1 = console.say(c, strings.int_to_string(shade(R) + shade(B)) + " " + strings.int_to_string(per(8)));
+  let c2 = console.say(c1, strings.int_to_string(held(set_of([5, 6]), table(5), 5)) + " " + strings.int_to_string(pair(4).1 + boxed(9).m[9]));
+  let c3 = console.say(c2, strings.int_to_string(mixed(R, G)) + " " + strings.int_to_string(mixed(B, B)));
+  console.say(c3, strings.int_to_string(len(marked())) + " " + strings.int_to_string(grade(25)))
+}
+
+// expect: 4 19
+// expect: 5 3
+// expect: 12 33
+// expect: 4 2
