@@ -513,7 +513,10 @@ fn with_contract(fns: map<string, tree.FnDecl>, names: seq<string>, k: nat, acc:
 fn block(fns: map<string, tree.FnDecl>, user: set<string>, f: tree.FnDecl) -> seq<string> {
   let m = module_of(f.name);
   let about: set<string> = if is_own_lemma(f) { with_contract(fns, clause_calls(f), 0, set_of([])) } else { set_of([]) };
-  let used = closure(fns, user, f.name, about, [], all_run(fns, f.params, clause_calls(f), 0), deep());
+  // without an ensures, what a function promises is what it computes: its own text is part of the block
+  let itself = len(f.post) == 0 && !f.is_lemma && !typed.is_promise(f.name) && f.name in fns;
+  let alone: seq<string> = if itself { [f.name] } else { [] };
+  let used = alone + closure(fns, user, f.name, about, [], all_run(fns, f.params, if itself { calls_of_fn(f) } else { clause_calls(f) }, 0), deep());
   contract_lines(localize(m, f)) + definitions(fns, m, keyed_by_own(fns, m, used, 0, []), 0)
 }
 
