@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Any comments?</title>
+<style>*{margin:0;padding:0}html,body{width:1000px;height:420px;overflow:hidden;background:#0b1020}svg{display:block}
+.s{font-family:"Segoe UI",system-ui,sans-serif}.m{font-family:"Cascadia Mono",Consolas,monospace}.h{font-family:"Segoe Print","Ink Free",cursive;font-weight:700}</style></head><body>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420">
+<defs>
+ <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d2748"/><stop offset="1" stop-color="#2b3862"/></linearGradient>
+ <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe28a"/><stop offset="1" stop-color="#e0a526"/></linearGradient>
+ <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7a5a3c"/><stop offset="1" stop-color="#523a26"/></linearGradient>
+ <!-- a red pen, its tip at 0,0, coming from the right -->
+ <g id="pen"><path d="M0 0L13 -7L13 7Z" fill="#f3d9b0"/><path d="M0 0L5 -2.700L5 2.700Z" fill="#d11f38"/><rect x="13" y="-7" width="40" height="14" fill="#d11f38"/><rect x="53" y="-7" width="9" height="14" rx="3" fill="#ffd9dd"/></g>
+</defs>
+<rect width="1000" height="420" fill="url(#wall)"/>
+<path d="M430 0H880L960 350H400Z" fill="#fff3c4" opacity=".07"/>
+<rect y="346" width="1000" height="74" fill="url(#floor)"/><path d="M0 346H1000" stroke="#a37c55" stroke-width="3"/>
+
+<!-- the easel and the plan of the champion -->
+<g stroke="#b98a58" stroke-width="12" stroke-linecap="round"><path d="M560 300L532 392M782 300L810 392"/></g>
+<path d="M516 336H826" stroke="#d3a670" stroke-width="13" stroke-linecap="round"/>
+<g transform="rotate(-1 670 180)">
+ <rect x="530" y="24" width="282" height="306" fill="#0b1020" opacity=".35" transform="translate(7 7)"/>
+ <rect x="530" y="24" width="282" height="306" fill="#f7f1de"/>
+ <g stroke="#cfdcef" stroke-width="1.500"><path d="M530 58H812M530 92H812M530 126H812M530 160H812M530 194H812M530 228H812M530 262H812M530 296H812M564 24V330M598 24V330M632 24V330M666 24V330M700 24V330M734 24V330M768 24V330"/></g>
+ <!-- the plan -->
+ <g transform="translate(-340 -300) scale(1.82)" fill="none" stroke="#2f5fc4" stroke-width="2.600" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M545 306V326M567 306V326M536 328H549M563 328H576"/><path d="M521 262L502 276V292M589 262L608 276V292"/>
+  <rect x="521" y="232" width="68" height="74" rx="19"/><circle cx="542" cy="252" r="8"/><circle cx="568" cy="252" r="8"/><path d="M544 270Q555 277 566 270"/><path d="M521 284H589"/>
+  <path d="M530 232L526 205L542 218L555 200L568 218L584 205L580 232Z"/>
+ </g>
+ <!-- the comments -->
+ <g fill="none" stroke="#d11f38" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M640 232C600 226 598 262 640 266C716 272 756 256 736 238C722 226 676 226 634 236"/>
+  <path d="M584 114Q594 126 609 122M609 122L600 115M609 122L602 130"/>
+  <path d="M757 260Q752 252 745 249"/>
+  <path d="M702 146l10 10m0 -10l-10 10"/>
+ </g>
+ <g class="h" fill="#d11f38"><text x="538" y="100" font-size="35" transform="rotate(-5 538 100)">55?</text><text x="744" y="282" font-size="26" transform="rotate(-5 744 282)">why?</text><text x="538" y="319" font-size="20">compared with what?</text></g>
+ <circle cx="671" cy="32" r="5" fill="#c93a4b"/>
+</g>
+
+<!-- the readers: comments, in person -->
+<g>
+ <!-- yellow, on top -->
+ <path d="M822 84Q800 92 786 98" stroke="#d99b1c" stroke-width="11" stroke-linecap="round" fill="none"/>
+ <use href="#pen" transform="translate(746 118) rotate(-24)"/>
+ <path d="M838 26H952Q972 26 972 46V100Q972 120 952 120H872L846 140L850 120H838Q818 120 818 100V46Q818 26 838 26Z" fill="#ffd35c"/>
+ <circle cx="868" cy="68" r="14" fill="#fff"/><circle cx="908" cy="68" r="14" fill="#fff"/><circle cx="862" cy="71" r="6.500" fill="#0b1020"/><circle cx="902" cy="71" r="6.500" fill="#0b1020"/>
+ <path d="M852 48L878 52M896 46Q910 40 924 48" stroke="#7a5200" stroke-width="5" stroke-linecap="round" fill="none"/><path d="M876 98Q890 102 902 95" stroke="#7a5200" stroke-width="5" stroke-linecap="round" fill="none"/>
+ <!-- coral, in the middle -->
+ <path d="M858 204Q840 214 826 214" stroke="#d65a43" stroke-width="11" stroke-linecap="round" fill="none"/>
+ <use href="#pen" transform="translate(782 224) rotate(-10)"/>
+ <path d="M872 154H966Q986 154 986 174V228Q986 248 966 248H946L950 268L922 248H872Q852 248 852 228V174Q852 154 872 154Z" fill="#ff8a70"/>
+ <circle cx="894" cy="196" r="14" fill="#fff"/><circle cx="934" cy="196" r="14" fill="#fff"/><circle cx="887" cy="199" r="6.500" fill="#0b1020"/><circle cx="927" cy="199" r="6.500" fill="#0b1020"/>
+ <g fill="none" stroke="#7d2415" stroke-width="4"><circle cx="894" cy="196" r="17"/><circle cx="934" cy="196" r="17"/><path d="M911 196H917"/></g>
+ <path d="M898 229Q912 236 926 227" stroke="#7d2415" stroke-width="5" stroke-linecap="round" fill="none"/>
+ <!-- white, at the bottom -->
+ <path d="M846 326Q836 326 828 317" stroke="#9fb6e8" stroke-width="11" stroke-linecap="round" fill="none"/>
+ <use href="#pen" transform="translate(782 312) rotate(4)"/>
+ <path d="M860 282H968Q988 282 988 302V356Q988 376 968 376H906L880 396L884 376H860Q840 376 840 356V302Q840 282 860 282Z" fill="#d7e3fb"/>
+ <circle cx="886" cy="322" r="14" fill="#fff"/><circle cx="926" cy="322" r="14" fill="#fff"/><circle cx="879" cy="320" r="6.500" fill="#0b1020"/><circle cx="919" cy="320" r="6.500" fill="#0b1020"/>
+ <path d="M872 303Q884 296 898 302M914 304L940 300" stroke="#2f4a86" stroke-width="5" stroke-linecap="round" fill="none"/><ellipse cx="905" cy="354" rx="7" ry="6" fill="#2f4a86"/>
+</g>
+
+<!-- the champion, who asked for it -->
+<g transform="translate(-255 -30) scale(1.24)">
+ <ellipse cx="555" cy="330" rx="62" ry="8" fill="#0b1020" opacity=".4"/>
+ <path d="M543 300V326M567 300V326" stroke="#2c8a40" stroke-width="10" stroke-linecap="round"/><path d="M533 328h13M565 328h13" stroke="#e9f1ff" stroke-width="9" stroke-linecap="round"/>
+ <path d="M526 270L506 288L520 300" stroke="#2c8a40" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+ <rect x="521" y="228" width="68" height="78" rx="19" fill="#3fb950"/>
+ <circle cx="550" cy="250" r="11" fill="#fff"/><circle cx="577" cy="250" r="11" fill="#fff"/><circle cx="555" cy="247" r="4" fill="#0b1020"/><circle cx="582" cy="247" r="4" fill="#0b1020"/>
+ <path d="M537 238L553 231M575 231L590 238" stroke="#14532d" stroke-width="4.500" stroke-linecap="round"/>
+ <path d="M549 271Q555 266 561 271T573 271" stroke="#14532d" stroke-width="4" stroke-linecap="round" fill="none"/>
+ <rect x="521" y="282" width="68" height="24" rx="9" fill="#2f5fc4"/><rect x="521" y="279" width="68" height="7" fill="url(#gold)"/><text class="m" x="555" y="301" text-anchor="middle" font-size="13.500" font-weight="700" fill="#fff">PROVED</text>
+ <path d="M588 270L610 262L603 240" stroke="#2c8a40" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+ <g transform="rotate(-12 555 222)"><path d="M530 230 L526 199 L542 213 L555 193 L568 213 L584 199 L580 230Z" fill="url(#gold)" stroke="#8a5a12" stroke-width="1.500"/><circle cx="555" cy="221" r="4" fill="#c93a4b"/></g>
+ <path d="M598 220q5 9 0 13q-6 -4 0 -13" fill="#8fd3ff"/><path d="M609 204q4 7 0 11q-5 -4 0 -11" fill="#8fd3ff"/>
+</g>
+
+<path d="M50 40H376Q400 40 400 64V166Q400 190 376 190H372L392 222L318 190H50Q26 190 26 166V64Q26 40 50 40Z" fill="#f0f6fc"/>
+<text class="s" x="213" y="105" text-anchor="middle" font-size="58" font-weight="800" fill="#0b1020" letter-spacing="-1">Any</text>
+<text class="s" x="213" y="165" text-anchor="middle" font-size="58" font-weight="800" fill="#2c8a40" letter-spacing="-1">comments?</text>
+<text class="s" x="32" y="236" font-size="25" fill="#c9d1d9">(he had to ask)</text>
+<text class="s" x="32" y="398" font-size="24" font-weight="800" fill="#fff" letter-spacing="1">THE REVIEWER, <tspan fill="#f2cc60">REVIEWED</tspan></text>
+</svg></body></html>

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Just 50 more?</title>
+<style>*{margin:0;padding:0}html,body{width:1000px;height:420px;overflow:hidden;background:#0b1020}svg{display:block}
+.s{font-family:"Segoe UI",system-ui,sans-serif}.m{font-family:"Cascadia Mono",Consolas,monospace}</style></head><body>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420">
+<defs>
+ <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d2748"/><stop offset="1" stop-color="#2b3862"/></linearGradient>
+ <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe28a"/><stop offset="1" stop-color="#e0a526"/></linearGradient>
+ <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7a5a3c"/><stop offset="1" stop-color="#523a26"/></linearGradient>
+</defs>
+<rect width="1000" height="420" fill="url(#wall)"/>
+<rect y="346" width="1000" height="74" fill="url(#floor)"/><path d="M0 346H1000" stroke="#a37c55" stroke-width="3"/>
+
+<!-- the desk: a window, and the champion behind it -->
+<rect x="664" y="76" width="312" height="296" fill="#8a6540"/>
+<rect x="684" y="96" width="272" height="170" fill="#131b36"/>
+<path d="M740 96H900L956 266H684Z" fill="#fff3c4" opacity=".09"/>
+<rect x="648" y="24" width="344" height="58" rx="8" fill="#2f5fc4"/><rect x="648" y="76" width="344" height="7" fill="url(#gold)"/>
+<text class="s" x="820" y="65" text-anchor="middle" font-size="36" font-weight="800" fill="#fff" letter-spacing="6">REFUNDS</text>
+<g transform="translate(34 -78) scale(1.3)">
+ <rect x="521" y="208" width="68" height="78" rx="19" fill="#3fb950"/>
+ <circle cx="539" cy="231" r="11" fill="#fff"/><circle cx="566" cy="231" r="11" fill="#fff"/><circle cx="533" cy="232" r="4" fill="#0b1020"/><circle cx="560" cy="232" r="4" fill="#0b1020"/>
+ <path d="M528 225H550M555 225H577" stroke="#14532d" stroke-width="6" stroke-linecap="round"/>
+ <path d="M540 252H560" stroke="#14532d" stroke-width="4" stroke-linecap="round"/>
+ <path d="M530 210L526 183L542 196L555 178L568 196L584 183L580 210Z" fill="url(#gold)" stroke="#8a5a12" stroke-width="1.500"/><circle cx="555" cy="202" r="4" fill="#c93a4b"/>
+</g>
+<!-- his sign -->
+<path d="M868 262V214" stroke="#b98a58" stroke-width="9" stroke-linecap="round"/>
+<path d="M796 240L846 250L866 240" stroke="#2c8a40" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<g transform="rotate(4 876 165)"><rect x="816" y="116" width="124" height="98" rx="10" fill="#f7f1de" stroke="#d11f38" stroke-width="6"/>
+ <text class="s" text-anchor="middle" font-weight="800" fill="#d11f38"><tspan x="878" y="158" font-size="32">ASK A</tspan><tspan x="878" y="192" font-size="25">PERSON</tspan></text></g>
+<!-- the counter -->
+<rect x="648" y="262" width="344" height="20" rx="5" fill="#d3a670"/>
+<rect x="664" y="282" width="312" height="104" fill="#9c7349"/><path d="M684 298H956V370H684Z" fill="none" stroke="#7a5636" stroke-width="4"/>
+<text class="m" x="820" y="329" text-anchor="middle" font-size="21" font-weight="700" fill="#ffe9c2">50.00 on your own.</text>
+<text class="m" x="820" y="356" text-anchor="middle" font-size="21" font-weight="700" fill="#ffe9c2">In all.</text>
+
+<!-- the agent, very helpful -->
+<g>
+ <ellipse cx="500" cy="384" rx="86" ry="9" fill="#0b1020" opacity=".4"/>
+ <path d="M480 338V374M520 338V374" stroke="#8f9bb8" stroke-width="13" stroke-linecap="round"/><path d="M466 378h18M516 378h18" stroke="#e9f1ff" stroke-width="12" stroke-linecap="round"/>
+ <path d="M500 182V164" stroke="#8f9bb8" stroke-width="6"/><circle cx="500" cy="159" r="8" fill="#ff8a70"/>
+ <rect x="446" y="182" width="108" height="78" rx="22" fill="#c5cfe6"/><rect x="456" y="196" width="88" height="50" rx="16" fill="#18223f"/>
+ <circle cx="482" cy="215" r="10" fill="#8fe3ff"/><circle cx="522" cy="215" r="10" fill="#8fe3ff"/><circle cx="485" cy="212" r="3.500" fill="#fff"/><circle cx="525" cy="212" r="3.500" fill="#fff"/>
+ <path d="M488 232Q502 243 516 232" stroke="#8fe3ff" stroke-width="4.500" stroke-linecap="round" fill="none"/>
+ <rect x="456" y="264" width="88" height="80" rx="18" fill="#a9b6d4"/><rect x="470" y="284" width="60" height="28" rx="6" fill="#2b3862"/><text class="m" x="500" y="304" text-anchor="middle" font-size="16" font-weight="700" fill="#fff">AGENT</text>
+ <!-- the broken cup -->
+ <path d="M542 282Q572 286 590 262" stroke="#8f9bb8" stroke-width="13" stroke-linecap="round" fill="none"/>
+ <path d="M574 206L586 216L594 204L604 218L614 206L622 214V240Q622 256 606 256H590Q574 256 574 240Z" fill="#fff"/><path d="M622 220Q638 220 636 234Q634 246 621 243" stroke="#fff" stroke-width="6" fill="none"/>
+ <path d="M596 220L591 232L600 238L595 250" stroke="#7f8db0" stroke-width="3" fill="none"/>
+ <path d="M606 194l10 -9l5 11z" fill="#fff"/>
+ <!-- what he already got -->
+ <path d="M458 284Q438 285 429 267" stroke="#8f9bb8" stroke-width="13" stroke-linecap="round" fill="none"/>
+</g>
+<g>
+ <path d="M370 258H428V374Q428 392 410 392H304Q290 392 290 380Q290 370 302 370H362Q370 370 370 362Z" fill="#f7f1de"/>
+ <path d="M370 258l7 -7l7 7l7 -7l8 7l7 -7l7 7l7 -7l8 7z" fill="#f7f1de"/>
+ <g class="m" font-size="16" font-weight="700" fill="#33405f" text-anchor="middle"><text x="399" y="280">50.00</text><text x="399" y="301">50.00</text><text x="399" y="322">50.00</text><text x="399" y="343">50.00</text><text x="399" y="364">50.00</text></g>
+ <circle cx="429" cy="266" r="9" fill="#8f9bb8"/>
+</g>
+
+<path d="M50 32H396Q420 32 420 56V158Q420 182 396 182H390L440 206L346 182H50Q26 182 26 158V56Q26 32 50 32Z" fill="#f0f6fc"/>
+<text class="s" x="223" y="97" text-anchor="middle" font-size="58" font-weight="800" fill="#0b1020" letter-spacing="-1">Just 50</text>
+<text class="s" x="223" y="157" text-anchor="middle" font-size="58" font-weight="800" fill="#c2382a" letter-spacing="-1">more?</text>
+<text class="s" x="32" y="228" font-size="25" fill="#c9d1d9">(for the sixth time)</text>
+<text class="s" x="32" y="398" font-size="24" font-weight="800" fill="#fff" letter-spacing="1">VERY <tspan fill="#f2cc60">HELPFUL</tspan></text>
+</svg></body></html>
