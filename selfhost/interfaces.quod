@@ -329,9 +329,16 @@ fn impl_error(p: tree.Program, x: tree.Implementation, k: nat) -> seq<typed.Diag
   else {
     match interface_named(p.interfaces, x.iface, 0) {
       None => about_impl(x, "unknown interface '" + x.iface + "'"),
-      Some(i) => missing(i, x, 0) + method_errors(i, x, 0),
+      Some(i) => (if len(x.fns) == 0 && only_laws(i, 0) { about_impl(x, "'" + x.target + "' proves none of the laws of '" + x.iface + "': write at least one, as 'law " + (if len(i.fns) > 0 { typed.method_of(i.fns[0].decl.name) } else { "" }) + "(self, ...) { }'") } else { [] })
+                   + missing(i, x, 0) + method_errors(i, x, 0),
     }
   }
+}
+
+fn only_laws(i: tree.Interface, k: nat) -> bool
+  decreases len(i.fns) - k
+{
+  k >= len(i.fns) || (i.fns[k].decl.is_lemma && only_laws(i, k + 1))
 }
 
 fn implemented_before(xs: seq<tree.Implementation>, x: tree.Implementation, k: nat, j: nat) -> bool

@@ -132,7 +132,7 @@ def unsound(name):
 
 
 UNSOUND = ["lemma_from_itself", "below_zero", "deep_fact", "law_by_contract", "two_contracts", "each_from_other",
-           "property_from_itself", "ends_by_property", "generic_loop", "law_from_itself"]
+           "property_from_itself", "ends_by_property", "generic_loop", "law_from_itself", "law_nobody"]
 
 
 # --- completeness ------------------------------------------------------------------------------------

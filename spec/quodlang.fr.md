@@ -274,6 +274,7 @@ lemma kept_order(r: Rate, xs: seq<nat>, i: nat, j: nat)
 
 - **Chaque implémentation prouve la loi**, le plus souvent sans rien écrire : le solveur prouve `Reduced.ordered` à partir de la définition de `Reduced.price`. Quand il n'y arrive pas, l'implémentation écrit la preuve, comme le corps d'un lemme : `law ordered(self, a: nat, b: nat) { ... }`, sans clause à elle. Une implémentation qui casse la loi est refusée, avec les entrées qui le montrent.
 - **Un appelant appelle la loi** comme une étape de preuve, `r.ordered(x, y);`, et connaît son `ensures` pour ces arguments. Une loi ne s'applique pas sans appel : un fait vrai partout fait chercher un solveur sans fin. Quand une preuve échoue faute d'un fait sur une interface, le message nomme les lois qui peuvent le donner.
+- **Personne ne prouve une loi par elle-même** (*depuis la 1.13*). Une implémentation d'une interface qui n'a que des lois en nomme au moins une, comme `law ordered(self, a: nat, b: nat) { }` : vide, elle est refusée. La preuve d'une loi n'appelle pas la loi à travers l'interface, directement ou non.
 - Une loi n'a que des `requires` et des `ensures`, et parle d'un seul `self`. C'est une preuve : aucun code n'est généré pour elle. Une interface scellée garde ses lois : une loi est enregistrée dans `contracts.lock` avec les fonctions de l'interface, et la changer demande une personne.
 
 ### Entiers bornés

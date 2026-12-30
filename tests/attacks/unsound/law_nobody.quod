@@ -1,0 +1,20 @@
+// An interface that has laws only, and an implementation that proves none.
+interface Absurd {
+  law bad(self, a: int, b: int)
+    ensures a == b
+}
+
+struct U { x: int }
+
+implement Absurd for U {
+}
+
+fn give() -> Absurd { U(0) }
+
+fn wrong(a: int) -> int
+  ensures result == a + 1
+{
+  let u: Absurd = U(0);
+  u.bad(a, a + 1);
+  return a;
+}

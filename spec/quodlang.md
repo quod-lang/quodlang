@@ -280,6 +280,7 @@ lemma kept_order(r: Rate, xs: seq<nat>, i: nat, j: nat)
 
 - **Each implementation proves the law**, most often with nothing written: the solver proves `Reduced.ordered` from the definition of `Reduced.price`. When it cannot, the implementation writes the proof, as the body of a lemma: `law ordered(self, a: nat, b: nat) { ... }`, with no clause of its own. An implementation that breaks the law is refused, with the inputs that show it.
 - **A caller calls the law** as a proof step, `r.ordered(x, y);`, and knows its `ensures` for these arguments. A law is not applied without a call: a fact true everywhere is what makes a solver search without end. When a proof fails for lack of a fact about an interface, the message names the laws that may give it.
+- **Nobody proves a law from itself** (*since 1.13*). An implementation of an interface that has laws only names at least one of them, as `law ordered(self, a: nat, b: nat) { }`: an empty one is refused. The proof of a law does not call the law through the interface, directly or not.
 - A law has `requires` and `ensures` only, and speaks of one `self`. It is a proof, so no code is generated for it. A sealed interface keeps its laws: a law is recorded in `contracts.lock` with the functions of the interface, and changing it needs a person.
 
 ### Bounded integers
