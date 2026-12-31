@@ -32,7 +32,8 @@
   too little does not compile. Whether the contract says what was wanted is the person's part,
   and that is what the seal is for: a person checks the intent
   once, the prover holds the code to it.
-- **The verifier is reviewed in the open.** Four adversarial reviews (by a language model, with
-  replayable programs) looked for false proofs. They found some, among them a length axiom that
-  was too strong and a z3 that answered `unsat` after an interrupted check; each was fixed. The
-  fourth, of 0.4.0, found none in the default build. As for any verifier, more reviews are welcome.
+- **The verifier is attacked in the open.** Adversarial reviews (by a language model, with
+  replayable programs) look for false proofs. The first four, up to 0.4.0, found among others a length
+  axiom that was too strong and a z3 that answered `unsat` after an interrupted check. The latest, of 1.12.0
+  in December 2026, found fifteen false programs that were accepted: 1.13.0 refuses them all, and they are now
+  [tests](../tests/attacks/unsound). As for any verifier, more reviews are welcome.

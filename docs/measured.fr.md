@@ -35,8 +35,9 @@
   Quod ne dépend pas de la consigne : un contrat qui en dit trop peu ne compile pas. Dire si le contrat est bien
   ce qui était voulu revient à la personne, et c'est le rôle du sceau : une
   personne vérifie l'intention une fois, le prouveur y tient le code.
-- **Le vérificateur est relu publiquement.** Quatre revues adverses (par un modèle de langage, avec
-  des programmes rejouables) ont cherché des fausses preuves. Elles en ont trouvé, dont un axiome de
-  longueur trop fort et un z3 qui répondait `unsat` après une vérification interrompue ; chacune a
-  été corrigée. La quatrième, de la 0.4.0, n'en a trouvé aucune dans la construction par défaut.
+- **Le vérificateur est attaqué publiquement.** Des revues adverses (par un modèle de langage, avec
+  des programmes rejouables) cherchent des fausses preuves. Les quatre premières, jusqu'à la 0.4.0, ont trouvé
+  entre autres un axiome de longueur trop fort et un z3 qui répondait `unsat` après une vérification interrompue.
+  La dernière, de la 1.12.0 en décembre 2026, a trouvé quinze programmes faux qui étaient acceptés : la 1.13.0 les
+  refuse tous, et ce sont maintenant des [tests](../tests/attacks/unsound).
   Comme pour tout vérificateur, d'autres revues sont les bienvenues.

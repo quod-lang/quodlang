@@ -95,8 +95,8 @@ and its example is the discount of this page.</p>
 </div>
 
 <h2>How does it know?</h2>
-<p>The rules are written in Quod. The <code>ensures</code> line says what the price is, and a solver (Z3) looks for the inputs on which the
-two versions disagree. It does not try a sample: when the answer says <span class="proved">proved</span>, it holds for every input that
+<p>The rules are written in Quod. The <code>ensures</code> line says what the price is, and what each version gives is compared:
+Quodlang first tries inputs around the limits of both, then a solver (Z3) proves who is concerned. When the answer says <span class="proved">proved</span>, it holds for every input that
 the rule accepts. When the solver cannot decide, the answer says so.</p>
 <p>Everything runs in your browser, and the rules you write are not sent to a server; Share link puts them in the link itself. Visits are
 counted with GoatCounter, without cookies, and so is the fact that a comparison ran, on a proposed change or on another one: never the
