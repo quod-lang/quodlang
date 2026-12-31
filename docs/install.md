@@ -7,7 +7,8 @@ pip install quodlang
 ```
 
 You get the `quod` command (z3 is inside, and what Quod generates does not need the package), for Windows x64, macOS on Apple silicon and
-Linux x64 (glibc 2.35 or later: Ubuntu 22.04, Debian 12). Start with [your first rule](first-rule.md).
+Linux x64 (glibc 2.35 or later: Ubuntu 22.04, Debian 12). Start with `quod start`, which writes a small rule with a mistake in it and says what to do,
+then write [your first rule](first-rule.md).
 
 Without Python: [download the package for your system](https://github.com/quod-lang/quodlang/releases/latest) (Windows x64, Linux x64,
 macOS on Apple silicon), unpack it, and run `quod` from that folder: z3 is next to it, nothing else
@@ -15,6 +16,7 @@ to install. `quod` is not on your `PATH`: from the unpacked folder, run `./quod`
 the folder first.
 
 ```bash
+./quod start
 ./quod check examples/binary_search.quod
 ./quod build examples/prefix_sums.quod --target python
 ```

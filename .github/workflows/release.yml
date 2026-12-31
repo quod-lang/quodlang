@@ -155,6 +155,7 @@ jobs:
           cat > "$pkg/README.txt" <<EOF
           quod ${version}: https://github.com/quod-lang/quodlang
 
+          quod start                             a small example, and what to do with it
           quod check FILE.quod                   prove the contracts, check that they are complete
           quod build FILE.quod --target python   then generate a Python module
           quod reference                         the language: all there is to know to write Quod

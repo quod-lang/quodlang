@@ -81,7 +81,8 @@ L'extension est le chemin le plus court : Quodlang et son solveur sont dedans, e
 
 ![La remise des partenaires passe de 10 à 15 % dans VS Code : un panneau montre qu'une commande de 55 coûte maintenant 53 au lieu de 50](editors/vscode/images/change.gif)
 
-Puis [écrivez votre première règle](docs/first-rule.fr.md) : dix minutes suffisent.
+Lancez ensuite `quod start` : il écrit une petite règle qui contient une erreur, et dit quoi faire. Pour écrire la vôtre,
+[votre première règle](docs/first-rule.fr.md) demande dix minutes.
 
 Quodlang est jeune (1.13.0) et il avance. Si quelque chose vous arrête, [dites-le-moi](https://github.com/quod-lang/quodlang/issues) : c'est ce qui l'aide le plus.
 

@@ -6,8 +6,8 @@ or Rust beside your code.
 
 ## Install
 
-1. Download [quod](https://github.com/quod-lang/quodlang/releases/latest) (Windows, Linux, macOS; z3 is included) and
-   unpack it.
+1. Install quod: `pip install quodlang`, or [download it](https://github.com/quod-lang/quodlang/releases/latest)
+   (Windows, Linux, macOS) and unpack it. z3 is included.
 2. In Claude Code:
 
    ```
@@ -16,7 +16,7 @@ or Rust beside your code.
    ```
 
 3. When it asks where `quod` is, give the full path of the program, such as `C:\tools\quod\quod.exe` or
-   `/opt/quod/quod`. Just `quod` works too when its folder is on the PATH of every program that starts Claude Code.
+   `/opt/quod/quod`. After `pip install`, `where.exe quod` (Windows) or `which quod` tells it. Just `quod` works too when its folder is on the PATH of every program that starts Claude Code.
 4. Start a new session, and look at `/mcp`: `quod` is connected.
 
 ## With Codex
