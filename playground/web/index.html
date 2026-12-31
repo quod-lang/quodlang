@@ -116,7 +116,7 @@ async function start() {
   if ([...menu.options].some(o => o.value === asked)) {
     src.value = await example(asked);
     menu.value = asked;
-    history.replaceState(null, "", location.pathname);
+    history.replaceState(null, "", location.pathname + location.search);
     return;
   }
   const kept = localStorage.getItem("quod-playground");
@@ -134,7 +134,7 @@ menu.addEventListener("change", async () => {
   if (menu.value === "") return;
   src.value = await example(menu.value);
   report.textContent = "";
-  history.replaceState(null, "", location.pathname);
+  history.replaceState(null, "", location.pathname + location.search);
   keep();
 });
 

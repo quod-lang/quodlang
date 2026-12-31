@@ -284,7 +284,7 @@ function choose(x) {
   after.value = TODAY.replace(x.from, x.to);
   press(TRIES.indexOf(x));
   paint();
-  history.replaceState(null, "", location.pathname);
+  history.replaceState(null, "", location.pathname + location.search);
   status.textContent = "";
   const known = ready[x.id];
   if (known && known.source === after.value) { show(known.report, x.why); judged(known.verdict); }
