@@ -36,7 +36,8 @@ Quod, propose it in one sentence and let the user choose.
    - Never weaken a contract to make a check pass.
    - A summary that says `restating the body` is not the end: the contract repeats the code and the user learns nothing
      from it. Say what the result is, and prove that the code gives it.
-4. Save the program as a `.quod` file in the project, and check that file by its `path`.
+4. Save the program as a `.quod` file in the project, and check that file by its `path`. Give the tools absolute paths:
+   the server may have been started in another folder than the project.
 5. Call `quod_build` with the `target` of the project (`python`, `csharp` or `rust`) and, as `output_dir`, the
    folder of the code that calls it: the tool writes the files. Never copy the generated code yourself, nor edit it:
    change the `.quod` file and build again.
@@ -71,5 +72,5 @@ run `quod seal`.
 ## If the tools are missing
 
 The tools come from the program `quod`. When they are not there, tell the user to download it from
-https://github.com/quod-lang/quodlang/releases/latest (z3 is included), and to give its path with
-`claude plugin configure quod`, or put it on the PATH. Do not download it yourself.
+https://github.com/quod-lang/quodlang/releases/latest (z3 is included) and to put its folder on the PATH, then to restart
+the application. In Claude Code, `claude plugin configure quod` can give its path instead. Do not download it yourself.

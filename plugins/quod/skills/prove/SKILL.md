@@ -5,7 +5,7 @@ argument-hint: "[function or file]"
 disable-model-invocation: true
 ---
 
-Make a proved version, in Quod, of: $ARGUMENTS
+Make a proved version, in Quod, of the function or file that the user names. Given with the command, if anything: $ARGUMENTS
 
 Follow the skill `quod` of this plugin for the language, the contract and the build. In addition:
 

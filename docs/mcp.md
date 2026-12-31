@@ -42,12 +42,12 @@ claude mcp add quod -- uvx quodlang mcp        # or: -- /path/to/quod mcp
 
 ### Other agents
 
-Quod works with any agent that can start a local MCP server (over stdio). We use it with Claude Code and Claude Desktop. The configurations
-of the other clients follow their format, but we have not tried them ourselves: if one needs a change, or works as it is,
+Quod works with any agent that can start a local MCP server (over stdio). We use it with Claude Code and Claude Desktop, and tried the
+plugin in Codex on Windows with a simulated model, not yet with a real one. The configurations of the other clients follow their format, but we have not tried them ourselves: if one needs a change, or works as it is,
 [tell us](https://github.com/quod-lang/quodlang/issues). Add the [section for AGENTS.md](#for-the-agent-a-section-for-agentsmd-or-claudemd)
 to your project: it tells the agent how to work with Quod, as the skill of the plugin does in Claude Code.
 
-The guard that keeps an agent from sealing a contract is part of the Claude Code plugin. With another agent, start the server with
+The guard that keeps an agent from sealing a contract is part of the plugin, for Claude Code and Codex. With another agent, start the server with
 `--lock` (below), and reserve `contracts.lock` to the people who approve it (CODEOWNERS).
 
 **Clients that read `mcpServers`** (Claude Desktop, Cursor in `.cursor/mcp.json`, Gemini CLI,
@@ -73,7 +73,8 @@ with GitHub Copilot (`.mcp.json` at the root of the project, the format that its
 }
 ```
 
-**Codex CLI** (`~/.codex/config.toml`):
+**Codex**: the [plugin](../plugins/quod/README.md#with-codex) brings the server, the skills and the guards. For the server
+alone (`~/.codex/config.toml`):
 
 ```toml
 [mcp_servers.quod]

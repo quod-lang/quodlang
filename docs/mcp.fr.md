@@ -44,13 +44,13 @@ claude mcp add quod -- uvx quodlang mcp        # ou : -- /chemin/vers/quod mcp
 
 ### Les autres agents
 
-Quod marche avec tout agent capable de lancer un serveur MCP local (sur stdio). Nous l'utilisons avec Claude Code et Claude Desktop. Les
-configurations des autres clients suivent leur format, mais nous ne les avons pas essayées nous-mêmes : si l'une demande une
+Quod marche avec tout agent capable de lancer un serveur MCP local (sur stdio). Nous l'utilisons avec Claude Code et Claude Desktop, et avons essayé
+le plugin dans Codex sous Windows avec un modèle simulé, pas encore avec un vrai. Les configurations des autres clients suivent leur format, mais nous ne les avons pas essayées nous-mêmes : si l'une demande une
 correction, ou marche telle quelle, [dites-le-nous](https://github.com/quod-lang/quodlang/issues). Ajoutez à votre projet la
 [section pour AGENTS.md](#pour-lagent--une-section-pour-agentsmd-ou-claudemd) : elle dit à l'agent comment travailler avec Quod, comme le fait le
 savoir-faire du plugin dans Claude Code.
 
-Le garde-fou qui empêche un agent de sceller un contrat fait partie du plugin Claude Code. Avec un autre agent, lancez le serveur
+Le garde-fou qui empêche un agent de sceller un contrat fait partie du plugin, pour Claude Code et Codex. Avec un autre agent, lancez le serveur
 avec `--lock` (plus bas), et réservez `contracts.lock` aux personnes qui l'approuvent (CODEOWNERS).
 
 **Les clients qui lisent `mcpServers`** (Claude Desktop, Cursor dans `.cursor/mcp.json`, Gemini
@@ -75,7 +75,8 @@ CLI, un `.mcp.json` de projet) :
 }
 ```
 
-**Codex CLI** (`~/.codex/config.toml`) :
+**Codex** : le [plugin](../plugins/quod/README.md#with-codex) apporte le serveur, les savoir-faire et les garde-fous. Pour le serveur
+seul (`~/.codex/config.toml`) :
 
 ```toml
 [mcp_servers.quod]

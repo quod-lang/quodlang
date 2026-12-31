@@ -19,6 +19,19 @@ or Rust beside your code.
    `/opt/quod/quod`. Just `quod` works too when its folder is on the PATH of every program that starts Claude Code.
 4. Start a new session, and look at `/mcp`: `quod` is connected.
 
+## With Codex
+
+The same folder is a plugin for OpenAI's Codex, tried with Codex 0.180 on Windows. `quod` must be on the PATH: Codex does
+not ask for its path.
+
+```
+codex plugin marketplace add quod-lang/quodlang
+codex plugin add quod@quodlang
+```
+
+Start a new session, then open `/hooks` to review and trust the two guards (`contracts.lock` and `quod seal`): until you do,
+Codex does not run them. In place of `/quod:prove`, ask for the skill `quod:prove` and name the function.
+
 ## Examples
 
 - "Write a proved function that splits an amount in cents between n people: the parts add up to the amount and differ by

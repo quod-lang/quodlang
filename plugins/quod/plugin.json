@@ -1,0 +1,34 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "quod",
+  "version": "0.1.13",
+  "description": "Functions proved correct: the agent writes and proves them in Quod, then builds Python, C# or Rust; the contracts you seal stay yours.",
+  "author": {
+    "name": "Quod",
+    "url": "https://github.com/quod-lang/quodlang"
+  },
+  "homepage": "https://quod-lang.github.io/quodlang/",
+  "repository": "https://github.com/quod-lang/quodlang",
+  "license": "Apache-2.0",
+  "keywords": [
+    "verification",
+    "proofs",
+    "contracts",
+    "z3",
+    "quod"
+  ],
+  "extensions": {
+    "com.openai": {
+      "hooks": "./hooks/codex.json",
+      "interface": {
+        "displayName": "Quod",
+        "shortDescription": "Functions proved correct, in Python, C# or Rust",
+        "developerName": "Quod",
+        "websiteURL": "https://quod-lang.github.io/quodlang/",
+        "defaultPrompt": [
+          "Write a proved function that splits an amount in cents between n people."
+        ]
+      }
+    }
+  }
+}
