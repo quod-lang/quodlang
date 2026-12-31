@@ -1325,7 +1325,7 @@ fn settled(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.
   while k < len(j.pairs)
     decreases len(j.pairs) - k
   {
-    let x = diff.found(cx, j.world, j.pairs[k], if k < len(j.tests) { j.tests[k] } else { [] }, most);
+    let x = diff.found(cx, j.world, j.pairs[k], if k < len(j.tests) { j.tests[k] } else { [] }, [], most);
     let mut said = x;
     let known: seq<string> = if k >= j.definitions && !j.is_one { diff.changing_below(j, out, k) } else { [] };
     if x == diff.Open_question && diff.follows(j, k, out) { said = diff.Same("proved for every input"); }
@@ -1333,6 +1333,7 @@ fn settled(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.
     else if x == diff.Open_question {
       let names = diff.to_prove(j.pairs[k]);
       said = diff.Same("proved for every input");
+      let mut asked: seq<seq<(string, string)>> = [];
       let mut i: nat = 0;
       while i < len(names)
         decreases len(names) - i
@@ -1343,8 +1344,15 @@ fn settled(p: process.Process, c: clock.Clock, f: files.Files, y: Side, j: diff.
         g = r.2;
         if option.is_some(r.3.failure) || !is_verified(r.3) {
           said = diff.Undecided(diff.not_settled(r.3.report.diags, names[i]));
+          let input = diff.proposed(r.3.report.diags, names[i], 0);
+          if len(input) > 0 { asked = asked + [input]; }
         }
         i = i + 1;
+      }
+      // z3 may be unsure of an input that does change the result: the two versions say so
+      if len(asked) > 0 {
+        let z = diff.found(cx, j.world, j.pairs[k], if k < len(j.tests) { j.tests[k] } else { [] }, asked, most);
+        if z != diff.Open_question { said = z; }
       }
     }
     let place = if is_tired || (j.is_one && k < j.definitions) { diff.nowhere() } else { diff.where_in(said) };

@@ -963,9 +963,13 @@ fn all_ints(xs: seq<int>, k: nat, acc: set<int>) -> set<int>
   if k >= len(xs) { acc } else { all_ints(xs, k + 1, add(acc, xs[k])) }
 }
 
+fn nothing_told(work: int) -> Told {
+  Told(map_of([]), [], map_of([]), [], set_of([]), set_of([]), option.None, option.None, [], [], false, 0, work)
+}
+
 fn searched(d: Duel) -> Told {
   let pool = sorted(all_ints(examples.pool_of(d.cx.fns, d.new), 0, all_ints(examples.pool_of(d.cx.fns, d.old), 0, set_of([]))));
-  let t = drawn(d, pool, concrete.new_rnd(7), 6000, Told(map_of([]), [], map_of([]), [], set_of([]), set_of([]), option.None, option.None, [], [], false, 0, 4000000));
+  let t = drawn(d, pool, concrete.new_rnd(7), 6000, nothing_told(4000000));
   along_edges(d, only_one(t, t.edges, 0) + in_both(t, t.edges, 0), 0, t with { work: 24000000, is_walking: true })
 }
 
@@ -1073,6 +1077,26 @@ fn searched_near(d: Duel, ts: seq<Test>) -> Told {
   if len(t.changing) >= 30 { t } else { at_gaps(d, ts, 0, t with { work: 12000000, is_walking: true }) }
 }
 
+fn seconds(xs: seq<(string, string)>, k: nat) -> seq<string>
+  decreases len(xs) - k
+{
+  if k >= len(xs) { [] } else { [xs[k].1] + seconds(xs, k + 1) }
+}
+
+// The inputs that z3 proposes, and those next to them: only what the two versions give there is noted, so that an input
+// that z3 was not sure of is told as a change only when it is one
+fn at_proposed(d: Duel, xs: seq<seq<(string, string)>>, k: nat, t: Told) -> Told
+  decreases len(xs) - k
+{
+  if k >= len(xs) { t }
+  else {
+    match concrete.model_inputs(d.data, d.new.params, firsts(xs[k], 0), seconds(xs[k], 0), 0, []) {
+      None => at_proposed(d, xs, k + 1, t),
+      Some(args) => at_proposed(d, xs, k + 1, around(d, args, 0, tried(d, args, true, t).0)),
+    }
+  }
+}
+
 // --- what is found -----------------------------------------------------------------------------
 
 fn shows(xs: seq<Both>, change: string, k: nat) -> bool
@@ -1150,15 +1174,20 @@ fn old_values(cx: eval.Cx, w: grown.World, f: tree.FnDecl) -> option.Option<seq<
   else { option.None }
 }
 
-fn searched_between(cx: eval.Cx, w: grown.World, known: option.Option<seq<typed.TExpr>>, f: typed.TFn, g: typed.TFn, ts: seq<Test>, most: nat) -> Finding {
+fn told_of(cx: eval.Cx, d: Duel, ts: seq<Test>, asked: seq<seq<(string, string)>>, most: nat) -> Finding {
+  of_search(cx, ts, if len(asked) == 0 { searched_near(d, ts) } else { at_proposed(d, asked, 0, nothing_told(4000000) with { is_walking: true }) }, most)
+}
+
+fn searched_between(cx: eval.Cx, w: grown.World, known: option.Option<seq<typed.TExpr>>, f: typed.TFn, g: typed.TFn, ts: seq<Test>, asked: seq<seq<(string, string)>>, most: nat) -> Finding {
   match known {
     None => Not_compared("the values that the old version has could not be told from the new ones"),
     Some(ks) =>
-      of_search(cx, ts, searched_near(Duel(cx with { checking: true, limit: 30000 }, f with { pre: ks + f.pre }, g with { pre: ks + g.pre }, concrete.defined(cx.data, g), grown.quiet(cx.data, w.all, 0)), ts), most),
+      told_of(cx, Duel(cx with { checking: true, limit: 30000 }, f with { pre: ks + f.pre }, g with { pre: ks + g.pre }, concrete.defined(cx.data, g), grown.quiet(cx.data, w.all, 0)), ts, asked, most),
   }
 }
 
-fn found(cx: eval.Cx, w: grown.World, p: Pair, ts: seq<Test>, most: nat) -> Finding {
+// `asked`: the inputs that z3 proposes, to look at those only; [] to search
+fn found(cx: eval.Cx, w: grown.World, p: Pair, ts: seq<Test>, asked: seq<seq<(string, string)>>, most: nat) -> Finding {
   match p.relation {
     Unchanged(is_loose) => Same(if is_loose { "the contract is the same, a loose one: the code may give another of the results it accepts" } else { "the contract is the same" }),
     Apart(why) => Not_compared(why),
@@ -1168,7 +1197,7 @@ fn found(cx: eval.Cx, w: grown.World, p: Pair, ts: seq<Test>, most: nat) -> Find
         Some(f) =>
           match values.find_fn(values_of(cx), b.name, 0) {
             None => Not_compared("it is not in the joined program"),
-            Some(g) => if uses_capability(g.params) { Not_compared("it uses a capability") } else { searched_between(cx, w, old_values(cx, w, b), f, g, ts, most) },
+            Some(g) => if uses_capability(g.params) { Not_compared("it uses a capability") } else { searched_between(cx, w, old_values(cx, w, b), f, g, ts, asked, most) },
           },
       },
   }
@@ -1189,17 +1218,17 @@ fn of_search(cx: eval.Cx, ts: seq<Test>, t: Told, most: nat) -> Finding {
   else { Differs(chosen(ordered(t), 0, most, []), two_sided(t.changes, 0), t.refused_now, t.accepted_now, where_of(cx, ts, t)) }
 }
 
-// Why a question stays open, with the input that z3 proposes, if any: it is not sure, or it would have been found
+// Why a question stays open, with the input that z3 proposes, if any: it was looked at (at_proposed), and shows no change
 fn not_settled(ds: seq<report.Diagnostic>, name: string) -> string {
-  "no input was found that changes the result, and it is not proved that there is none" + proposed(ds, name, 0)
+  let xs = proposed(ds, name, 0);
+  "no input was found that changes the result, and it is not proved that there is none" + (if len(xs) == 0 { "" } else { "; z3 proposes " + strings.join(pairs_text(xs, 0), ", ") })
 }
 
-fn proposed(ds: seq<report.Diagnostic>, name: string, k: nat) -> string
+// The input that z3 proposes against a lemma, as names and values; [] when there is none
+fn proposed(ds: seq<report.Diagnostic>, name: string, k: nat) -> seq<(string, string)>
   decreases len(ds) - k
 {
-  if k >= len(ds) { "" }
-  else if ds[k].fn_name == name && len(ds[k].pairs) > 0 { "; z3 proposes " + strings.join(pairs_text(ds[k].pairs, 0), ", ") }
-  else { proposed(ds, name, k + 1) }
+  if k >= len(ds) { [] } else if ds[k].fn_name == name && len(ds[k].pairs) > 0 { ds[k].pairs } else { proposed(ds, name, k + 1) }
 }
 
 fn pairs_text(xs: seq<(string, string)>, k: nat) -> seq<string>
