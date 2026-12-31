@@ -65,6 +65,14 @@ MISTAKES = [
     (body("max(x, x)"), "write 'if a >= b { a } else { b }'"),
     (body("abs(x)"), "write 'if x >= 0 { x } else { -x }'"),
     (body("if x > 3 and x < 5 { x } else { x }"), "use '&&'"),
+    (body("if (x > 3) return 0; return x;"), "always between braces: 'if c { return 0; }'"),
+    (body("if x > 3 { return x; } else return 0;"), "always between braces"),
+    (body("let mut y = x; while (y > 0) y = y - 1; return y;"), "always between braces"),
+    ("fn f(x: int) -> int = x + 1\n", "the body of a function is between braces, with no '=' before it"),
+    ("fn f(x: int) -> int => x + 1\n", "with no '=>' before it"),
+    (ensures("ensures result == 4,90"), "Quod has no decimals: count in the smallest unit (cents, not euros)"),
+    (ensures("ensures result == x * 15%"), "For 15 percent of x, write 'x * 15 / 100'"),
+    (body("return 15% * x;"), "For 15 percent of x, write 'x * 15 / 100'"),
 ]
 
 # accepted, with a warning: the comment hides a part of the formula, in the rule and in the code

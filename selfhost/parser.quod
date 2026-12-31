@@ -122,6 +122,20 @@ fn compared(ts: seq<lexer.Token>, i: nat, expected: string) -> string
   here(ts, i, expected) + (if sym(ts, i, "=") { " ('==' compares; '=' only gives a value to a local)" } else { "" })
 }
 
+// The same where the '{' of a branch or of a loop stands: other languages leave the braces out
+fn opening(ts: seq<lexer.Token>, i: nat) -> string
+  requires i < len(ts)
+{
+  if kw(ts, i, "return") || is_number(ts, i) || (is_ident(ts, i) && len(hint(ts, i)) == 0) {
+    "expected '{', found " + describe(ts, i) + " (a branch and the body of a loop are always between braces: 'if c { return 0; }')"
+  }
+  else { compared(ts, i, "'{'") }
+}
+
+fn no_decimals() -> string {
+  "Quod has no decimals: count in the smallest unit (cents, not euros), and write a rate as a fraction, 'x * 90 / 100' for 90 percent of x"
+}
+
 fn colon_equals() -> string {
   "Quod uses '=' for assignment and 'let' for declarations, not ':=': 'let x = e;', 'let mut x = e;' for a local that changes, 'x = e;' to change it"
 }
@@ -533,6 +547,10 @@ fn mul_op(ts: seq<lexer.Token>, j: nat) -> string {
   if sym(ts, j, "*") { "*" } else if sym(ts, j, "/") { "/" } else { "%" }
 }
 
+fn percent() -> string {
+  "'%' is the remainder of a division, and a number is missing after it. For 15 percent of x, write 'x * 15 / 100'"
+}
+
 fn mul_rest(ts: seq<lexer.Token>, j: nat, left: tree.Expr, s: nat) -> Parsed<tree.Expr>
   requires ok(ts) && 0 < j && j < len(ts)
   property match result { Got(_, n) => j <= n && n < len(ts), Stuck(_, _) => true }
@@ -540,7 +558,7 @@ fn mul_rest(ts: seq<lexer.Token>, j: nat, left: tree.Expr, s: nat) -> Parsed<tre
 {
   if sym(ts, j, "*") || sym(ts, j, "/") || sym(ts, j, "%") {
     match unary(ts, j + 1) {
-      Stuck(m, p) => Stuck(m, p),
+      Stuck(m, p) => Stuck(if sym(ts, j, "%") && p == at(ts, j + 1) { percent() } else { m }, p),
       Got(r, k) => mul_rest(ts, k, tree.Expr(tree.EBinary(mul_op(ts, j), left, r), s, end_at(ts, k)), s),
     }
   } else {
@@ -710,7 +728,7 @@ fn dot(ts: seq<lexer.Token>, j: nat, e: tree.Expr, s: nat) -> Parsed<tree.Expr>
   decreases len(ts) - j, 19
 {
   if is_number(ts, j + 1) && is_plain_number(e) {
-    Stuck("Quod has no decimals: count in the smallest unit (cents, not euros), and write a rate as a fraction, 'x * 90 / 100' for 90 percent of x", s)
+    Stuck(no_decimals(), s)
   }
   else if is_number(ts, j + 1) && number(ts, j + 1) < 1000 { Got(tree.Expr(tree.EProj(e, number(ts, j + 1)), s, end_at(ts, j + 2)), j + 2) }
   else if is_ident(ts, j + 1) && sym(ts, j + 2, "(") {
@@ -870,7 +888,7 @@ fn if_expr(ts: seq<lexer.Token>, i: nat) -> Parsed<tree.Expr>
 {
   match expr(ts, i + 1) {
     Stuck(m, p) => Stuck(m, p),
-    Got(c, j) => if sym(ts, j, "{") { if_then(ts, j, c, at(ts, i)) } else { Stuck(compared(ts, j, "'{'"), at(ts, j)) },
+    Got(c, j) => if sym(ts, j, "{") { if_then(ts, j, c, at(ts, i)) } else { Stuck(opening(ts, j), at(ts, j)) },
   }
 }
 
@@ -1097,7 +1115,7 @@ fn block(ts: seq<lexer.Token>, i: nat) -> Parsed<seq<tree.Stmt>>
   property match result { Got(_, n) => i < n && n < len(ts), Stuck(_, _) => true }
   decreases len(ts) - i, 60
 {
-  if sym(ts, i, "{") { stmts_from(ts, i + 1, []) } else { Stuck(compared(ts, i, "'{'"), at(ts, i)) }
+  if sym(ts, i, "{") { stmts_from(ts, i + 1, []) } else { Stuck(opening(ts, i), at(ts, i)) }
 }
 
 fn is_end(ts: seq<lexer.Token>, k: nat) -> bool
@@ -1722,6 +1740,11 @@ fn decreases_clause(ts: seq<lexer.Token>, j: nat, c: Clauses) -> Parsed<Clauses>
   }
 }
 
+// No clause was read before the body
+fn is_unsaid(c: Clauses) -> bool {
+  len(c.pre) == 0 && len(c.post) == 0 && len(c.props) == 0 && !option.is_some(c.relax) && !option.is_some(c.measure)
+}
+
 fn fn_body(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<tree.FnDecl>
   requires ok(ts) && j < len(ts)
   property match result { Got(_, n) => j <= n && (j < n || h.bare) && n < len(ts), Stuck(_, _) => true }
@@ -1731,6 +1754,10 @@ fn fn_body(ts: seq<lexer.Token>, j: nat, h: Head, c: Clauses) -> Parsed<tree.FnD
     Got(tree.FnDecl(h.name, h.params, h.ret, c.pre, c.post, c.props, c.relax, c.measure, tree.ExprBody(tree.Expr(tree.EBool(true), h.start, h.start)),
                     false, c.run_by, [], false, false, h.start, if j > 0 { end_at(ts, j) } else { h.start }), j)
   }
+  else if is_unsaid(c) && (sym(ts, j, "=") || sym(ts, j, "=>")) {
+    Stuck("the body of a function is between braces, with no '" + (if sym(ts, j, "=") { "=" } else { "=>" }) + "' before it: 'fn f(x: int) -> int { x + 1 }'", at(ts, j))
+  }
+  else if j > 0 && sym(ts, j, ",") && is_number(ts, j - 1) && is_number(ts, j + 1) { Stuck(no_decimals(), at(ts, j - 1)) }
   else if !sym(ts, j, "{") { Stuck(compared(ts, j, "a contract clause ('requires', 'ensures', 'property', 'loose', 'decreases') or the body '{'"), at(ts, j)) }
   else {
     match block(ts, j) {
