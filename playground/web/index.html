@@ -111,6 +111,14 @@ function edited() {
 }
 async function start() {
   const shared = location.hash.startsWith("#code=") ? await unpack(location.hash.slice(6)).catch(() => null) : null;
+  // A link to one of the examples: it replaces the program kept from the last visit only once edited.
+  const asked = location.hash.startsWith("#example=") ? location.hash.slice(9) + ".quod" : "";
+  if ([...menu.options].some(o => o.value === asked)) {
+    src.value = await example(asked);
+    menu.value = asked;
+    history.replaceState(null, "", location.pathname);
+    return;
+  }
   const kept = localStorage.getItem("quod-playground");
   const from = localStorage.getItem("quod-playground-example") || "";
   if (shared !== null) { src.value = shared; menu.value = ""; keep(); return; }

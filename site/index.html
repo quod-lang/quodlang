@@ -101,6 +101,7 @@ freedom with <code>loose</code>.</p>
 <p>The body is right and the bounds are proved, yet Quod rejects the function:</p>
 <pre><code><span class="out-bad">error: in clamp: the contract accepts two different results for the same input</span>
     witness: x = 0, lo = -1, hi = 0, result_a = 0, result_b = -1</code></pre>
+<p><a href="playground/#example=clamp_weak" data-goatcounter-click="playground clamp: home" data-goatcounter-title="Playground, clamp, from home">Try to repair this contract in your browser</a>: nothing to install.</p>
 <p>For <code>x = 0</code> in <code>[-1, 0]</code>, both <code>0</code> and <code>-1</code> satisfy the contract:
 it lacks “the result is <code>x</code> when <code>x</code> is already in range”. A contract that says what the
 result is in each case verifies:</p>
